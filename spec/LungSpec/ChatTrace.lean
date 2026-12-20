@@ -147,6 +147,21 @@ def readReply (text : String) (calls : List ToolCall) : Option (String × List S
   if calls.isEmpty then some (text, [])
   else (Json.parse text).toOption.bind fun j => (Stored.asstOfJson j).map fun r => (r.1, r.2.toList)
 
+/-- A retired scoped reader cannot reauthorize old disclosures. Refuse
+    journals that invoked its reserved tool, without replaying any effects. -/
+def retiredAccess (entries : Array Entry) : Bool := Id.run do
+  let mut texts : Array String := #[]
+  for e in entries do
+    match e with
+    | .put _ text => texts := texts.push text
+    | .ev (.llmReply (.ref h _) _ cs _) _ =>
+      if let some (_, calls) := readReply (texts[h]?.getD "") cs then
+        if calls.any (fun c => c.name.startsWith "mcp__" && c.name.endsWith "__finding") then return true
+    | _ => pure ()
+  return false
+
+def retiredRefusal := "journal requires a retired access binding"
+
 /-- A reply's events: its text (when it has any), then each call. -/
 def replyBodies (content : String) (cs : List Stored.Call) : List Body :=
   (if content.isEmpty then [] else [.assistant content]) ++ cs.map fun c => .toolCall c.id c.name (inputOf c.name c.args)

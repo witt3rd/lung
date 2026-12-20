@@ -232,7 +232,7 @@ def run (c : Ctx) : IO UInt32 := do
   -- A report-only item delivered directly must not fall through to either
   -- publication route, even if the project permits ordinary code work.
   if WorkItem.findingOnly c.item then
-    say c "finding requires a report-only supervisor"
+    say c "report-only work cannot enter code delivery"
     return ← endWith c made (WorkEnd.endNoAccess c.item)
   -- the project, the tool, the clone
   if let some r ← stopAt c made WorkEnd.stepProject (WorkSteps.okCode (WorkItem.validProject project)) then return r

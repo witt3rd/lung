@@ -125,33 +125,17 @@ inductive Cmd where
   | projectInit (filePath : String)
   | doctor (asJson : Bool)
   | ping
-  | submitAssignment (item : String)
-  | assignmentResult (engagement item : String)
-  | findingPort (engagement item : String)
-  | delegatePort (engagement item : String)
-  | specialists (session : String)
-  | requestFinding (session request profile version : String)
-  | investigations (session : String)
-  | cancelInvestigation (session request : String)
   deriving Repr
 
 /-- The word that names the command. -/
 def Cmd.word : Cmd → String
   | .send .. => "send" | .claim .. => "claim" | .renew .. => "renew" | .finish .. => "finish" | .snapshot .. => "snapshot" | .outcomes .. => "outcomes"
   | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .todaySummary .. => "today-summary" | .itemsPage .. => "items-page" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .decisions .. => "decisions" | .decisionsImport .. => "decisions" | .hosts .. => "hosts" | .hostsImport .. => "hosts" | .projectInit .. => "project-init" | .doctor .. => "doctor" | .ping => "ping"
-  | .submitAssignment .. => "submit-assignment"
-  | .assignmentResult .. => "assignment-result"
-  | .findingPort .. => "finding-port"
-  | .delegatePort .. => "delegate-port"
-  | .specialists .. => "specialists"
-  | .requestFinding .. => "request-finding"
-  | .investigations .. => "investigations"
-  | .cancelInvestigation .. => "cancel-investigation"
 
 /-- The verbs, in the usage text's order. -/
-def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "doctor", "ping", "submit-assignment", "assignment-result", "finding-port", "delegate-port", "specialists", "request-finding", "investigations", "cancel-investigation"]
+def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "doctor", "ping"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | doctor [--json] | submit-assignment ITEM_UUID | assignment-result ENGAGEMENT_UUID ITEM_UUID | finding-port ENGAGEMENT_UUID ITEM_UUID | delegate-port ENGAGEMENT_UUID ITEM_UUID | specialists SESSION | request-finding SESSION REQUEST_UUID PROFILE VERSION < SOURCE_JSON | investigations SESSION | cancel-investigation SESSION REQUEST_UUID | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds))"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | doctor [--json] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds))"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -277,18 +261,7 @@ def parse : List String → Except Refusal Cmd
   | ["doctor"] => pure (.doctor false)
   | ["doctor", "--json"] => pure (.doctor true)
   | ["ping"] => pure .ping
-  | ["submit-assignment", id] => pure (.submitAssignment id)
-  | ["assignment-result", engagement, item] => pure (.assignmentResult engagement item)
-  | ["finding-port", engagement, item] => pure (.findingPort engagement item)
-  | ["delegate-port", engagement, item] => pure (.delegatePort engagement item)
-  | ["specialists", session] => pure (.specialists session)
-  | ["request-finding", session, request, profile, version] => pure (.requestFinding session request profile version)
-  -- Keep the session controls together. A single larger string match hits
-  -- Lean 4.37's private strLitCodes declaration in public equation proofs.
-  | rest => match rest with
-    | ["investigations", session] => pure (.investigations session)
-    | ["cancel-investigation", session, req] => pure (.cancelInvestigation session req)
-    | _ => .error .usage
+  | _ => .error .usage
 
 /-- `hosts`'s parse is a `hosts` command. -/
 theorem parseHosts_word (rest : List String) (c : Cmd) (h : parseHosts rest = .ok c) : c.word = "hosts" := by
@@ -418,46 +391,14 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
   · cases h; rfl
   · cases h; rfl
   · cases h; rfl
-  · cases h; rfl
-  · cases h; rfl
-  · cases h; rfl
-  · cases h; rfl
-  · cases h; rfl
-  · cases h; rfl
-  · split at h <;> cases h <;> rfl
-
-/-- Composable engagements roadmap L05/L10: only the session selector
-    crosses this boundary. PostgreSQL must independently establish authority. -/
-theorem specialists_args (args : List String) (session : String) :
-    parse ("specialists" :: args) = .ok (.specialists session) ↔ args = [session] := by
-  cases args with
-  | nil => simp [parse]
-  | cons a rest => cases rest <;> simp [parse, pure, Except.pure]
-
-example : parse ["specialists", "chat"] = .ok (.specialists "chat") := rfl
+  · cases h
 
 /-- A word that names no command is a usage refusal, whatever follows it. -/
 theorem parse_unknown (w : String) (rest : List String) (h : w ∉ verbs) : parse (w :: rest) = .error .usage := by
   unfold parse
-  split
-  case h_37 => split <;> first | rfl | (exfalso; apply h; rename_i eq; rw [(List.cons.inj eq).1]; simp [verbs])
-  all_goals exfalso; apply h; rename_i eq; rw [(List.cons.inj eq).1]; simp [verbs]
+  split <;> (first | rfl | (exfalso; apply h; simp_all [verbs]))
 
 theorem parse_ping : parse ["ping"] = .ok .ping := rfl
-
-/-- Composable engagements L10, “Charge the undertaking, not the window”.
-    The dedicated producer supplies only an assignment identifier, never a
-    project, packet or funding override. PostgreSQL authenticates the login
-    and resolves the assignment; this proves only the native command shape. -/
-theorem submit_assignment_args (args : List String) (id : String) :
-    parse ("submit-assignment" :: args) = .ok (.submitAssignment id) ↔ args = [id] := by
-  rcases args with _ | ⟨a, _ | ⟨b, rest⟩⟩ <;> simp [parse, pure, Except.pure]
-
-example : parse ["submit-assignment", "item"] = .ok (.submitAssignment "item") := rfl
-example : parse ["submit-assignment", "item", "other-project"] = .error .usage := rfl
-
-def assignmentQuery (id : String) : String × List (String × String) :=
-  ("select lung_engagement.submit(:'item'::uuid)", [("item", id)])
 theorem parse_register : parse ["register"] = .ok (.register false) := rfl
 theorem parse_register_json : parse ["register", "--json"] = .ok (.register true) := rfl
 theorem parse_register_import : parse ["register", "import"] = .ok (.registerImport "docs/seed/register-seed.json") := rfl
@@ -570,14 +511,6 @@ structure Handlers (α : Type) where
   projectInit : String → α
   doctor : Bool → α
   ping : α
-  submitAssignment : String → α
-  assignmentResult : String → String → α
-  findingPort : String → String → α
-  delegatePort : String → String → α
-  specialists : String → α
-  requestFinding : String → String → String → String → α
-  investigations : String → α
-  cancelInvestigation : String → String → α
 
 def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .send q id b d => h.send q id b d
@@ -607,17 +540,9 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .projectInit p => h.projectInit p
   | .doctor j => h.doctor j
   | .ping => h.ping
-  | .submitAssignment id => h.submitAssignment id
-  | .assignmentResult engagement item => h.assignmentResult engagement item
-  | .findingPort engagement item => h.findingPort engagement item
-  | .delegatePort engagement item => h.delegatePort engagement item
-  | .specialists session => h.specialists session
-  | .requestFinding s r p v => h.requestFinding s r p v
-  | .investigations s => h.investigations s
-  | .cancelInvestigation s r => h.cancelInvestigation s r
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .doctor, .ping, .submitAssignment, .assignmentResult, .findingPort, .delegatePort, .specialists, .requestFinding, .investigations, .cancelInvestigation⟩
+def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .doctor, .ping⟩
 
 theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
   cases c <;> rfl

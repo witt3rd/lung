@@ -74,6 +74,7 @@ LUNG_POOL_HOST=localhost LUNG_POOL_DB=postgres LUNG_POOL_USER=postgres LUNG_POOL
 # Verify tables, grants, and queues exist
 tbl_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','item_lineage','projects');")
 [ "$tbl_cnt" = "19" ] && ran_case || fail "expected 19 tables in lung schema, got $tbl_cnt"
+[ "$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select to_regnamespace('lung_engagement') is null and not exists(select from pg_trigger where tgrelid='lung.hold'::regclass and tgname='check_engagement')")" = t ] && ran_case || fail 'retired prototype still installed'
 
 # Create non-superuser worker role `h_worker` in `lung_host`
 worker_pw=$(openssl rand -hex 12)

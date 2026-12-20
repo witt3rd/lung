@@ -128,9 +128,6 @@ def defaultEnvRegistry : List EnvEntry :=
   , { name := "LUNG_BASE_URL", kind := .data }
   , { name := "LUNG_BROKER_TOKEN", kind := .data }
   , { name := "LUNG_BROKER_URL", kind := .data }
-  , { name := "LUNG_FINDING_BROKER_PROJECT", kind := .data }
-  , { name := "LUNG_FINDING_BROKER_URL", kind := .data }
-  , { name := "LUNG_FINDING_BROKER_TOKEN", kind := .data }
   , { name := "LUNG_BUDGET", kind := .data }
   , { name := "LUNG_CALLS_PER_HOUR", kind := .data }
   , { name := "LUNG_CLAIM_FROM", kind := .data }

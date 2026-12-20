@@ -1,4 +1,4 @@
-import LungSpec.DispatchFinding
+import LungSpec.Spend
 import LungSpec.WorkSteps
 
 /-! Restricted worker preflight. This checks a single read snapshot, not a
@@ -15,7 +15,7 @@ structure Balance where
 
 def eligible (balances : List Balance) (provider allowance : String) (exposure : Nat) : Bool :=
   match balances.filter (fun b => b.provider == provider && b.allowance == allowance) with
-  | [b] => DispatchFinding.funded b.remaining b.held b.floor exposure
+  | [b] => exposure > 0 && Spend.admit b.remaining (b.held + b.floor) exposure -- tier1-allow: Spend.admit checks the whole fuse
   | _ => false
 
 theorem eligible_bound (bs : List Balance) (p a : String) (n : Nat)
@@ -26,7 +26,10 @@ theorem eligible_bound (bs : List Balance) (p a : String) (n : Nat)
   · rename_i b eq
     have hm : b ∈ bs.filter (fun row => row.provider == p && row.allowance == a) := by rw [eq]; simp
     simp only [List.mem_filter, Bool.and_eq_true, beq_iff_eq] at hm
-    exact ⟨b, hm.1, hm.2.1, hm.2.2, DispatchFinding.funded_bound _ _ _ _ h⟩
+    have both := Bool.and_eq_true_iff.mp h
+    refine ⟨b, hm.1, hm.2.1, hm.2.2, of_decide_eq_true both.1, ?_⟩
+    rw [Nat.add_right_comm]
+    exact Spend.admit_bound b.remaining (b.held + b.floor) n both.2
   · contradiction
 
 private def sample : Balance := ⟨"p", "a", 20, 4, 1⟩

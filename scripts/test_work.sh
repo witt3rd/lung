@@ -86,7 +86,7 @@ jq '.body.deliverable="finding"' "$T/claim.reportonly.json" > "$T/finding.json"
 mv "$T/finding.json" "$T/claim.reportonly.json"
 for rows in exempt:exempt required:required; do
   work reportonly POLICY_ROWS="$rows" LUNG_ACCEPTANCE_ASSESSOR="$T/assessor" LUNG_ACCEPTANCE_LANDER="$T/assessor" &&
-    [ ! -e "$T/finding-seen" ] && grep -q 'finding requires a report-only supervisor' "$T/out.reportonly" &&
+    [ ! -e "$T/finding-seen" ] && grep -q 'report-only work cannot enter code delivery' "$T/out.reportonly" &&
     jq -e '.outcome.outcome=="blocked" and .landed==null' "$T/report.reportonly.json" >/dev/null && ran_case || fail 'finding entered code delivery'
 done
 claim norunner proj

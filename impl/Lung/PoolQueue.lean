@@ -1,10 +1,5 @@
 import LeanJson.Compat
 import LungSpec.QueueCli
-import LungSpec.CaptainRoster
-import LungSpec.FindingRequest
-import LungSpec.Investigation
-import LungSpec.EngagementResult
-import LungSpec.QueueFindingPort
 import LungSpec.QueueConn
 import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
@@ -408,34 +403,6 @@ def report {α : Type} (r : Except Err α) (ok : α → IO UInt32) : IO UInt32 :
 
 def yesNo (r : Except Err Bool) : IO UInt32 := report r fun b => pure (LungSpec.QueueCli.exitOfBool b).toUInt32
 
-private def readAssignment (c : Conn) (engagement item : String) : IO (Except Err (Option String)) := do
-  let (sql, vars) := LungSpec.EngagementResult.query engagement item
-  pure (reading (← run c sql vars) (LungSpec.EngagementResult.read engagement item))
-
-private def assignmentPort (cap : LungSpec.QueueFindingPort.Capability) (c : Conn)
-    (engagement item : String) : IO UInt32 := do
-  let input ← IO.getStdin
-  let output ← IO.getStdout
-  let invokeBound := fun (op : LungSpec.QueueFindingPort.Capability) => do
-    try
-      match op with
-      | .finding => pure (← readAssignment c engagement item).toOption.join
-      | .delegate =>
-        let (sql, vars) := LungSpec.QueueFindingPort.submitQuery engagement item
-        let msg := reading (← run c sql vars) LungSpec.QueueCli.readMsg
-        pure (msg.toOption.join.map LungSpec.QueueFindingPort.submitted)
-    catch _ => pure none
-  let mut phase := LungSpec.QueueFindingPort.Phase.fresh
-  repeat
-    let line ← input.getLine
-    if line.isEmpty then return 0
-    let some (next, action) := LungSpec.QueueFindingPort.step cap phase line | return 2
-    phase := next
-    if let some reply ← LungSpec.QueueFindingPort.execute cap invokeBound action then
-      output.putStrLn reply
-      output.flush
-  return 0
-
 /-- What each command does against the store: the line was read by `LungSpec.QueueCli.parse`, and `Cmd.dispatch` hands each handler its command's fields. -/
 def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   send q id body delay := do report (← send c q id body delay) fun o => do
@@ -469,38 +436,6 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   projectInit p := (LungSpec.ProjectInit.runProjectInit (projectInitPorts c) p).map Nat.toUInt32
   doctor asJson := (LungSpec.Doctor.runDoctor (doctorPorts c) asJson).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
-  submitAssignment id := do
-    let (sql, vars) := LungSpec.QueueCli.assignmentQuery id
-    report (reading (← run c sql vars) LungSpec.QueueCli.readMsg) fun msg => do
-      if let some n := msg then IO.println n
-      pure (LungSpec.QueueCli.exitOfOpt msg).toUInt32
-  assignmentResult engagement item := do
-    report (← readAssignment c engagement item) fun result => do
-      if let some line := result then IO.println line
-      pure (LungSpec.QueueCli.exitOfOpt result).toUInt32
-  findingPort engagement item := assignmentPort .finding c engagement item
-  delegatePort engagement item := assignmentPort .delegate c engagement item
-  requestFinding session request profile version := do
-    let source ← (← IO.getStdin).readToEnd
-    let (sql, vars) := LungSpec.FindingRequest.query session request profile version source
-    match reading (← run c sql vars) LungSpec.FindingRequest.read with
-    | .error e => return e.exit.toUInt32 -- driver errors may include evidence
-    | .ok result =>
-      if let some line := result then IO.println line
-      return (LungSpec.QueueCli.exitOfOpt result).toUInt32
-  investigations session := do
-    let (sql, vars) := LungSpec.Investigation.listQuery session
-    report (reading (← run c sql vars) LungSpec.Investigation.read) fun result => do
-      if let some line := result then IO.println line
-      return (LungSpec.QueueCli.exitOfOpt result).toUInt32
-  cancelInvestigation session request := do
-    let (sql, vars) := LungSpec.Investigation.cancelQuery session request
-    yesNo (← yes c sql vars)
-  specialists session := do
-    let (sql, vars) := LungSpec.CaptainRoster.query session
-    report (reading (← run c sql vars) LungSpec.CaptainRoster.read) fun result => do
-      if let some line := result then IO.println line
-      pure (LungSpec.QueueCli.exitOfOpt result).toUInt32
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
   match LungSpec.QueueCli.parse args with

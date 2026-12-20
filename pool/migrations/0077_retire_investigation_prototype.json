@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "onComplete": true,
+        "up": "-- Contract only after retiring old clients. Never discard a request, receipt,\n-- reservation, approval or enrollment. No CASCADE: unexpected dependents block\n-- retirement. The DO block is atomic even on the standalone bootstrap path.\ndo $retire$\ndeclare rel text; populated boolean;\nbegin\n  if to_regnamespace('lung_engagement') is null then return; end if;\n  perform set_config('search_path','pg_catalog,pg_temp',true);\n  perform set_config('row_security','off',true);\n  foreach rel in array array['engagements','assignments','submissions','launches','attempts',\n      'funding','charges','route_pins','captain_sessions','captain_withdrawals','finding_requests','finding_approvals'] loop\n    execute format('lock table lung_engagement.%I in access exclusive mode',rel);\n    execute format('select exists(select from lung_engagement.%I)',rel) into populated;\n    if populated then\n      raise exception 'Retired prototype contains data; stop for independent reconciliation';\n    end if;\n  end loop;\n  drop trigger check_engagement on lung.hold;\n  drop table lung_engagement.finding_approvals, lung_engagement.finding_requests,\n    lung_engagement.captain_withdrawals, lung_engagement.captain_sessions,\n    lung_engagement.route_pins, lung_engagement.charges, lung_engagement.funding,\n    lung_engagement.attempts, lung_engagement.launches, lung_engagement.submissions,\n    lung_engagement.assignments, lung_engagement.engagements;\n  drop function lung_engagement.cancel_investigation, lung_engagement.investigations,\n    lung_engagement.request_finding, lung_engagement.specialists, lung_engagement.project_charge,\n    lung_engagement.pin_route, lung_engagement.project_route, lung_engagement.reserve_limit,\n    lung_engagement.reserve_finding, lung_engagement.settle_finding, lung_engagement.take_finding,\n    lung_engagement.progress_finding, lung_engagement.submit_finding, lung_engagement.result,\n    lung_engagement.check_hold, lung_engagement.submit, lung_engagement.authorized;\n  drop schema lung_engagement;\nend $retire$;\n"
+      }
+    }
+  ]
+}
