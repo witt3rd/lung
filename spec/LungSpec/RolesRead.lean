@@ -708,7 +708,7 @@ structure SetupKitHooks (m : Type → Type) (Sandbox StopRef ToolPort SetupOut :
   pythonPort  : Sandbox → StopRef → ToolPort
   mkSetup     : Array ToolPort → String → Sandbox → StopRef → Bool → SetupOut
 
-/-- `docs/composable-engagements/first-contact.md`, “still advertised `python`”:
+/-- `71c1742e:docs/composable-engagements/first-contact.md:14`, “still advertised `python`”:
     the same decision that omits the Python preamble must omit its executable port.
     This concerns the built-in port only, not authority of independently attached tools. -/
 def pythonKit {Port : Type} (enabled : Bool) (mk : Unit → Port) : Array Port :=
@@ -719,9 +719,6 @@ theorem pythonKit_disabled {Port : Type} (mk : Unit → Port) :
 
 theorem pythonKit_enabled {Port : Type} (mk : Unit → Port) :
     pythonKit true mk = #[mk ()] := rfl
-
-example : pythonKit true (fun _ => "python") = #["python"] ∧
-    pythonKit false (fun _ => "python") = #[] := ⟨rfl, rfl⟩
 
 /-- Build `SetupKitEffects` from `SetupKitHooks` and run `setupKitM`. -/
 def setupKitFromHooksM {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}

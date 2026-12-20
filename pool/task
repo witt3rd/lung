@@ -18,7 +18,6 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}
 die() { echo "task: $*" >&2; exit 2; }
 usage() { sed -n '2,5p' "$0" >&2; exit 2; }
-T=$(mktemp -d "${TMPDIR:-/tmp}/lung-task.XXXXXX"); trap 'rm -rf "$T"' EXIT
 if [ "${1:-}" = --report ]; then
   [[ $# == 5 && -n $5 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $2 != *..* && $3 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $3 != *..* && $4 =~ ^[a-z0-9_]{1,40}$ ]] || die 'expected --report PROJECT ITEM_ID REPLY_INBOX "question"'
   [[ -n ${LUNG_PROJECT_ID:-} ]] || die 'set LUNG_PROJECT_ID to the enrolled project UUID'
@@ -29,12 +28,12 @@ if [ "${1:-}" = --report ]; then
 fi
 if [ "${1:-}" = --result ]; then
   [[ $# == 2 && -n $2 ]] || die 'expected --result ID'
-  "$Q" outcomes pool >"$T/outs" || exit $?
-  jq -c --arg id "$2" 'select(.id==$id)' "$T/outs" >"$T/result" || exit 2
-  [[ -s $T/result ]] || exit 10
-  cat "$T/result"
+  reply=$("$Q" outcomes pool | jq -c --arg id "$2" 'select(.id==$id)') || exit $?
+  [[ -n $reply ]] || exit 10
+  printf '%s\n' "$reply"
   exit 0
 fi
+T=$(mktemp -d "${TMPDIR:-/tmp}/lung-task.XXXXXX"); trap 'rm -rf "$T"' EXIT
 if [ "${1:-}" = --status ]; then
   want=${2:-}; [ $# -le 2 ] || usage
   "$Q" snapshot pool > "$T/snap" || exit $?; "$Q" outcomes pool > "$T/outs" || exit $?

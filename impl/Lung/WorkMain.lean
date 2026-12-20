@@ -231,10 +231,10 @@ def run (c : Ctx) : IO UInt32 := do
   let mut x := sp.setup
   -- A report-only item delivered directly must not fall through to either
   -- publication route, even if the project permits ordinary code work.
-  let reportOnly := WorkItem.delivery c.item == .report
-  if WorkItem.delivery c.item == .unsupported then
-    say c "report-only work cannot enter code delivery"
-    return ← endWith c made (WorkEnd.endNoAccess c.item)
+  let reportOnly ← match WorkItem.delivery c.item with
+    | .code => pure false
+    | .report => pure true
+    | .unsupported => return ← endWith c made (WorkEnd.endNoAccess c.item)
   -- the project, the tool, the clone
   if let some r ← stopAt c made WorkEnd.stepProject (WorkSteps.okCode (WorkItem.validProject project)) then return r
   -- the route at launch (flag `identities`, absent = off = today's launch): a refused address or identity starts nothing, writes no report and leaves the lease to lapse

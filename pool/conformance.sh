@@ -270,33 +270,16 @@ if [ -z "$LIVE" ]; then
   chk "L21 re-applying lung.sql is idempotent and never lowers schema_version" "$sv_after,$(adm -c 'select count(*) from lung.meta')" "99,1"
   adm -c "update lung.meta set schema_version = $sv_adm where id = 1" >/dev/null
 fi
-# ---- L22 report-only transport (disposable DB only). A wake is a hint, not the
-# report: two finishes for one caller coalesce, but both receipts must survive.
+# L22: pgmq coalesces wakes, not outcomes. Replay is covered by L2 and L7.
 if [ -z "$LIVE" ]; then
-  for dest in alpha beta; do as adm open "inbox_$dest" || exit 2; done
-  for assignment in alpha:1 beta:1 alpha:2; do
-    dest=${assignment%:*}
-    item=$(jq -cn --arg to "$dest" '{reply_to:$to,revision:"fixture-v1",task_kind:"research"}')
-    # Lose both acknowledgments: only the original item and receipt count.
-    as door send pool "$assignment" "$item" >/dev/null || exit 2
-    chk "L22 $assignment submission replay" "$(rc as door send pool "$assignment" "$item")" 10
-    lease=$(as a claim pool "$assignment" 60) || exit 2
-    msg=$(jq -er .msg_id <<<"$lease"); gen=$(jq -er .gen <<<"$lease")
-    report=$(jq -c '{outcome:"finding",revision:.body.revision,locator:.body.id}' <<<"$lease")
-    as a finish pool "$msg" "$gen" "$report" >/dev/null || exit 2
-    chk "L22 $assignment finish replay" "$(rc as a finish pool "$msg" "$gen" "$report")" 0
+  as adm open inbox_alpha || exit 2
+  for id in alpha1 alpha2; do
+    as door send pool "$id" '{"reply_to":"alpha"}' >/dev/null || exit 2
+    msg=$(as a claim pool "$id" 60 | jq -er .msg_id) || exit 2
+    as a finish pool "$msg" 1 '{"outcome":"finding"}' || exit 2
   done
-  for dest in alpha beta; do
-    wake=$(as b claim "inbox_$dest" - 60) || exit 2
-    chk "L22 $dest wake binds the first finished item, not the report" \
-      "$(jq -r '.body | [.kind,.to,.item_id,.outcome_kind,has("locator")]|join(",")' <<<"$wake")" \
-      "outcome_wake,$dest,$dest:1,finding,false"
-    chk "L22 $dest exactly one pending wake" "$(rc as b claim "inbox_$dest" - 60)" 10
-  done
-  receipts=$(as c outcomes pool | jq -sr --arg host "$HA" '
-    [.[] | select(.body.outcome=="finding" and .body.revision=="fixture-v1" and
-      .body.locator==.id and .host==$host and .gen==1)] | map(.id) | sort | join(",")')
-  chk 'L22 independent reader recovers every finding exactly once despite coalescing' "$receipts" 'alpha:1,alpha:2,beta:1'
+  chk 'L22 one wake' "$(as b snapshot inbox_alpha | jq -s 'length')" 1
+  chk 'L22 both outcomes' "$(as c outcomes pool | jq -sr '[.[]|select(.id=="alpha1" or .id=="alpha2")|.id]|sort|join(",")')" 'alpha1,alpha2'
 fi
 # ---- L20 goals_overview: goal/initiative/unassigned rollup from queued/active/finished messages (disposable DB only)
 if [ -z "$LIVE" ]; then

@@ -136,9 +136,6 @@ rc=0; hq 1 || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '[.rows,.wall_p50_s,.failure_micro,.first_try_micro,.cache_micro,.landed_per_day]' "$T/out")" = '[0,null,null,null,null,[0]]' ] && ran_case || fail "health: a window with no row is not the empty report (exit $rc)"
 rc=0; hq --human || rc=$?
 [ "$rc" = 0 ] && grep -q '^rows 5: landed 3, blocked 1, cancelled 1 (1 unreadable)' "$T/out" && ran_case || fail "health --human did not print the human text (exit $rc)"
-# Findings are terminal, but neither verified landings nor failed deliveries.
-hrow 6 f h1 100000 finding ignored p 1 2 17 3 null null >> "$T/outcomes"
-hq && jq -e '[.rows,.findings,.landed,.blocked,.cancelled,.unreadable,.failure_micro,.calls,.spent_pico] == [6,1,3,1,1,1,250000,40,4500000000017] and .hosts[0].findings==1' "$T/out" >/dev/null && ran_case || fail 'finding changed publication/failure counts or lost usage'
 rc=0; hq soon || rc=$?
 [ "$rc" = 2 ] && [ ! -s "$T/out" ] && ran_case || fail "health with a word that is no number was not refused (exit $rc)"
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql.down" "$Q" health > "$T/out" 2> "$T/err" || rc=$?

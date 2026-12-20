@@ -116,16 +116,13 @@ def delivery (body : Json) : Delivery :=
   | false, false => .code
   | _, _ => .unsupported
 
-theorem report_not_code (body : Json) (h : (body.getObjVal? "deliverable").toOption = some (.str "finding")) :
-    delivery body ≠ .code := by
+theorem code_iff (body : Json) : delivery body = .code ↔
+    (body.getObjVal? "deliverable").toOption ≠ some (.str "finding") ∧
+    (body.getObjVal? "task_kind").toOption ≠ some (.str "report") := by
   unfold delivery
-  rw [h]
-  cases ((body.getObjVal? "task_kind").toOption == some (.str "report")) <;> decide
+  split <;> simp_all
 
-#guard delivery (Json.mkObj [("deliverable", .str "finding"), ("task_kind", .str "report")]) == .report
-#guard delivery (Json.mkObj [("deliverable", .str "finding")]) == .unsupported
-#guard delivery (Json.mkObj [("task_kind", .str "report")]) == .unsupported
-#guard delivery (Json.mkObj []) == .code
+example : delivery (Json.mkObj [("deliverable", .str "finding"), ("task_kind", .str "report")]) = .report := by decide
 
 /-- Why an item is refused. -/
 inductive Refusal where

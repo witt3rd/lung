@@ -42,7 +42,7 @@ A Captain can start with parallel investigations, collect competing explanations
 
 ## Implementation order
 
-**Step 1, partial:** [one shell request](../../pool/README.md#ask-a-worker-for-a-text-reply) reached an already-polling ordinary worker on disposable PostgreSQL. It returned a revision-bound text answer and woke the requesting inbox with a scripted model. No manual worker invocation, commit or separate supervisor. The fixture used an enrolled task and trusted queue client. Next deliver the wake into the originating conversation without manual polling. An investigation is an example, not a separate lifecycle. The [project execution contract](#project-execution-contract) is a prerequisite for paid delegation and multi-Captain fan-out. The [first field test](first-contact.md) records the original gap. Use the read-only Prospecta scenario to guide development from the start; run the full pilot at step 7. The capacity audit in step 2 can proceed alongside step 1. L10 applies throughout.
+**Step 1, partial:** [one shell request](../../pool/README.md#ask-a-worker-for-a-text-reply) reached an already-polling ordinary worker on disposable PostgreSQL. It returned a revision-bound text answer and woke the requesting inbox with a scripted model. No manual worker invocation, commit or separate supervisor. The fixture used an enrolled task and trusted queue client. Next deliver the wake into the originating conversation without manual polling. An investigation is an example, not a separate lifecycle. The [project execution contract](#project-execution-contract) is a prerequisite for paid delegation and multi-Captain fan-out. Use the read-only Prospecta scenario to guide development from the start; run the full pilot at step 7. The capacity audit in step 2 can proceed alongside step 1. L10 applies throughout.
 
 | Step | Work | Evidence required to advance |
 |---|---|---|
@@ -125,8 +125,6 @@ Use independent client processes, an isolated shared database and instrumented f
 4. **Failure and recovery:** lose the acknowledgment after a provider starts work, restart the Captain and dispatcher, then replay and cancel. Check no duplicate start, premature release or double charge. Reconcile completion and show capacity becomes usable again. Withhold billing evidence and verify a visible hold, not invented headroom.
 
 ## First acceptance scenario: Prospecta P01
-
-**First observation:** [L01 field test at `660a9a78`](first-contact.md) reached the chat boundary, not a specialist. Native chat did not expose the inbox pair in the tested configuration; steward research submission required a file. L13 remains open.
 
 **Queue boundary:** [L22](../../pool/conformance.sh) checks that two finishes can produce one wake. Reconcile outstanding IDs against durable outcomes. The [ordinary worker exercise](../../scripts/test_cleanroom_db_bootstrap.sh) checks checkout access, write refusal, reply and inbox delivery. Neither establishes authenticated Pi/Agy delivery.
 

@@ -1,5 +1,4 @@
 import VbmDispatcher.Pool
-import LungSpec.WorkItem
 import LeanJson.Compat
 /-! # Reading the pool's rows into the spec's types: the decoding and the choosing, as proved functions
 
@@ -130,14 +129,12 @@ structure Body where
   needs    : List String
   retries  : Nat
   priority : Nat
-  unsupported : Bool := false
   deriving Repr, DecidableEq
 
 /-- An item's body. -/
 def bodyOf (j : Json) : Except String Body := do
   return { id := ← text j "id", deps := ← texts j "deps", keys := ← texts j "keys", cls := ← classOf (← text j "class"),
-           needs := ← texts j "needs", retries := ← number j "retries", priority := ← number j "priority",
-           unsupported := WorkItem.delivery j == .unsupported }
+           needs := ← texts j "needs", retries := ← number j "retries", priority := ← number j "priority" }
 
 /-- A live message, as `pool/pool-fold` reads one snapshot line. Times are the database's clock in whole seconds. -/
 structure Snap where
@@ -328,19 +325,6 @@ def itemOf (r : Snap) (names : List (Nat × String)) : VbmDispatcher.Pool.Item :
 /-- The item keeps the row's id and keys. -/
 theorem itemOf_id_keys (r : Snap) (names : List (Nat × String)) : (itemOf r names).id = r.msg ∧ (itemOf r names).keys = r.body.keys := ⟨rfl, rfl⟩
 
-/-- Withhold legacy or inconsistent non-code requests. Reports and code use
-    the same dispatcher. Keep leased rows (including their file keys) and the
-    original name table so dependencies still resolve. -/
-def forCode (finding : Bool) (entry : Entry) : Bool :=
-  !(finding && entry.state == .pending)
-
-theorem forCode_iff (finding : Bool) (entry : Entry) :
-    forCode finding entry = true ↔ (finding = true → entry.state ≠ .pending) := by
-  cases finding <;> simp [forCode]
-
-example : forCode true ⟨item 1, .pending, 1, [], 0⟩ = false := by decide
-example : forCode true ⟨item 1, .claimed ⟨1⟩, 1, [], 0⟩ = true := by decide
-
 /-- The live row as the snapshot shows it, by the spec's own `Row.entry?` with the row's `gen`, `vt_at` as `vt` and `db_now` as `now` (whole seconds): a visible row that is exhausted is `.blocked .lost`;
 visible and not exhausted is `.pending`; a row held under a live lease (NOT visible: its `vt_at` is ahead of the database's clock) is `.claimed`; a delayed row with no holder is not offered. The row's
 `visible` column is the store's own answer to the same comparison, and a `vt_at`/`db_now` pair that would say something else is a row that disagrees with itself: it is REFUSED, never resolved by preferring
@@ -348,8 +332,7 @@ one over the other. `lostOn` is the previous holder of a visible row whose `gen 
 def snapEntry (lb : Labels) (r : Snap) (names : List (Nat × String)) : Except String (Option Entry) :=
   if r.visible != decide (r.vt ≤ r.now) then
     .error s!"a snapshot row says visible: {r.visible}, while vt_at {r.vt} against db_now {r.now} says otherwise"
-  else .ok ((Row.entry? (itemOf r names) ⟨r.gen, r.vt, r.host.bind lb.hostId, r.body.retries⟩ r.now).filter
-    (forCode r.body.unsupported))
+  else .ok (Row.entry? (itemOf r names) ⟨r.gen, r.vt, r.host.bind lb.hostId, r.body.retries⟩ r.now)
 
 /-- A row is refused exactly when its `visible` column disagrees with its own clocks. -/
 theorem snapEntry_error_iff (lb : Labels) (r : Snap) (names : List (Nat × String)) :

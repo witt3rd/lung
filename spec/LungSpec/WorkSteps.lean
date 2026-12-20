@@ -380,9 +380,10 @@ def textReport (code : UInt32) (base : String) (entries : List Entry) : Json := 
     ("spentExact",toJson stop.spentKnown), ("promptTokens",toJson stats.prompt),
     ("cachedTokens",toJson stats.cached), ("completionTokens",toJson stats.completion)])
 
-#guard answerText [.assistant "text", .turnEnd .answered none] == some "text"
-#guard answerText [.assistant "text", .turnEnd .failed none] == none
-#guard answerText [.assistant "text", .toolCall "1" "tool" "{}", .turnEnd .answered none] == none
+theorem answerText_failed (prior : List ChatTrace.Body) (reason : Option String) :
+    answerText (prior ++ [.turnEnd .failed reason]) = none := by simp [answerText]
+
+example : answerText [.assistant "text", .turnEnd .answered none] = some "text" := rfl
 
 /-! ## 6. The command line -/
 
