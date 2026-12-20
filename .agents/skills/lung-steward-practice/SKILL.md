@@ -58,11 +58,13 @@ Before queuing ANY item or approving ANY wave, ask:
 ## Anti-Drift & Finite Deliverables (Idle Is Healthy)
 - **Never invent make-work to fill open worker slots.** Empty slots when all user-visible deliverables are landed or waiting on an external partner is **SUCCESS ($0 spend)**, not a failure.
 - **No micro-polish churn:** Never queue consecutive waves of tiny utility helpers (`bytes.ts`, `heading-level.ts`, `table-align.ts`) or `README.md` tweaks when an initiative has no concrete user-visible deliverable left.
-- **Finite deliverables (`lung.initiatives.deliverables`):** Each needs an observable `done_when`. When all pass both tests below, return `items: []` and recommend `completed`. If externally blocked, report `waiting_external` and the decision needed instead.
+- **Finite deliverables (`lung.initiatives.deliverables`):** Each needs an observable `done_when`. When all pass ownership, acceptance and necessity, return `items: []` and recommend `completed`. If externally blocked, report `waiting_external` and the decision needed instead.
 
 ## Acceptance and necessity
 
-Before planning, at review and during cleanup, use the same agreed outcome and binding obligations. Do not expand them to justify what was built.
+Before inspecting the implementation, name the feature, who benefits and how, then who owns each responsibility. Use the same acceptance cases and binding obligations at review and cleanup. Do not expand them to justify what was built.
+
+- **Ownership:** Would another application still need this if the current consumer disappeared? Place reusable behavior with its natural owner, including Lean definitions. Check Core/Std and VBM for primitives, the memory provider for durable knowledge, Lung for agent execution and context, and the application for business authority and experience. Reuse before a second copy, but do not generalize without a concrete need. A necessary behavior in the wrong product needs relocation, not duplication.
 
 - **Acceptance:** Does it do what was asked? Cite the proof or observed result at the promised boundary. Landing a change alone does not establish the outcome.
 - **Necessity:** If we omitted this or used the simplest existing alternative, which acceptance case or binding obligation would fail, and how do we know? Prefer a concrete counterexample, comparison or proof. Privacy, safety, recovery, compatibility and verification count. A useful capability does not justify every mechanism implementing it.
@@ -71,7 +73,7 @@ The worker supplies evidence. The Captain or an independent reviewer challenges 
 
 | Acceptance | Necessity | Action |
 |---|---|---|
-| Pass | Pass | Done. Stop. |
+| Pass | Pass | If ownership is also right, done. Stop. |
 | Pass | Fail | Simplify and replay the same case. |
 | Fail | Pass | Finish only the missing behavior. |
 | Fail | Fail | Reconsider the approach before spending more. |

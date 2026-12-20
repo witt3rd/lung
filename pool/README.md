@@ -66,11 +66,11 @@ Authenticate a dedicated login per tenant/project/host binding for the pilot. Re
 
 ## Ask a worker for a text reply
 
-From a trusted operator shell with the normal pool connection (`LUNG_Q` selects the queue binary), set `LUNG_PROJECT_ID` to the enrolled project's UUID. Use a unique, already authorized item slug and an existing reply inbox:
+From a trusted operator shell with the normal pool connection (`LUNG_Q` selects the queue binary), set `LUNG_PROJECT_ID` to the enrolled project's UUID. Use a unique, authorized item slug. Pass `-` if you recover by ID (as Pi does); the queue retains normal project steward routing. Replace `-` with a registered inbox name only if you consume its wakes:
 
 ```sh
-pool/task --report demo question_1 captain_1 'What does the release check verify? Cite the source.'
-# Continue other work. On an inbox wake or reconnect:
+pool/task --report demo question_1 - 'What does the release check verify? Cite the source.'
+# Continue other work. Retrieve by ID:
 pool/task --result question_1
 ```
 

@@ -109,6 +109,17 @@ runq finish pool "$wm0" "$wg0" '{"outcome":"done","kind":"steward"}' >/dev/null
 w0_after=$(runq snapshot pool | jq -s '[.[] | select(.body.kind == "outcome_wake" and .body.steward == "steward:unreg")] | length')
 [ "$w0_after" = "0" ] && ran_case || fail "finishing outcome_wake triggered recursive wake: $w0_after" 
 
+# Result-by-ID clients do not own inboxes. The ordinary project wake must
+# remain independent of fetching the durable result.
+client() { env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql" LUNG_PROJECT_ID="$PROJ_ID" LUNG_Q="$Q" pool/task "$@"; }
+client --report demo lookup - 'Read the source' >/dev/null
+claim=$(runq claim pool lookup 30)
+runq finish pool "$(jq -er .msg_id <<<"$claim")" "$(jq -er .gen <<<"$claim")" '{"outcome":"finding","reply":"answer","revision":"abc123"}'
+client --result lookup | jq -e '.body.reply=="answer" and .body.revision=="abc123"' >/dev/null && ran_case || fail 'no report by ID'
+wake=$(runq claim pool - 30)
+jq -e '.body.kind=="outcome_wake" and .body.item_id=="lookup" and .body.steward=="steward:demo" and .body.project=="demo"' <<<"$wake" >/dev/null && ran_case || fail 'misdirected report wake'
+runq finish pool "$(jq -er .msg_id <<<"$wake")" "$(jq -er .gen <<<"$wake")" '{"outcome":"done","kind":"steward"}'
+
 # 2. Register steward for project 'proj1'
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c "select lung.register_steward('proj1', '$PROJ_ID'::uuid, 'steward_proj');" >/dev/null
 

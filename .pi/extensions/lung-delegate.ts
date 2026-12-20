@@ -33,10 +33,9 @@ async function submitReport(
   project: string,
   projectId: string,
   itemId: string,
-  replyInbox: string,
   question: string,
 ): Promise<void> {
-  await execFileAsync(poolTask, ["--report", project, itemId, replyInbox, question], {
+  await execFileAsync(poolTask, ["--report", project, itemId, "-", question], {
     env: { ...process.env, LUNG_PROJECT_ID: projectId },
     timeout: 15_000,
   });
@@ -123,9 +122,8 @@ export default function (pi: ExtensionAPI) {
       const projectId = await resolveProjectId(project);
       const hex = randomBytes(3).toString("hex");
       const itemId = `ask-${project}-${hex}`;
-      const replyInbox = `pi_${randomBytes(4).toString("hex")}`;
 
-      await submitReport(poolTask, project, projectId, itemId, replyInbox, params.question);
+      await submitReport(poolTask, project, projectId, itemId, params.question);
       pending.set(itemId, { itemId, project, question: params.question, poolTask });
       ensureTimer();
 
@@ -136,7 +134,7 @@ export default function (pi: ExtensionAPI) {
             text: `Delegated \`${itemId}\` to the Lung pool for project \`${project}\`. You can continue talking; the worker's result will be delivered automatically when ready.`,
           },
         ],
-        details: { itemId, project, projectId, replyInbox },
+        details: { itemId, project, projectId },
       };
     },
   });
