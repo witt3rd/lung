@@ -114,6 +114,27 @@ theorem quantile?_nil (q : Nat) : quantile? [] q = none := by simp [quantile?]
 example : quantile? [50, 10, 90, 30] 900 = some 90 := by simp [quantile?, Flow.quantile_ex10]
 example : quantile? [50, 10, 90, 30] 500 = some 50 := by simp [quantile?, Flow.quantile_ex10]
 
+/-! ## Spend coverage (mission reconciliation 2.4.1)
+The sum is a known subtotal. Missing spend is not a reported zero.
+Coverage counts readable outcomes in the same window or group as the sum. -/
+
+def priced (rs : List Row) : Nat := (rs.filterMap Row.spentPico).length
+
+theorem unpriced_exact (rs : List Row) :
+    rs.length - priced rs = rs.countP (fun r => r.spentPico.isNone) := by
+  have h : rs.length = priced rs + rs.countP (fun r => r.spentPico.isNone) := by
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases e : r.spentPico <;> simp [priced, e] at * <;> omega
+  omega
+
+theorem priced_le_rows (rs : List Row) : priced rs ≤ rs.length :=
+  List.length_filterMap_le _ _
+
+example : priced [{ tick := 0, host := "h", project := "p", fate := .finding, spentPico := some 0 },
+    { tick := 0, host := "h", project := "p", fate := .finding }] = 1 := rfl
+
 /-! ## Groups: by host, by project, by kind -/
 
 /-- The figures of the rows of one key. -/

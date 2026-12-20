@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.HealthReport
+import LungSpec.Money
 import LungSpec.QueueCli
 import LungSpec.FleetViewRun
 /-! # LungSpec.HealthRun: `lung-queue health [--human] [DAYS]` as a program the interpreter only performs (it reads and prints)
@@ -21,6 +22,29 @@ def rowOf (j : Json) : Except String Row := do
   let b ← j.getObjVal? "body"
   return { tick := f.tick, host := f.host, project := f.project.getD "", fate := f.fate, spentPico := f.spentPico, wallS := f.wallS,
            rounds := ← number? b "rounds", calls := ← number? b "calls", promptTokens := ← number? b "promptTokens", cachedTokens := ← number? b "cachedTokens" }
+
+/-- The gateway has already scoped the SQL rows to its caller. Decode its
+    projection without converting decimal pico strings through a float. -/
+def gatewayRow (j : Json) : Except String Row := do
+  let ending ← endingOf (← text j "outcome")
+  let amount ← match ← text? j "spent_pico" with
+    | none => pure none
+    | some s => match s.toNat? with
+      | some n => pure (some n)
+      | none => throw "invalid spent_pico"
+  return {
+    tick := ← number j "tick", host := ← text j "host", project := ← text j "project",
+    fate := fateOfEnding ending (← text? j "kind") none, spentPico := amount,
+    wallS := ← number? j "wall_s", calls := ← number? j "calls", rounds := ← number? j "rounds",
+    promptTokens := ← number? j "prompt_tokens", cachedTokens := ← number? j "cached_tokens" }
+
+/-- Operator wording for the known subtotal, including fully unpriced groups. -/
+def spendSummary (amount pricedRows rows : Nat) : String :=
+  let cost := if pricedRows = 0 then "no reported cost" else s!"known ${Money.toDecimal amount}"
+  s!"{cost} ({pricedRows} priced, {rows - pricedRows} unpriced)"
+
+example : spendSummary 348136050000 4 6 = "known $0.34813605 (4 priced, 2 unpriced)" := by decide +kernel
+example : spendSummary 0 0 1 ≠ spendSummary 0 1 1 := by decide +kernel
 
 /-- The rows the lines give, and how many lines could not be read. -/
 def readAll (lines : List String) : List Row × Nat :=
