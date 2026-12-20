@@ -29,8 +29,8 @@ Before queuing ANY item or approving ANY wave, ask:
 - **Initiatives:** Concrete vertical slices that move 1–2 KRs. Every initiative carries a clear `done_when` and an active `next_step_note` pointing workers at the exact runtime/UI/API boundary to advance.
 - **Wave Planning (`plan_wave`):**
   - Every wave MUST include runtime/product wiring (`!spec/ && !docs/`), or explicitly move a KR (Decision `0085` `WaveProgressGate`).
-  - Prefer 3–6 small, file-disjoint, vertical-slice items (~150–300 lines) that land cleanly and show visible progress in the live app.
-  - When an initiative is genuinely done or blocked on an external human decision/credential, return **`items: []`** and raise a crisp 7-part Owner Ask — **never invent busywork**.
+  - Use the fewest items that deliver the outcome. One is enough; zero if already satisfied.
+  - Return `items: []` when done or externally blocked. Raise an Owner Ask only when an owner decision is needed.
 
 ## Queue Operations & Failure Triage
 
@@ -49,7 +49,6 @@ Before queuing ANY item or approving ANY wave, ask:
 ## Do NOT
 
 - **Do NOT generate consecutive waves of unwired standalone spec files.** Specs exist to verify real product behaviour, not as an end in themselves.
-- **Do NOT invent work when blocked externally or when an initiative is complete** — return `items: []` and escalate via an Owner Ask.
 - **Do NOT hardcode single-customer special cases** — model multi-tenant/multi-entity cleanly from farm/customer #1.
 - **Do NOT rescue the same failure class by hand a third time** without fixing its root cause.
 - **Do NOT leave stale statements in `AGENTS.md`** that contradict the live codebase.
@@ -59,12 +58,29 @@ Before queuing ANY item or approving ANY wave, ask:
 ## Anti-Drift & Finite Deliverables (Idle Is Healthy)
 - **Never invent make-work to fill open worker slots.** Empty slots when all user-visible deliverables are landed or waiting on an external partner is **SUCCESS ($0 spend)**, not a failure.
 - **No micro-polish churn:** Never queue consecutive waves of tiny utility helpers (`bytes.ts`, `heading-level.ts`, `table-align.ts`) or `README.md` tweaks when an initiative has no concrete user-visible deliverable left.
-- **Finite deliverable checklists (`lung.initiatives.deliverables`):** Every active initiative (framed as an Epic where helpful) should track 3–7 concrete, user-visible deliverables (User Stories with an explicit `done_when`). When all deliverables are landed (or externally blocked), return **`items: []`** with `recommended_status: "completed"` (or `"waiting_external"`) and open ONE concise Owner Ask rather than re-planning indefinitely.
-- **Stop at `done_when` (Breadth First, `MISSION.md`):** Interactive and autonomous sessions alike must check live Postgres initiatives before starting, reuse existing primitives before adding tables or subsystems, and stop as soon as the stated `done_when` is met. Do not expand scope to anticipate hypothetical scenarios (for example, hostile imposter defenses or parallel accounting systems) that are not required by the current story.
+- **Finite deliverables (`lung.initiatives.deliverables`):** Each needs an observable `done_when`. When all pass both tests below, return `items: []` and recommend `completed`. If externally blocked, report `waiting_external` and the decision needed instead.
+
+## Acceptance and necessity
+
+Before planning, at review and during cleanup, use the same agreed outcome and binding obligations. Do not expand them to justify what was built.
+
+- **Acceptance:** Does it do what was asked? Cite the proof or observed result at the promised boundary. Landing a change alone does not establish the outcome.
+- **Necessity:** If we omitted this or used the simplest existing alternative, which acceptance case or binding obligation would fail, and how do we know? Prefer a concrete counterexample, comparison or proof. Privacy, safety, recovery, compatibility and verification count. A useful capability does not justify every mechanism implementing it.
+
+The worker supplies evidence. The Captain or an independent reviewer challenges the alternative against the mission, not just the worker's explanation. Use deterministic evidence where available and independent judgment for meaning. Use the existing review, not a new service or gate.
+
+| Acceptance | Necessity | Action |
+|---|---|---|
+| Pass | Pass | Done. Stop. |
+| Pass | Fail | Simplify and replay the same case. |
+| Fail | Pass | Finish only the missing behavior. |
+| Fail | Fail | Reconsider the approach before spending more. |
+
+Unknown is not a pass or a deletion warrant. Omit unsubstantiated additions. For existing behavior, identify the unresolved dependency before removal.
 
 ## Feature-First Parallel DAG Planning (Frontier Tech-Lead Pattern)
 - **Worker granularity vs. Steward orchestration:** Individual worker items stay focused (~150-300 lines, 1-3 files) for fast Tier 1 and high land rate, while the **Steward** orchestrates workers to land complete, high-impact end-to-end features fast.
-- **One high-impact deliverable per wave:** Follow `Mission -> Goals (OKRs) -> Key Results (KPIs) -> Initiatives -> Finite Deliverables -> Parallel Slice DAG`. Pick the single highest-impact open deliverable and decompose it into a 3-5 item parallelizable DAG (`contract/schema -> parallel server/core + UI/surface -> wiring/verification`) with **disjoint `files`** on concurrent slices so multiple workers swarm the feature simultaneously without merge conflicts.
+- **One high-impact deliverable per wave:** Split only when real dependencies or independent work justify it. Concurrent slices need disjoint `files`. Do not manufacture parallel work.
 - **No micro-polish drift:** Never scatter waves across unrelated 1-file tweaks or utility refactors while high-value deliverables remain open; when all deliverables are landed or externally blocked, emit `items: []` (idle is healthy).
 - **Frontier planning, everyday execution:** Planning waves (`task_kind: "plan_wave"`) route to `route_class: "frontier"` (1 high-leverage call per wave) while `impl` workers execute on `everyday`.
 

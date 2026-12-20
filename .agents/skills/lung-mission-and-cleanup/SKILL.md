@@ -27,10 +27,10 @@ Include a **Practical Resource Test** in `MISSION.md`. Before starting any effor
 
 Lung's control plane (`lung.goals`, `lung.initiatives`) is intentionally unopinionated. A project can apply Epics and User Stories as a working discipline without changing Lung's schema:
 
-- **Goals (Objectives) -> `lung.goals`:** 3–5 qualitative, user- or operator-facing outcomes tied directly to `MISSION.md`.
+- **Goals (Objectives) -> `lung.goals`:** Qualitative, user- or operator-facing outcomes tied directly to `MISSION.md`.
 - **Key Results (KPIs) -> `lung.goals.metric`:** Observable, verifiable outcomes (never activity counts). Keep wording honest (for example, "source-grounded, attributable answer" rather than "verified answer" on pass 1).
 - **Epics -> `lung.initiatives`:** A bounded capability slice under one Goal.
-- **User Stories -> `lung.initiatives.summary` / `deliverables`:** 3–7 concrete stories in the form:
+- **User Stories -> `lung.initiatives.summary` / `deliverables`:** Only the stories the outcome needs, in the form:
   > *As `<who>`, I can `<do what>`, so that `<outcome>`.*
   > **`done_when`:** `<one concrete, observable end-to-end result>`
   > **`not_required_for_this_pass`:** `<explicit exclusions>`
@@ -42,7 +42,7 @@ Always check live Postgres (`lung.goals`, `lung.initiatives`) before starting wo
 Work spirals when each completed step opens new directions without a hard stop. Enforce four rules:
 
 1. **Breadth first, iterative deepening.** Make the simplest coherent end-to-end journey barely work before deepening any component.
-2. **Hard `done_when` stop.** Before every change, ask: *Which part of the stated `done_when` fails without this change?* If none, leave it out. Stop as soon as `done_when` is met and move across the roadmap.
+2. **Hard stop.** Apply [acceptance and necessity](../lung-steward-practice/SKILL.md#acceptance-and-necessity) before adding machinery and again before closing. When both pass, stop.
 3. **Use existing primitives first.** Extend the existing queue, worker, ledger, or schema before adding a new table, service, or subsystem.
 4. **Proportional threat model.** Design for real operational failures (crashes, retries, accidental leaks). Do not invent elaborate defenses against hypothetical adversaries or future scale unless the current story requires them.
 
@@ -53,14 +53,8 @@ When a project has accumulated fast, loosely bounded commits, run this audit **b
 1. **Lock the target first.** Write or confirm `MISSION.md`, Goals (OKRs/KPIs), Epics, and User Stories with crisp `done_when` criteria.
 2. **Determine the audit window.** Find the last deployed release or migration across all target environments (do not guess; query actual deployed state).
 3. **Inventory the diff.** List all commits, new migrations, new spec files, and new modules since that baseline, grouped by stream.
-4. **Diff against User Stories.** For every artifact, classify it:
-   - **Keep:** Directly required by an active User Story's `done_when`.
-   - **Simplify:** Serves a real story but carries unnecessary ceremony or defensive overhead.
-   - **Delete / Prune:** Unwired specs (imported by nothing), retired prototypes, duplicate subsystems, or speculative machinery serving no story.
-5. **Execute cleanup in order:**
-   - First: zero-risk deletions (dead/unwired files, stale docs, missing inert doc mappings in `.land/areas.json`).
-   - Second: codify the lessons in `AGENTS.md` and skills so the failure mode cannot recur.
-   - Third: simplify ceremony and prune/squash un-deployed junk migrations (only after confirming zero deployments on every target environment).
+4. **Compare the outcome and the machinery separately.** Apply both tests to existing artifacts. Trace the real caller, external consumers and proof obligations. An unimported spec could be a missing feature, a proof-only dependency or obsolete code. A second implementation can pass acceptance while failing necessity.
+5. **Simplify only on evidence.** Preserve the required behavior and replay its acceptance case after subtraction. Never rewrite migrations without verifying deployment history on every target and obtaining the required authority.
 6. **Close the cleanup Epic** when its `done_when` checklist is green, then resume breadth-first feature delivery on the highest-priority User Story.
 
 ## Verify
@@ -68,4 +62,4 @@ When a project has accumulated fast, loosely bounded commits, run this audit **b
 - `MISSION.md` exists and passes the 5-question resource test.
 - Live Postgres `lung.goals` and `lung.initiatives` reflect the current Goals, Epics, and User Stories.
 - Every active Epic has explicit `done_when` and `not_required_for_this_pass` boundaries.
-- Dead/unwired files identified in the audit are removed and Tier 1 passes.
+- State the acceptance evidence and independent necessity judgment separately. Required checks pass; unresolved obligations remain visible.
