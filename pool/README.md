@@ -64,6 +64,20 @@ Authenticate a dedicated login per tenant/project/host binding for the pilot. Re
 
 **Remaining evidence:** On an isolated migrated database trace actual signed binaries, including children and retries. Record authenticated/effective roles, membership and role-switch closure, ownership, public and inherited grants, routine execution context, row policies, exact operations, typed refusals and recipient state, without credentials. Verify the login has no administrative, role-management or row-policy bypass powers. Test same-host cross-project and cross-tenant isolation, alias collisions, missing bindings and database failures. The migration numbers above are code landmarks, not a validated deployment sequence. Keep workers drained if restricted authorization cannot be established.
 
+## Ask a worker for a text reply
+
+From a trusted operator shell with the normal pool connection (`LUNG_Q` selects the queue binary), set `LUNG_PROJECT_ID` to the enrolled project's UUID. Use a unique, already authorized item slug and an existing reply inbox:
+
+```sh
+pool/task --report demo question_1 captain_1 'What does the release check verify? Cite the source.'
+# Continue other work. On an inbox wake or reconnect:
+pool/task --result question_1
+```
+
+Submission returns the ID immediately, not an answer. The normal `pool/loop` → `lung-serve` → `lung-work` path handles placement, checkout, routing, budget and cleanup. The worker uses a chat turn with a read-only worktree instead of the code orchestrator. It skips preparation and build hooks. The terminal `finding` outcome includes `body.reply` and `body.revision`, not a landed SHA. Code still requires a candidate. `pool/inbox take captain_1` leases a wake; acknowledge with `pool/inbox ack` after recovery. Wakes coalesce. Check every outstanding ID, not only the one in the wake. `--result` exits 10 if unavailable. Reuse the same ID after an uncertain send.
+
+This is an operator client, **not** an access boundary: result lookup filters the ordinary pool outcomes locally. Only submit material appropriate for that queue. Existing project and item policy must allow ordinary execution; no command creates grants or overrides required software acceptance. Upgrade workers and their `scripts/task` together before use. The non-code marker keeps this work off dispatchers that understand the previous report-only refusal. No Pi/Agy plugin or separate service is required to invoke the shell command.
+
 ## Fixed-host claim admission (0059)
 
 Two sessions can observe the same free slot. `lung.claim` now serializes `pool` claims on the existing `lung.capacity_pools` row for the login's fixed host (`lung.host()`), not the Captain, project or caller-supplied profile. A disabled, draining, zero-slot or stale host cannot take work. The ordinary snapshot/renew heartbeat still applies. A full host gets no claim: the message stays visible with its delivery count unchanged. Inbox queues remain independent.

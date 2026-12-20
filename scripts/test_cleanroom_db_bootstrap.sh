@@ -368,7 +368,13 @@ git -C "$T/clone" add scripts
 git -C "$T/clone" -c user.name=test -c user.email=t@t commit -qm fixture
 cp pool/repo-cache "$T/tool/pool/"
 round='{"tool_calls":[{"name":"python","arguments":{"code":"open(\"result\",\"w\").write(\"confirmed\")"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}'
-MOCK_BODIES="$T/requests" mock_serve "{\"replies\":[$round,$round]}"
+read_round=$(jq -cn --arg code 'import errno
+assert "verified" in open("scripts/land-direct").read()
+try:
+    open("should-not-exist", "w")
+except OSError as e:
+    print(int(e.errno == errno.EROFS))' '{tool_calls:[{name:"python",arguments:{code:$code}}]}')
+MOCK_BODIES="$T/requests" mock_serve "{\"replies\":[$round,$round,$read_round,\"The fixture checks result before publication.\"]}"
 model_pid=$srv
 cat > "$T/tool/scripts/task" <<TASK
 #!/bin/bash
@@ -388,10 +394,12 @@ update lung.allowances set grant_amount=2000000000000 where allowance_id='other-
 grant execute on function lung_worker.reserve_job(bigint,int,text,text,text,text,text,text,text,numeric) to h_other;
 insert into lung_worker.meters select 'other-allowance',oid,rolname from pg_roles where rolname='fixture_meter';
 insert into lung.items(item_id,project_id,slug,title,status)
-values (gen_random_uuid(),'00000000-0000-7000-8000-000000000002','interrupted','Interrupted','ready');
+values (gen_random_uuid(),'00000000-0000-7000-8000-000000000002','interrupted','Interrupted','ready'),
+       (gen_random_uuid(),'00000000-0000-7000-8000-000000000002','question','Question','ready');
+select lung.open_queue('inbox_requester');
 insert into lung_acceptance.bindings(tenant_id,project_id,item_id,generation,owner_id,repository,target_ref,requirement,policy_id,revision,policy_digest)
 select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','main','exempt',gen_random_uuid(),1,'fixture'
-from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug in ('outside','interrupted');
+from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug in ('outside','interrupted','question');
 SQL
 worker_queue send pool outside '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":5,"intent":"write confirmed to result","done_when":"reported"}' >/dev/null
 job_env() {
@@ -456,4 +464,14 @@ settle_lost() { docker exec "$ID" psql -XAt -U fixture_meter -d postgres -v ON_E
 [ "$(settle_lost "$observed")" = t ] && [ "$(settle_lost "$observed")" = t ] && [ "$(settle_lost 0)" = f ] && ran_case || fail 'interrupted settlement not idempotent'
 [ "$(scoped "$balance_sql")" = "other-allowance|$((4000000000000-charge-observed))|0|5" ] &&
   [ "$(git -C "$T/clone" rev-parse refs/heads/verified/agent/interrupted)" = "$effect" ] && ran_case || fail 'wrong reconciliation after effect'
+# Same authorized worker, provider, project and queue; text instead of a candidate.
+client() { env -i PATH="$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" LUNG_PROJECT_ID=00000000-0000-7000-8000-000000000002 LUNG_Q="$Q" "$@"; }
+client pool/task --report other question requester 'What does the fixture check before publication?' >/dev/null || fail 'submit report'
+job_env .lake/build/bin/lung-serve @db pool 120 30 >"$T/serve.out" 2>"$T/err" || fail 'report tick'
+client pool/task --result question | jq -e --arg rev "$(git -C "$T/clone" rev-parse HEAD)" '
+  .body.outcome=="finding" and .body.reply=="The fixture checks result before publication." and
+  .body.revision==$rev and .body.landedSha==null and .body.calls==2 and .body.spentPico>0' >/dev/null && ran_case || fail 'missing text reply'
+jq -e 'any(.messages[]; .role=="tool" and (.content|fromjson? == 1))' "$T/requests/6.json" >/dev/null && ran_case || fail 'read-only worktree check failed'
+client pool/inbox take requester | jq -e '.body.item_id=="question" and .body.outcome_kind=="finding"' >/dev/null && ran_case || fail 'missing reply wake'
+[ -z "$(git -C "$T/clone" for-each-ref refs/heads/verified/agent/question)" ] && ran_case || fail 'report published'
 ran_done test_cleanroom_db_bootstrap

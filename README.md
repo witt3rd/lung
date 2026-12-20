@@ -34,7 +34,7 @@ The software factory is one way to organize the team. The same agent core should
 
 Multiple Captains in Pi, Agy or Lung should share LAN compute and elastic cloud capacity. **Specialists must use the bound project's budget, models, providers and credentials.** A shared fleet ceiling can restrict a project, never fund it by default. Lung governs project work, not your personal Pi or Agy bill. Opening another conversation must not multiply the owner's budget or turn a LAN-only request into paid cloud work. See the [project execution contract](docs/composable-engagements/ROADMAP.md#project-execution-contract) for the enforcement work still required.
 
-**Demonstrated so far:** in an offline test, a Lung chat received a typed finding from a second Lung process through a test adapter. The finding survived a chat restart without a second invocation. Native fleet delegation and shared admission across concurrent Captains are still in progress. See the [Composable Engagements roadmap](docs/composable-engagements/ROADMAP.md) for the implementation order and acceptance tests.
+**Try it from an authorized shell:** [request a text reply](pool/README.md#ask-a-worker-for-a-text-reply) with `pool/task --report`. The existing pool loop picks up the job and wakes the reply inbox. `pool/task --result` recovers the answer and checkout revision. This works through the ordinary worker, without a software commit. It does not yet notify a Pi or Agy conversation automatically. See the [Composable Engagements roadmap](docs/composable-engagements/ROADMAP.md) for the implementation order and acceptance tests.
 
 ---
 

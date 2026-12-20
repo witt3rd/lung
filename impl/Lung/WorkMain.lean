@@ -231,7 +231,8 @@ def run (c : Ctx) : IO UInt32 := do
   let mut x := sp.setup
   -- A report-only item delivered directly must not fall through to either
   -- publication route, even if the project permits ordinary code work.
-  if WorkItem.findingOnly c.item then
+  let reportOnly := WorkItem.delivery c.item == .report
+  if WorkItem.delivery c.item == .unsupported then
     say c "report-only work cannot enter code delivery"
     return ← endWith c made (WorkEnd.endNoAccess c.item)
   -- the project, the tool, the clone
@@ -266,6 +267,7 @@ def run (c : Ctx) : IO UInt32 := do
       return ← endWith c made (WorkEnd.endNoAccess c.item)
     | .independent => pure request
     | .ordinary => pure none
+  if reportOnly && acceptance.isSome then return ← endWith c made (WorkEnd.endNoAccess c.item)
   if c.profPath.isEmpty && !(System.FilePath.mk sp.tool).isAbsolute then
     say c "worker installation requires an absolute LUNG_TOOL_ROOT"
     return ← endWith c made (WorkEnd.endNoPlan c.item)
@@ -325,10 +327,10 @@ def run (c : Ctx) : IO UInt32 := do
   let penv : Env := tc.penv.toArray
   x := x.withEnv tc.penv tc.prepS tc.buildS
   -- THE REPOSITORY'S OWN HOOK (`.land/land.d/prepare`), for ANY project that has it: outside the jail, harness time, before the profile's prep; its exit is no verdict (`WorkSetup.next_hook`, `WorkSteps.gate_hook`)
-  if let some call := WorkCalls.hookCallIf x (← executable? s!"{work}/.land/land.d/prepare") then
+  if let some call := WorkCalls.hookCallIf x (!reportOnly && (← executable? s!"{work}/.land/land.d/prepare")) then
     discard <| perform call
   -- PREP: the project's own setup, outside the jail, harness time
-  if let some call := WorkCalls.prepCall x then
+  if let some call := (if reportOnly then none else WorkCalls.prepCall x) then
     let tp ← nowMs
     let (code, out, err) ← perform call
     IO.FS.writeFile (WorkSteps.scratchPath scratch "prep.log") (out ++ err)
@@ -336,7 +338,7 @@ def run (c : Ctx) : IO UInt32 := do
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prep" ((← nowMs) - tp) code.toNat)
     if let some r ← stopAt c made WorkEnd.stepPrep code.toNat then return r
   -- PREBUILD: bring the worktree's build up to date with the targets the finish gate names, outside the jail
-  if own then
+  if own && !reportOnly then
     let (_, targets, _) ← perform (WorkCalls.targetsCall work)
     let ts := WorkRun.words (WorkSteps.trim targets)
     x := x.withTargets ts
@@ -425,18 +427,22 @@ def run (c : Ctx) : IO UInt32 := do
     let t1 ← nowMs
     let setupMs := t1 - tStart
     Lung.TelemetrySpool.emit c.spool TelemetryLifecycle.mStarted
-    -- the orchestrator stays in this worker's session: the supervisor's group kill reaches it
-    let child ← IO.Process.spawn { cmd := "timeout", args := (WorkSteps.orchestrateArgs scratch owall).toArray, env := (penv ++ lenv).push ("LUNG_ACCEPTANCE_REQUEST", acceptance),
-                                    stdin := .null, stdout := .piped, stderr := .piped }
-    let errTask ← IO.asTask child.stderr.readToEnd
-    let out ← child.stdout.readToEnd
-    let code ← child.wait
-    let err ← IO.ofExcept errTask.get
+    -- Both commands stay in this worker's session for the supervisor's group kill.
+    let (code,out,err) ← if reportOnly then do
+      let input := WorkSteps.scratchPath scratch "message"
+      IO.FS.writeFile input (WorkSteps.strKey c.item "intent" |>.getD "")
+      let (rc,_,err) ← sh "timeout" #[toString owall, "bash", sp.tool ++ "/scripts/task", "--report", work, journal, input]
+        none (penv ++ (launchEnv plan.env).toArray)
+      let entries ← try pure (← AgentEnd.ioOpenReadOnly journal (some (scratch ++ "/home"))).2 catch _ => pure #[]
+      pure (rc, (WorkSteps.textReport rc base entries.toList).compress, err)
+    else
+      sh "timeout" (WorkSteps.orchestrateArgs scratch owall).toArray none ((penv ++ lenv).push ("LUNG_ACCEPTANCE_REQUEST", acceptance))
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch-report.json") out
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch.err") err
     let mut report := WorkRun.reportOf out
     let mut landed := WorkRun.landedOf report
-    say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
+    let action := if reportOnly then "REPORT" else "ORCH"
+    say c s!"{action} {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
     if PlanWaveSubmit.isPlanWaveTaskKind (WorkSteps.strKey c.item "task_kind") then
       if let some rep := report then
         let relPath := PlanWaveSubmit.resolvePlanFilePath c.id (WorkSteps.strKey c.item "files")

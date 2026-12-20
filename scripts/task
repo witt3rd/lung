@@ -34,6 +34,15 @@
 # commits on the branch; a human reviews and lands.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Same worker-selected launcher, model, fuse and journal. A text reply
+# never enters worktree creation, commit, validation or publication here.
+if [ "${1:-}" = --report ]; then
+  [ "$#" = 4 ] || exit 2
+  read -ra launch <<< "${LUNG_TASK_LAUNCH:?missing project launch}"
+  exec env -u LUNG_API_KEY -u OPENROUTER_API_KEY -u PGPASSWORD -u PGPASSFILE \
+    "${launch[@]}" env LUNG_WORKDIR="$2" LUNG_JOURNAL="$3" LUNG_JAIL_WORK_RO=1 \
+    "${LUNG_TASK_BIN:?missing agent}" chat --no-orient --no-skills --message-file "$4"
+fi
 cont=; msgfile=
 if [ "${1:-}" = "--continue" ]; then
   cont=1; shift

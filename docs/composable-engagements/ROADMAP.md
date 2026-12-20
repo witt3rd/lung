@@ -42,7 +42,7 @@ A Captain can start with parallel investigations, collect competing explanations
 
 ## Implementation order
 
-**Next: step 1.** Demonstrate one conversational request picked up by an existing worker, with an asynchronous reply. An investigation is an example, not a separate lifecycle. The [project execution contract](#project-execution-contract) is a prerequisite for paid delegation and multi-Captain fan-out. The [first field test](first-contact.md) and the offline reviewer control below are starting evidence, not a completed delegation path. Use the read-only Prospecta scenario to guide development from the start; run the full pilot at step 7. The capacity audit in step 2 can proceed alongside step 1. L10 applies throughout.
+**Step 1, partial:** [one shell request](../../pool/README.md#ask-a-worker-for-a-text-reply) reached an already-polling ordinary worker on disposable PostgreSQL. It returned a revision-bound text answer and woke the requesting inbox with a scripted model. No manual worker invocation, commit or separate supervisor. The fixture used an enrolled task and trusted queue client. Next deliver the wake into the originating conversation without manual polling. An investigation is an example, not a separate lifecycle. The [project execution contract](#project-execution-contract) is a prerequisite for paid delegation and multi-Captain fan-out. The [first field test](first-contact.md) and the offline reviewer control below are starting evidence, not a completed delegation path. Use the read-only Prospecta scenario to guide development from the start; run the full pilot at step 7. The capacity audit in step 2 can proceed alongside step 1. L10 applies throughout.
 
 | Step | Work | Evidence required to advance |
 |---|---|---|

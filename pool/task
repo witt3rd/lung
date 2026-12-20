@@ -5,6 +5,8 @@
 #                                      enqueue; prints the item id (and nothing else on stdout); exit 2 on a refusal (the words are on stderr). --class fast|everyday|frontier and
 #                                      --reasoning none|low|normal|high are the ROUTER's two fields (decisions 0030/0034): they override the host's router for this item, and an
 #                                      unknown name is refused here (never stored). Absent them, the item's host routes it (lung-work, the profile's `route` key).
+#   pool/task --report PROJECT ITEM_ID REPLY_INBOX "question"   send an authorized text task; keep the ID for recovery
+#   pool/task --result ID                                      one durable outcome as JSON; exit 10 if not available
 #   pool/task --status [ID]                                                                    the table row of ID (every item without one): id, repo, state, calls, seconds, outcome, landed sha, what
 # REPO is any repository of the host's forge by name (the pool resolves it to this host's clone cache: lung-work, pool/repo-cache). The id is minted from the repository and the intent:
 # `<repo>-<words of the intent>-<6 hex>` (the hex hashes the repository, the intent and the instant, so the same words asked twice are two items; an id is sent once, ever). The item is
@@ -17,6 +19,22 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); Q=${LUNG_Q:-$HERE/lung-q}
 die() { echo "task: $*" >&2; exit 2; }
 usage() { sed -n '2,5p' "$0" >&2; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-task.XXXXXX"); trap 'rm -rf "$T"' EXIT
+if [ "${1:-}" = --report ]; then
+  [[ $# == 5 && -n $5 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $2 != *..* && $3 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $3 != *..* && $4 =~ ^[a-z0-9_]{1,40}$ ]] || die 'expected --report PROJECT ITEM_ID REPLY_INBOX "question"'
+  [[ -n ${LUNG_PROJECT_ID:-} ]] || die 'set LUNG_PROJECT_ID to the enrolled project UUID'
+  body=$(jq -cn --arg project "$2" --arg pid "$LUNG_PROJECT_ID" --arg reply "$4" --arg question "$5" '{project:$project,project_id:$pid,reply_to:$reply,intent:$question,done_when:"Return a text answer, without changes.",task_kind:"report",deliverable:"finding",class:"impl",needs:[],deps:[],keys:[],priority:3,retries:1}') || exit 2
+  "$Q" send pool "$3" "$body" >/dev/null || exit $?
+  printf '%s\n' "$3"
+  exit 0
+fi
+if [ "${1:-}" = --result ]; then
+  [[ $# == 2 && -n $2 ]] || die 'expected --result ID'
+  "$Q" outcomes pool >"$T/outs" || exit $?
+  jq -c --arg id "$2" 'select(.id==$id)' "$T/outs" >"$T/result" || exit 2
+  [[ -s $T/result ]] || exit 10
+  cat "$T/result"
+  exit 0
+fi
 if [ "${1:-}" = --status ]; then
   want=${2:-}; [ $# -le 2 ] || usage
   "$Q" snapshot pool > "$T/snap" || exit $?; "$Q" outcomes pool > "$T/outs" || exit $?
