@@ -7,10 +7,15 @@ namespace LungSpec.AcceptanceDispatch
 
 inductive Route | hold | ordinary | independent deriving DecidableEq
 
-/-- Return every match. Ambiguous UUID/slug results are not an exemption. -/
+/-- Return every match. Ambiguous UUID/slug results are not an exemption.
+    An exempt project without a task-specific binding uses its project-level exemption. -/
 def workerQuery : String :=
   "select project_requirement || ':' || task_requirement from lung.acceptance_dispatch " ++
-  "where project = :'project' and (item_id::text = :'item' or item_slug = :'item');"
+  "where project = :'project' and (item_id::text = :'item' or item_slug = :'item') " ++
+  "union all " ++
+  "select project_requirement || ':exempt' from lung.acceptance_dispatch " ++
+  "where project = :'project' and item_id is null and item_slug is null and project_requirement = 'exempt' " ++
+  "and not exists (select 1 from lung.acceptance_dispatch where project = :'project' and (item_id::text = :'item' or item_slug = :'item'));"
 
 /-- Two typed enum columns. Required work with no gate holds before checkout. -/
 def workerRoute (rows : Option String) (ready : Bool) : Route :=
