@@ -1,5 +1,7 @@
 # lung
 
+**Product work starts with the [user stories and acceptance scorecard](USER_STORIES.md).**
+
 [Product roadmap: current priorities, evidence and completion criteria](ROADMAP.md)
 
 **Lung is an agent runtime, software factory and application framework built around executable Lean specifications.**

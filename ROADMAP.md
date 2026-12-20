@@ -2,7 +2,7 @@
 
 **Goal:** An operator can delegate an outcome, verify what happened, and recover from interruption without losing evidence or repeating consequential work. The same core should serve independent applications without a private deployment stack.
 
-**Current priority: [mission and product reconciliation](docs/mission-reconciliation.md).** New features are paused. Review the proposed objectives, measurable outcomes, stories and evidence gaps before changing live plans. The entries below are intended capabilities and historical progress, not authorization to start work. In particular, distinguish a successful agent smoke from a portable worker job, and a planning specification from a working planner.
+**Start with [user stories and acceptance evidence](USER_STORIES.md).** New features are paused. Review the proposed objectives, measurable outcomes, stories and evidence gaps before changing live plans. The entries below are intended capabilities and historical progress, not authorization to start work. In particular, distinguish a successful agent smoke from a portable worker job, and a planning specification from a working planner.
 
 ## Breadth first: what counts as one pass
 
@@ -51,7 +51,7 @@ These are shared dependencies, not a work order. Use the same worker, queue, fun
 
 ## The application framework and the factory
 
-[Application development and operation (M5)](docs/mission-reconciliation.md#m5-application-development-and-operation) is distinct from deploying Lung (M3). Lung can **build an application** for its owner and **power the application** for its users. Demonstrate each separately. A consumer can use either without adopting the other. Judge reuse by what an application no longer has to build or operate. Compare downstream behavior and local changes before moving or deleting shared code.
+[Application development and operation (M5)](USER_STORIES.md#m5-application-development-and-operation) is distinct from deploying Lung (M3). Lung can **build an application** for its owner and **power the application** for its users. Demonstrate each separately. A consumer can use either without adopting the other. Judge reuse by what an application no longer has to build or operate. Compare downstream behavior and local changes before moving or deleting shared code.
 
 Lung owns generic runtime machinery, authorization mechanisms, verified application infrastructure and delivery assurance. Consumers own domain meaning, business policy, application adapters and deployment configuration. Use invented fixtures and portable ports. Follow the [worker and framework acceptance contract](docs/roadmap-to-vbm.md#worker-and-framework-acceptance-contract). Land unwired Lean specifications and proofs first, then switch the caller and delete the old implementation together. No feature flags.
 
