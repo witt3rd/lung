@@ -90,9 +90,30 @@ def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
       stages := LungSpec.PoolEvent.Stages.ofBody j,
       routeClass := rt.routeClass, routeReasoning := rt.routeReasoning, model := rt.model }
 
-/-- **The event a finished item is recorded as**: the static facts, the worker's report, its own numbers and its `cause` (`PoolEvent.event`), from the report's JSON as the supervisor read it. -/
-def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json :=
-  LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj
+/-- Step 1: a worker's text reply is not a software landing. A plain code
+    completion without a commit still follows `PoolEvent.word` (noChange). -/
+def textResult (r : VbmDispatcher.Report) (tj : Option Json) : Option (String × String) := do
+  let ⟨.done [], none⟩ := r | none
+  let some j := tj | none
+  let reply ← (j.getObjValAs? String "reply").toOption
+  let rev ← (j.getObjValAs? String "revision").toOption
+  guard (!reply.trimAscii.isEmpty && !rev.isEmpty)
+  return (reply,rev)
+
+theorem text_not_landed (r : VbmDispatcher.Report) (tj : Option Json) (x : String × String)
+    (h : textResult r tj = some x) : r.landed = none := by
+  cases r with
+  | mk o l => cases l with
+    | none => rfl
+    | some sha => simp [textResult] at h
+
+#guard textResult ⟨.done [],none⟩ (some (Json.mkObj [("reply",.str "ok"),("revision",.str "abc")])) == some ("ok","abc")
+
+def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json := Id.run do
+  let body := LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj
+  let some (reply,rev) := textResult r tj | return body
+  let result := (body.setObjVal! "outcome" (.str "finding")).setObjVal! "kind" (.str "report")
+  return ((result.setObjVal! "reply" (.str reply)).setObjVal! "revision" (.str rev)).setObjVal! "orchestrated" (.bool false)
 
 /-- The worker's part of the spec: what to run, where, with what added to its environment, where its pid and typed report go. -/
 structure Worker where

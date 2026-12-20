@@ -1,5 +1,8 @@
 import LeanJson.Compat
 import LungSpec.WorkSetup
+import LungSpec.AgentEnd
+import LungSpec.ChatTrace
+import LungSpec.DispatchRunRead
 import LungSpec.WorkRun
 import LungSpec.WorkPlan
 import LungSpec.WorkLaunch
@@ -353,6 +356,33 @@ theorem factsOf_agentCommand (tid mesh scratch work journal lungBin landCmd tool
 
 /-- The kind of the end for an item that has no plan. -/
 def badItem : String := "badItem"
+
+/-- A text deliverable uses one ordinary chat turn. Only a completed turn's
+    final assistant reply counts, never tool output or interim commentary. -/
+def answerText (events : List ChatTrace.Body) : Option String :=
+  match events.reverse.filter (fun e => match e with | .usage .. | .thinking .. => false | _ => true) with
+  | .turnEnd .answered _ :: .assistant text :: _ => WorkRun.nonEmpty text
+  | _ => none
+
+def textReport (code : UInt32) (base : String) (entries : List Entry) : Json := Id.run do
+  let stop := AgentEnd.endOf true entries
+  let stats := CallNumbers.totals (CallNumbers.rows (CallNumbers.recsOf entries))
+  let reply := answerText ((ChatTrace.events entries).map (·.body))
+  let ok := code == 0 && reply.isSome && !base.isEmpty && stop.outcome == some (.done [])
+  let result := match stop.outcome with
+    | some (.blocked kind why cites) => VbmWork.Outcome.blocked kind why cites
+    | some (.needsClarification q d cites) => .needsClarification q d cites
+    | _ => if ok then .done [] else AgentEnd.noEnd code.toNat
+  let fields := [("outcome", DispatchRunRead.outcomeJson result), ("landed", Json.null),
+    ("reply", if ok then toJson reply else .null), ("revision", .str base)]
+  if entries.isEmpty then return Json.mkObj fields
+  return Json.mkObj (fields ++ [("calls",toJson stats.calls), ("rounds",toJson 1), ("spent",toJson stop.spent),
+    ("spentExact",toJson stop.spentKnown), ("promptTokens",toJson stats.prompt),
+    ("cachedTokens",toJson stats.cached), ("completionTokens",toJson stats.completion)])
+
+#guard answerText [.assistant "text", .turnEnd .answered none] == some "text"
+#guard answerText [.assistant "text", .turnEnd .failed none] == none
+#guard answerText [.assistant "text", .toolCall "1" "tool" "{}", .turnEnd .answered none] == none
 
 /-! ## 6. The command line -/
 

@@ -104,13 +104,28 @@ Not proved: that `Lean.Json.parse` and jq read a text alike (the suite compares 
 namespace LungSpec.WorkItem
 open LeanJson.Compat
 
-/-- Composable engagements, step 1: a report-only request is not a code
-    assignment. This discriminator can withhold work, never authorize it. -/
-def findingOnly (body : Json) : Bool :=
-  (body.getObjVal? "deliverable").toOption == some (.str "finding")
+/-- Composable engagements step 1: a text reply is not a code assignment.
+    Keep the non-code marker so prior dispatchers leave the work pending.
+    Neither an old finding nor an incomplete report may enter publication. -/
+inductive Delivery | code | report | unsupported deriving BEq, DecidableEq
 
-#guard findingOnly (Json.mkObj [("deliverable", .str "finding")])
-#guard !findingOnly (Json.mkObj [])
+def delivery (body : Json) : Delivery :=
+  match (body.getObjVal? "deliverable").toOption == some (.str "finding"),
+        (body.getObjVal? "task_kind").toOption == some (.str "report") with
+  | true, true => .report
+  | false, false => .code
+  | _, _ => .unsupported
+
+theorem report_not_code (body : Json) (h : (body.getObjVal? "deliverable").toOption = some (.str "finding")) :
+    delivery body ≠ .code := by
+  unfold delivery
+  rw [h]
+  cases ((body.getObjVal? "task_kind").toOption == some (.str "report")) <;> decide
+
+#guard delivery (Json.mkObj [("deliverable", .str "finding"), ("task_kind", .str "report")]) == .report
+#guard delivery (Json.mkObj [("deliverable", .str "finding")]) == .unsupported
+#guard delivery (Json.mkObj [("task_kind", .str "report")]) == .unsupported
+#guard delivery (Json.mkObj []) == .code
 
 /-- Why an item is refused. -/
 inductive Refusal where

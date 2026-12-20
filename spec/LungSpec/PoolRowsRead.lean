@@ -130,14 +130,14 @@ structure Body where
   needs    : List String
   retries  : Nat
   priority : Nat
-  findingOnly : Bool := false
+  unsupported : Bool := false
   deriving Repr, DecidableEq
 
 /-- An item's body. -/
 def bodyOf (j : Json) : Except String Body := do
   return { id := ← text j "id", deps := ← texts j "deps", keys := ← texts j "keys", cls := ← classOf (← text j "class"),
            needs := ← texts j "needs", retries := ← number j "retries", priority := ← number j "priority",
-           findingOnly := WorkItem.findingOnly j }
+           unsupported := WorkItem.delivery j == .unsupported }
 
 /-- A live message, as `pool/pool-fold` reads one snapshot line. Times are the database's clock in whole seconds. -/
 structure Snap where
@@ -328,8 +328,8 @@ def itemOf (r : Snap) (names : List (Nat × String)) : VbmDispatcher.Pool.Item :
 /-- The item keeps the row's id and keys. -/
 theorem itemOf_id_keys (r : Snap) (names : List (Nat × String)) : (itemOf r names).id = r.msg ∧ (itemOf r names).keys = r.body.keys := ⟨rfl, rfl⟩
 
-/-- Composable engagements step 1: finding requests cannot be offered to the
-    code dispatcher. Keep leased rows (including their file keys) and keep the
+/-- Withhold legacy or inconsistent non-code requests. Reports and code use
+    the same dispatcher. Keep leased rows (including their file keys) and the
     original name table so dependencies still resolve. -/
 def forCode (finding : Bool) (entry : Entry) : Bool :=
   !(finding && entry.state == .pending)
@@ -349,7 +349,7 @@ def snapEntry (lb : Labels) (r : Snap) (names : List (Nat × String)) : Except S
   if r.visible != decide (r.vt ≤ r.now) then
     .error s!"a snapshot row says visible: {r.visible}, while vt_at {r.vt} against db_now {r.now} says otherwise"
   else .ok ((Row.entry? (itemOf r names) ⟨r.gen, r.vt, r.host.bind lb.hostId, r.body.retries⟩ r.now).filter
-    (forCode r.body.findingOnly))
+    (forCode r.body.unsupported))
 
 /-- A row is refused exactly when its `visible` column disagrees with its own clocks. -/
 theorem snapEntry_error_iff (lb : Labels) (r : Snap) (names : List (Nat × String)) :
