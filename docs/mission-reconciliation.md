@@ -385,6 +385,22 @@ Source review at `d376e7df`, plus read-only LAN counts on 2026-12-20. These are 
 
 **Disposition:** keep channel presentation, streaming and the working tool ports. The native Lean execution path is authoritative. The shared TypeScript turn loop is a second implementation even when its answers agree. Preserve each required client behavior through the generated core before retiring the corresponding duplicate. Do not delete the chat runtime on the assumption that the native client already handles all its ports. Do not extend a second planner, budget or retry policy inside it.
 
+#### One common tool turn: database status (`4fa92fd3`)
+
+**Question:** Can an operator get the same job state without a second database read? Asked “What is the state of the job?” with one scripted `db_query` call (`select state from jobs;`) and a fixed final response. A disposable, network-isolated PostgreSQL container held one row, `ready`. A reader login had SELECT on that table. Recorded each `psql` invocation, the result in the next primary-model request and the emitted events. No production database, worker, or paid inference. The experiment exercised the LAN callback directly, not a browser, authentication, or the edge RPC.
+
+| Turn path | Primary / status model calls | SQL executions | Observed result |
+|---|---:|---:|---|
+| Compiled `lung-agent chat` with the database tool enabled | 2 / 0 | 1 | `ready` in the tool response; typed call and result, assistant message, answered turn |
+| `runChatTurn` with LAN `runReadOnlySqlForChat` | 2 / 2 | 2 | Same row, trailing newline trimmed; status and thinking events, assistant message, answered turn; no separate tool events |
+| Same `runChatTurn` with a temporary callback invoking `ToolPorts.dbQueryPortM` | 2 / 2 | 1 | Same SQL arguments and tool result as native; gateway event stream byte-identical to the preceding case |
+
+`gateway/server.ts:526–545` first uses `runPsql`, which expects JSON. The plain text `ready` is not JSON. The fallback executes the statement again using aligned output rather than formatting the first result. The two executions need not observe the same state. This example does not imply two reads for JSON-valued results. The gateway also calls the status model twice but emits only the two primary calls' usage in this trace; no actual cost was measured.
+
+**Controls and limits:** an initial trial of the temporary callback failed to compile because its fixture inferred `BaseIO` instead of `IO`. The scripted answer still said ready with zero database calls. After fixing the fixture, the comparisons above included the actual invocation and the exact returned tool payload. The final answer alone is not evidence. The substitute ran Lean via `lean --run` for comparison only; it is not a shipping bridge.
+
+**Smallest retirement candidate:** the LAN callback's duplicate transaction wrapper, query retry and output handling. `ToolPorts.lean:254–266` already defines the native single invocation. Reuse that implementation through a compiled binding; keep gateway authorization, connection scope and rendering. Preserve configured client arguments and check the JSON-result and error cases before switching. The edge gateway's actor-bound RPC is a distinct boundary, not permission to replace it with a local database process. This comparison does not justify replacing the whole chat loop or removing status updates.
+
 Two smaller distinctions matter for cleanup. `Roles.lean:133` consumes the host gateway **client** via `Ports.lean:49`; `HostGwPort.lean` includes a host-side loopback conformance suite. An exercised client is not proof of a deployed host service. `impl/Lung/Decisions.lean:17–27` wraps `PoolQueue.decisionsPorts`; the CLI already calls `DecisionsRun` via `PoolQueue.lean:297,432–433`. The wrapper is a removal candidate, not the decision-record capability. Check standalone imports and public consumers before removal; retain the CLI and its boundary coverage.
 
 #### Identity and consent are different questions (1.1.3, 4.1.1)
