@@ -17,7 +17,7 @@ Start with ordinary use in isolation. Keep existing safety, authority, spending 
 | C · Delegate one bounded goal | A steward takes it to a verifiable result without another owner prompt. | Sustained operation |
 | D · Correct a source during a chat | The next answer cites the corrected revision in the same session. | Rebuilding historical memory |
 | E · Ask what one job cost | The operator can match its charge and outstanding hold to the existing ledger. | New accounting or dashboards |
-| F · Start a second application | A clean consumer completes one local request without editing Lung. | Production migration |
+| F · Build on Lung | A new application delivers one useful domain interaction on an unmodified Lung release. | Production migration or a general app generator |
 | G · Remove one handwritten decision | The existing caller runs the proved replacement, the old path is gone and the same example works. | Repository-wide conversion |
 | H · Unblock slow verification | Only reopen for a measured delivery blocker. Stop when the same change clears the existing checks without that blocker. | General tuning |
 | I · Install a release | A fresh consumer verifies the signed pin and runs one command. | Deployment |
@@ -49,7 +49,9 @@ These are shared dependencies, not a work order. Use the same worker, queue, fun
 
 **Reuse evidence only within its scope.** Share fixtures and observations when the candidate, inputs, authority and relevant premises match. Record which claim each observation supports. A shared run is not independent corroboration. Apply G throughout; reopen H only for a measured delivery bottleneck.
 
-## Upstream factory and SaaS framework
+## The application framework and the factory
+
+[Application development and operation (M5)](docs/mission-reconciliation.md#m5-application-development-and-operation) is distinct from deploying Lung (M3). Lung can **build an application** for its owner and **power the application** for its users. Demonstrate each separately. A consumer can use either without adopting the other. Judge reuse by what an application no longer has to build or operate. Compare downstream behavior and local changes before moving or deleting shared code.
 
 Lung owns generic runtime machinery, authorization mechanisms, verified application infrastructure and delivery assurance. Consumers own domain meaning, business policy, application adapters and deployment configuration. Use invented fixtures and portable ports. Follow the [worker and framework acceptance contract](docs/roadmap-to-vbm.md#worker-and-framework-acceptance-contract). Land unwired Lean specifications and proofs first, then switch the caller and delete the old implementation together. No feature flags.
 

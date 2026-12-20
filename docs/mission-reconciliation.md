@@ -18,7 +18,7 @@ Evidence labels: **Observed** means a named run or recipient was reported; **iso
 
 ## The outcome scorecard
 
-Keep the four agreed objectives. Restore stewardship, learning and oversight explicitly under them. The four objectives answer different questions: can I trust the work, can I direct it, can I operate it, and will experience carry forward? The technical commitments below apply to all four.
+Five questions organize the review: can I trust the work (M1), direct it (M2), operate Lung independently (M3), carry experience forward (M4), and build and run my own application without rebuilding the infrastructure (M5)? The last is a first-class objective, not a fifth system. The technical commitments apply across all five. The historical database snapshot below still describes four goals.
 
 | Objective | Key result for the first useful demonstration | KPI and evidence source | Baseline and qualification |
 |---|---|---|---|
@@ -28,9 +28,14 @@ Keep the four agreed objectives. Restore stewardship, learning and oversight exp
 | M2. Direct people and agents without managing infrastructure | KR2.1 One question and one edit return to the originating conversation through shared workers. | Completed journeys / requests, manual interventions, time to first useful result, attributable cost. Use session, queue and recipient, not dispatch count. | Downstream successes reported; earlier failures and steward errors remain. |
 | M2 | KR2.2 One bounded goal reaches acceptance and stops without manual queue management. | Accepted deliverables / agreed deliverables; unplanned owner interventions and extra tasks after completion, target zero in the example. | Planning and dispatch exist; no complete trace supplied. |
 | M2 | KR2.3 One operator can explain a busy worker, a blocked request and the project bill from the console. | Three answers reconciled with source records; count unmatched starts, outcomes and charges. | Partial visibility; direct execution and secondary failures need distinction. |
-| M3. Operate and adopt Lung independently | KR3.1 A new operator runs one job from public inputs without a host checkout. KR3.2 A separate consumer repeats it from a verified release without editing Lung. | Successful clean reproductions / attempts, undocumented manual steps, time to first result. Compare manifest, actual process and recipient. | Container agent smoke only; full worker and signed consumer run not established. |
+| M3. Deploy and operate Lung independently | KR3.1 A new operator runs one job from public inputs without a host checkout. KR3.2 A second operator installs a verified release and restores a compatible prior version. | Successful clean reproductions / attempts, undocumented steps, time to first result and recovery. Compare manifest, actual process and recipient. | Container agent smoke only; full worker and signed recovery run not established. |
 | M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | Individual boundaries exercised; joined journey open. |
 | M4 | KR4.2 One later task benefits from a retained lesson; a revoked lesson does not guide it. | Compare matched later tasks with and without the lesson. Count repeated errors, irrelevant injections and revoked uses, not notes stored. | Recall and retention exist; improvement not established. |
+| M5. Build and operate applications | KR5.1 A new application delivers a useful domain interaction on an unmodified release. | Time from clean start to first useful result, required manual steps and upstream edits. | Two existing consumers, no clean-start measurement. |
+| M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | Shared UI imports do not establish runtime reuse. |
+| M5 | KR5.3 Two independent applications expose the same released capability through different domain experiences without app-specific branches in Lung. | Count independent consumers with an observed result on the same release, not package downloads. | Two source integrations at different pins; common-release behavior open. |
+| M5 | KR5.4 An owner-directed improvement reaches an application user. | Accepted improvements / commissioned improvements, manual engineering interventions and observed change in the app's own outcome measure. | A delegated repository edit is not a deployed product improvement. |
+| M5 | KR5.5 A consumer inherits a release improvement without losing state or local behavior. | Upgrade effort, local patches reapplied, failed compatibility cases, downtime and lost records. | Source differences identified below; no upgrade run in this review. |
 
 For ongoing use, define the observation window and eligible population **before** claiming a rate. Keep blocked, unknown and unpriced results visible. For time, separate queue, setup, inference, verification and notification. For cost, distinguish measured, estimated, held and settled. No invented percentage targets or blended success score. A single successful example establishes feasibility, not reliability.
 
@@ -80,20 +85,22 @@ For ongoing use, define the observation window and eligible population **before*
 - **2.4.1 Oversight.** As an operator I can see queued, running, blocked and landed work, causal history, owner decisions, model usage and cost. **Done when** one dashboard job matches its queue and recipient records and a failed follow-up wake is distinguishable from a failed assignment. **Partial:** dashboard showed blocked wakes even after successful answers. Verify successful job visibility and exact project reconciliation separately. A direct `scripts/task` run is not evidence of pool accounting.
 - **2.4.2 Intervention.** As an operator I can drain a host or stop a job without losing accountability. **Done when** no new job starts on the drained host, the held job finishes or records uncertainty, and service resumes on the intended binary. **Partial:** cleanroom drain controls exist. One rollout reported a Git failure amid three successes; checking checkout HEAD did not prove the installed binary on every host. No blanket fleet certification.
 
-## M3. Independent adoption and efficient verified execution
+## M3. Independent deployment and operation
 
 ### Epic 3.1. Package, install and upgrade (L, I, F, I-15)
 
 - **3.1.1 Portable worker.** As an operator I can run an isolated assignment from a clean public build without a host checkout. **Done when** the built image starts its worker path, runs one assignment and returns a typed outcome to an independent observer. **Partial, despite database closure:** `4dcdc41d` repaired the Dockerfile. The observed container ran `lung-agent` directly with a loopback mock and matched text. It did not exercise the worker entrypoint, queue, checkout or reporting. `--help` previously attempted a provider call and got 401. Check installed tools, including the task launcher, before claiming worker portability. No new cloud deployment necessary.
 - **3.1.2 Release and recovery.** As an adopter I can verify, install and back out a compatible release. **Done when** an independent clean installation verifies the signed pin, runs the agreed case and restores a compatible prior version without losing outstanding evidence. **Partial:** `v0.2.0` predates these changes. Image availability is not reproducibility. Check actual tool hashes, dependencies, migration order and schema compatibility before rollout. No moving tags.
-- **3.1.3 New consumer.** As an application team I can onboard without private infrastructure or a fork. **Done when** a clean consumer supplies its own configuration, identity, database, secrets, storage, telemetry and model ports and completes one request unchanged. **Partial:** framework skills and `lung-upgrade` exist. A global symlink on one operator's machine is not community installation evidence. Distinguish required ports from optional voice and memory.
+- **3.1.3 Operator setup.** As an independent operator I can configure the services required by my chosen deployment without access to the original fleet. **Done when** a clean operator environment starts Lung and completes one request using documented settings alone. **Partial:** a global symlink on one operator's machine is not community installation evidence. The application's first useful domain result belongs to 5.1.
 
-### Epic 3.2. Integrate applications and channels (I-20, I-22, I-26)
+### Epic 3.2. Operate client and channel connections (I-20, I-22, I-26)
 
 - **3.2.1 Embedded agent.** As a client developer I can stream a turn, invoke an allowed tool and distinguish completion from interruption. **Done when** one external client observes consistent messages and effects across a normal and interrupted turn. **Partial:** ACP, NDJSON, MCP, gateway and jail surfaces exist. Check the actual client's chosen path, not just encoder fixtures. Preserve ordinary chat and provider compatibility.
-- **3.2.2 Shared surfaces.** As an application operator I can use the common gateway and oversight UI with my own project data. **Done when** a client request reaches the intended project and the UI reflects the same result and permissions. **Open across deployments:** compare `gateway/`, `ui/`, `cloud/` and downstream bindings. Keep business semantics downstream. Separate channel transport from duplicated authorization, routing or planning decisions.
+- **3.2.2 Gateway operation.** As an operator I can connect a client to the intended project without exposing another project's data. **Done when** a permitted request and a denied cross-project request agree at the gateway and service. **Open across deployments:** compare `gateway/`, `ui/`, `cloud/` and downstream bindings. Whether two products can reuse the experience is a different question (5.3).
 
-### Epic 3.3. Justify the machinery (G, H, I-02–04, I-10–11, I-19, I-27)
+## Engineering objectives across M1–M5 (G, H, I-02–04, I-10–11, I-19, I-27)
+
+These constraints apply to every relevant journey. Retain the original 3.3 references for traceability, not as a separate deployment epic. Compare the same user outcome before and after. Report proof coverage, footprint, speed and operational cost separately. No improvement in one compensates for loss of required correctness or authority.
 
 - **3.3.1 Correspondence.** As an adopter I can tell which decisions are proved and actually run. **Done when** a claimed decision is traced from requirement through executable Lean, theorem, generated artifact, caller and observed effect, including a counterexample the implementation rejects. **Partial:** [verified map](verified-map.md), [trust boundary](trust-boundary.md) and proof ledger. Standalone proofs and generated files are not runtime evidence. Repeat only for claims in scope; do not create a target for proof counts.
 - **3.3.2 Native efficiency.** As a fleet operator I can run the same workload with less resident memory and avoidable runtime machinery. **Done when** a before/after measurement on the same target shows improvement without behavior or assurance loss. **Partial:** isolated HTTP/SSE extraction does not make the hosted agent freestanding. Reconcile `substrate/`, guest Python, TypeScript, shell and SQL decisions with their actual consumers. Lean Core/Std first, then the verified family, then product code. Keep irreducible I/O. Track footprint and speed separately from correctness.
@@ -113,6 +120,57 @@ For ongoing use, define the observation window and eligible population **before*
 - **4.2.2 Reflection.** As a future agent I can benefit from a lesson without inheriting raw logs as truth. **Done when** a completed experience yields a useful, attributed lesson in the authorized bank and a later task applies it; a correction changes subsequent use. **Gap:** `CoreMain.lean:151–161` reaches `MemoryRetain.retainEnd`; `MemoryRetain.lean:102–108` constructs brief, outcome and report notes. That is not reflective distillation. Compare [0076](decisions/0076-memory-is-judged-and-reflective.md) with actual bank writes and recall. Prospecta preserves memory; Lung owns what it asks to remember and how it uses it.
 - **4.2.3 Failure and privacy.** As an operator I can distinguish no relevant memory from an unavailable bank or a refused write. **Done when** an unavailable source produces an honest status, no unauthorized fallback and a recoverable disposition. **Open:** assess staging, health, promotion and shadow logic against this need. Do not assume every proposed stage must ship.
 
+## M5. Application development and operation
+
+**Objective:** Enable people and organizations to create, operate and continuously improve intelligent applications by concentrating on what makes their application unique.
+
+[Decision 0083](decisions/0083-lung-is-an-application-framework.md) proposed two uses that must be judged separately. **Lung builds the application** when a steward takes an owner's objective through engineering and delivery. **Lung powers the application** when the application's users delegate their own work. A product can use either or both. A factory dashboard in a product does not prove the second use. The factory itself is one consumer, not a required user interface.
+
+| Responsibility | Where it belongs |
+|---|---|
+| Mission, domain rules and data, user experience, specialist skills, business acceptance and choice of providers | Application. The app defines what success means and which actions it permits. |
+| Common agent execution, scoped tools, delegation, continuity, spending controls and evidence | Lung, using the same M1, M2 and M4 capabilities. The framework exposes them; it does not implement them a second time. |
+| Verified reusable components, integration machinery, storage, model inference, memory and channel transport | Existing libraries or configured providers behind contracts. M3 covers installation and operation. A provider's implementation is not application policy. |
+
+**Dependency test:** a conversational app should not need a software factory, an interactive request should not require an epic, and a text app should not need voice provisioning. Apply mandatory authority and accounting where effects require them. If a setup procedure requires more, identify the consumer and actual dependency before retaining the requirement. Do not assume every extension point proposed in 0083 is necessary.
+
+### Epic 5.1. Create an application (KR5.1)
+
+**5.1.1 First useful interaction.** As an application creator I can express one domain rule and give a user a useful result without patching Lung. **Done when** a clean consumer on a released pin uses its own configuration and domain data to answer a real user request, and the domain owner recognizes the result. **Partial:** [quickstart](framework/quickstart.md) and existing bindings supply examples. Record where a newcomer first needs undocumented knowledge. A running container, scaffold or generic chat response does not count. No generator or second deployment platform required.
+
+### Epic 5.2. Inherit agent capabilities (KR5.2)
+
+**5.2.1 Domain specialist.** As a developer I can give an agent domain expertise, allowed tools and a bounded grant without building a harness. **Done when** the app's user asks a specialist to inspect an authorized domain record, the shared runtime invokes the app's tool, and the result identifies its source. **Open:** follow the actual app request, profile, identity, tool, model route and cost. The repository scout in 2.1 established an engineering workflow, not this in-app capability. No separate specialist engine.
+
+### Epic 5.3. Compose the experience (KR5.3)
+
+**5.3.1 A decision in the product's own language.** As a user I can see what needs my judgment and submit a decision in the application I already use. **Done when** two distinct applications render their own domain context through a common released decision capability and the intended backend records each choice once. **Partial:** both clients import the shared drawer and gateway. Check actual command delivery and permissions before claiming parity. Neither identical navigation nor exposure of the factory console is required.
+
+### Epic 5.4. Operate an autonomous application (KR5.2)
+
+**5.4.1 Recurring responsibility.** As an application owner I can entrust a recurring domain duty to the product. **Done when** one due occurrence produces a useful recorded result within the user's authority and budget, with a decision returned to the user when outside that authority. **Open:** trace the application's own duty, not a code maintenance wake. Compare scheduling, inbox and audit behavior with the existing steward path. Do not assume a second scheduler or general workflow engine.
+
+### Epic 5.5. Improve the application (KR5.4)
+
+**5.5.1 From objective to benefit.** As an application owner I can request an improvement without managing engineers or queues. **Done when** one agreed application outcome changes for a user after an authorized, independently checked delivery and the owner can compare it with the baseline. **Partial:** ordinary delegation and publication were observed separately. Reuse M2's stewardship and M1's acceptance evidence, then check the application result. No second planning system or presumption of unattended production authority.
+
+### Epic 5.6. Upgrade without rebuilding (KR5.5)
+
+**5.6.1 Inherit an improvement.** As a maintainer I can adopt a signed Lung update without reconstructing my application. **Done when** one existing app demonstrates the inherited improvement, preserves a representative domain interaction and existing state, and accounts for local customizations. **Open:** distinguish a changed `lung-app.json` from the code actually shipped. M3 checks the distribution, M5 checks the consumer. No promise of compatibility with every prior version.
+
+### Downstream evidence before deciding what belongs upstream
+
+Read-only comparison of committed consumer snapshots, not claims about deployed versions. Paths below are relative to each consumer. The snapshots can be reproduced from `lung-app.json`, `web/package.json`, the imports below and Git blob IDs. No downstream edits or live service calls.
+
+| Consumer snapshot | Actual source use | Comparison with recorded `framework_sha` |
+|---|---|---|
+| Consumer A `63b5931` | `web/src/lib/features/lung-oversight/LiveAskPage.svelte` imports `DecisionDrawer` and `GatewayClient`; `web/src/routes/v1/[...path]/+server.ts` imports `handleLungGateway`. The product also imports voice and file surfaces. | Manifest ref `origin/main`, SHA `b9b56ade`. All three sampled vendor blobs differ from that SHA. The differences may be intentional; attribution is unresolved. |
+| Consumer B `3019fde` | `web/src/routes/asks/[id]/+page.svelte` imports `DecisionDrawer` and `GatewayClient`; `web/src/routes/v1/[...path]/+server.ts` imports `handleLungGateway`. | Manifest ref `v0.1.7`, SHA `4c451272`. All three sampled vendor blobs match that SHA. This does not certify the rest of the package. |
+
+Sample: `src/lib/DecisionDrawer.svelte`, `src/lib/gateway.ts` and `src/lib/server/edge-gateway.ts` under consumer `web/vendor/lung-ui/` versus Lung `ui/`. [The upgrade command](../scripts/lung-upgrade) synchronizes the vendor directory with `rsync --delete`. A blind sync could replace local changes. Compare the differing files before suggesting an upgrade, deletion or new abstraction. A vendored copy alone is not duplicated design.
+
+For each disputed responsibility, ask which app needs it, what the app supplies, and what it would have to rebuild without Lung. For **UI and gateway** compare the sampled consumers; for **identity, tenancy, provider, spend and memory** follow one permitted domain request; for **voice, messaging and oversight** distinguish shared behavior from channel presentation; for **provisioning and upgrades** compare the actual installed artifact and retained state; for **autonomous improvement** check the end user's outcome. If the only evidence is a proposed feature or an import, leave it open. A framework should reduce the machinery applications need, not increase what every application must operate.
+
 ## Retrospective: reconcile what exists before adding anything
 
 ### Scope and history
@@ -131,7 +189,7 @@ The read-only control-plane snapshot found the following mismatches. Do not infe
 | P0: I-01, 04, 05, 22 | Fleet roll, area selection, telemetry, platform and voice. | 2.4, 3.2–3.3, 4.1. Fleet health and speed are supporting measures, not independent missions. |
 | G1/G2: I-02, 03 | Binary diet and verification scores. | 3.3. Compare shipped artifacts and actual guarantees, not raw scores. |
 | P1: I-06–13, 19–21, 23–27 | State, steward, healing, impact, flags, caps, memory, providers, upkeep, integrations, presence, context, plan submission and proof remediation. | 1.1–1.3, 2.2, 3.2–3.3, 4.1–4.2. I-09 summary says three studies landed; I-12 summary says paused. Both marked completed. I-27's narrowed completion does not establish original scope. |
-| P2/I-14, P3/I-15, unassigned | Oversight, cloud, standalone work. | 2.4 and 3.1–3.2. A standalone bucket is not an outcome. No I-16–18 records in the queried project; do not invent missing commitments. |
+| P2/I-14, P3/I-15, unassigned | Oversight, cloud, standalone work. | 2.4, 3.1–3.2 and 5.1–5.6. No M5 record at this snapshot. A standalone bucket is not an outcome. No I-16–18 records in the queried project; do not invent missing commitments. |
 
 ### Where the organization overshot or undershot
 
@@ -146,7 +204,7 @@ The read-only control-plane snapshot found the following mismatches. Do not infe
 | Pi, `pool/task`, `pool/enqueue`, `scripts/task` | 2.1, 2.4 | Shared fleet and direct execution have different visibility. Trace project, goal, item, result and cost. Pi's helper is not proof of automatic goal linkage, inbox consumption or restart safety. Avoid a second scheduler or accounting path. |
 | Planning instructions and 0085 | 2.2 | README prescribes 6–10 items; steward skill suggests 3–5 DAG items and 3–7 deliverables. A single outcome may need one change or none. Remove incentives to manufacture work. An unwired first commit is allowed by 0081; absence of its eventual consumer is a different issue. |
 | `spec/`, `impl/`, `substrate/`, `vendor/`, `.land/`, `scripts/`, `review/` | 3.3 | Separate runtime decisions, proof-only dependencies, build inputs, generated registries, verification tooling and third-party pins. Compare against [the existing inventory](../ROADMAP.md#g-handwritten-c-and-python). Do not modify vendored sources or relax checks to lower a count. |
-| `gateway/`, `ui/`, `cloud/`, `pool/`, `.pi/`, `.agents/`, documentation | 2.1–2.4, 3.1–3.2, 4.1 | Trace the same request across front ends and SQL. Identify repeated policy, stale instructions and undocumented local prerequisites. Keep adapter-specific I/O; do not create a new common service merely because two clients exist. |
+| `gateway/`, `ui/`, `cloud/`, `pool/`, `.pi/`, `.agents/`, documentation | 2.1–2.4, 3.1–3.2, 4.1, 5.1–5.6 | Trace the same request across front ends and SQL. Identify repeated policy, stale instructions and undocumented local prerequisites. Keep adapter-specific I/O; do not create a new common service merely because two clients exist. |
 
 ### What the import scan really tells us
 
