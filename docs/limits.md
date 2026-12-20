@@ -30,7 +30,7 @@ chose.
 | Working context (elision point) | the window (`LUNG_CTX_BUDGET` overrides) |
 | Prompt limit | the window |
 | Compaction | three quarters of the prompt limit; its note an eighth, the kept tail a quarter; latest `keepTurns = 4` turns kept unelided (`VbmContext.keepTurns`) |
-| Admission cap per input | a quarter of the prompt limit; what is over it is excerpted, never refused |
+| Admission cap per input | a quarter of the prompt limit. Tool results can spill to handles. An oversized initial `--message-file` delivery can fail before inference (`Agent.agentStep`, idle branch; pool L36). Do not assume automatic excerpting of a finding packet. |
 | Excerpt of one result | the admission cap in bytes (`LUNG_EXCERPT_BYTES` overrides) |
 | Output tokens | none sent (`LUNG_MAX_TOKENS` only if asked) |
 | Reasoning effort | none sent: the model's own default (`LUNG_REASONING=low` etc.; the provider's model list says which words a model takes: deepseek-v4.1-flash lists max, high, low, none and defaults to high). With a host's router on (`pool/claim`'s `route` key, decisions 0030/0034) the level the decision model chose is sent as `LUNG_REASONING`, the word the host's `classes` registry spells for it — the spec maps nothing |
