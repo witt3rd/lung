@@ -14,7 +14,7 @@
 #
 # Zero host.json, zero project/machine/secret literals.
 
-ARG DEBIAN_BASE=debian:bookworm-slim@sha256:4724b8d51e344427a7a693d9aa73957f80967335584a835a1474636895b91a91
+ARG DEBIAN_BASE=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG LEAN_SHA256=
 ARG NODE_MAJOR=22
 ARG PGROLL_VERSION=v0.16.0
@@ -107,15 +107,12 @@ RUN set -eu; \
 
 # Pinned pgroll binary
 RUN set -eu; \
-    ver="${PGROLL_VERSION#v}"; \
-    url="https://github.com/xataio/pgroll/releases/download/${PGROLL_VERSION}/pgroll_${ver}_linux_amd64.tar.gz"; \
-    curl -fsSL "$url" -o /tmp/pgroll.tar.gz; \
+    url="https://github.com/xataio/pgroll/releases/download/${PGROLL_VERSION}/pgroll.linux.amd64"; \
+    curl -fsSL "$url" -o /usr/local/bin/pgroll; \
     if [ -n "${PGROLL_SHA256}" ]; then \
-      echo "${PGROLL_SHA256}  /tmp/pgroll.tar.gz" | sha256sum -c -; \
+      echo "${PGROLL_SHA256}  /usr/local/bin/pgroll" | sha256sum -c -; \
     fi; \
-    tar -xzf /tmp/pgroll.tar.gz -C /usr/local/bin pgroll; \
-    chmod 0755 /usr/local/bin/pgroll; \
-    rm -f /tmp/pgroll.tar.gz
+    chmod 0755 /usr/local/bin/pgroll
 
 # Lean toolchain
 COPY --from=toolchain /opt/lean /opt/lean
@@ -132,7 +129,7 @@ COPY --from=builder /src/.lake/build/bin/lung-protected    /usr/local/bin/lung-p
 COPY --from=builder /src/.lake/build/bin/lung-telemetry    /usr/local/bin/lung-telemetry
 
 # Unprivileged worker user & runtime directories
-RUN useradd --create-home --home-dir /home/worker --shell /bin/bash --uid 10001 worker \
+RUN /usr/sbin/useradd --create-home --home-dir /home/worker --shell /bin/bash --uid 10001 worker \
     && mkdir -p /home/worker/.lung/runs /home/worker/.lung/kept /tmp/lung-work \
     && chown -R worker:worker /home/worker /tmp/lung-work
 
