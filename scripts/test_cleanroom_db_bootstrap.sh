@@ -406,4 +406,33 @@ for attempt in first retry; do
   [ "$(docker exec "$ID" psql -XAt -U fixture_meter -d postgres -v ON_ERROR_STOP=1 -c "select lung_worker.settle_job($msg_id,'local-provider',$charge)")" = t ] || fail 'meter settlement failed'
 done
 [ "$(scoped "$balance_sql")" = "other-allowance|$((2000000000000-charge))|0|5" ] && ran_case || fail 'charge or release mismatch'
+# Crash boundary: commit a reservation and abandon the delivery without a
+# report. Advance only this fixture's visibility timestamp, never sleep.
+# Enough headroom for two full fuses: refusal must not depend on low funds.
+docker exec "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "update lung.allowances set grant_amount=4000000000000 where allowance_id='other-allowance'"
+worker_queue send pool interrupted '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","retries":1}' >/dev/null
+lost=$(scoped "select msg_id from lung_worker.claim('pool','interrupted',120) where gen=1")
+[ -n "$lost" ] || fail 'interrupted fixture was not claimed'
+reserve_lost() {
+  scoped "select lung_worker.reserve_job($lost,$1,'interrupted','other','other','fixture','mock','everyday','other-allowance',1500000000000)"
+}
+expire_lost() {
+  docker exec "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "update pgmq.q_pool set vt=clock_timestamp() where msg_id=$lost and read_ct=$1"
+}
+held="other-allowance|$((4000000000000-charge))|1500000000000|5"
+reserve_lost 1 | jq -e '.gen==1 and .pico==1500000000000' >/dev/null && [ "$(scoped "$balance_sql")" = "$held" ] && ran_case || fail 'interrupted hold missing'
+expire_lost 1
+[ "$(scoped "select gen from lung_worker.claim('pool','interrupted',120) where msg_id=$lost")" = 2 ] && ran_case || fail 'expired delivery was not recovered'
+[ "$(scoped "select lung_worker.renew('pool',$lost,1,120),lung_worker.finish('pool',$lost,1,'{}')")" = 'f|f' ] && ran_case || fail 'superseded worker retained authority'
+[ -z "$(reserve_lost 2)" ] && [ "$(scoped "$balance_sql")" = "$held" ] && ran_case || fail 'recovered delivery duplicated or released the hold'
+expire_lost 2
+[ "$(scoped "select exhausted from lung_worker.snapshot('pool') where msg_id=$lost")" = t ] && ran_case || fail 'lost final lease not exhausted'
+# Explicit maintenance under the operator, not a grant to the worker.
+for pass in first retry; do
+  "$T/bin/psql-worker" -XAt -v ON_ERROR_STOP=1 -c "select lung.reap('pool')" >/dev/null
+done
+scoped "select body from lung_worker.outcomes('pool') where msg_id=$lost" | jq -se '
+  length==1 and .[0].outcome=="blocked" and .[0].cause.cause=="leaseLapsed" and
+  .[0].cause.deliveries==2 and .[0].spentPico==null' >/dev/null && ran_case || fail 'wrong exhaustion record'
+[ "$(scoped "$balance_sql")" = "$held" ] && ran_case || fail 'unknown expenditure treated as a refund'
 ran_done test_cleanroom_db_bootstrap
