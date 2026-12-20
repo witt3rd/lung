@@ -1228,6 +1228,22 @@ def resolveHostId (lungHost : Option String) (hostnameOut : String) : Except Str
     if h.isEmpty then .error "cannot determine host id (set LUNG_HOST or ensure hostname is non-empty)"
     else .ok h
 
+/-- Enrollment names are not pre-existing local checkouts. Only `repo_urls`
+    supplies clone sources; an empty checkout asks the worker to use its cache. -/
+def cacheEntries (names : List String) : List (String × Json) :=
+  names.map fun name => (name, Json.str "")
+
+theorem cache_entry_exact (names : List String) (name : String) (path : Json) :
+    (name, path) ∈ cacheEntries names ↔ name ∈ names ∧ path = Json.str "" := by
+  simp only [cacheEntries, List.mem_map, Prod.mk.injEq]
+  constructor
+  · rintro ⟨a, ha, rfl, rfl⟩
+    exact ⟨ha, rfl⟩
+  · rintro ⟨h, rfl⟩
+    exact ⟨name, h, rfl, rfl⟩
+
+example : ("project", Json.str "") ∈ cacheEntries ["project"] := by simp [cacheEntries]
+
 /-- Convert a `HostProfileRow` into the legacy `Json` shape expected by `WorkSteps` / `ServeRun` / `DispatchTickPlan`,
 preserving `id`, `labels`, `repos` (object of `name -> ""` when no URL or `name -> url`), `repo_urls`, `repo_url`,
 `credentials`, `calls_per_hour`, `http_ms`, `py_ms`, `fuse_pico`, `claim_reserve_gb`, `quantum`, `patience`,
