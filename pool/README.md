@@ -234,6 +234,24 @@ Use a stable request UUID per investigation and select a version from `specialis
 
 The chosen profile binds the read-only tool requirements and default route class, not an individual identity or a custom orientation. Queue `class=impl` is existing scheduling metadata; `deliverable=finding` keeps it out of code dispatch. Launch, funding and provider checks remain independent. [Migration 0074](migrations/0074_finding_requests.json) refuses rollback with retained requests. L34 exercises this path using disposable logins and synthetic evidence.
 
+### Monitor and cancel investigations (0076)
+
+```sh
+lung-queue investigations "$session"
+lung-queue cancel-investigation "$session" "$request_uuid"
+```
+
+These are independent grants: schema usage and `EXECUTE` on `lung_engagement.investigations(text)` for observation, `lung_engagement.cancel_investigation(text,uuid)` for cancellation. **Do not grant queue-wide administrative rights.** Both check the enrolled login, current chat, engagement, membership and withdrawal. They cover only requests created through 0074 for this session. A reconnect can list the requests again without retaining their question, source or receipts locally. An authorized empty session returns `[]`; a withheld session exits 10.
+
+Each row identifies the request, engagement, item, selected profile and version, and revision. No prompt, provider credentials, account details or finding text are included.
+
+- `awaiting_approval`, `approval_expired` and `approved` precede submission. Approval does not guarantee that the selected profile remains eligible.
+- `queued` means an undelivered message. `leased` names the current **queue holder** in `lease_host`, not a verified physical process. A missing or expired lease on an attempted job yields `uncertain`, not automatic permission to retry.
+- `finding_reported` is a queue outcome, not validated evidence. Use the separately authorized `assignment-result` path. `cancelled` and `terminal` represent cancellation and other terminal outcomes respectively.
+- `held_usd` and `settled_usd` are exact decimal strings, counted once per attempt. A null settlement means no final meter receipt, unlike a confirmed zero. Do not infer model usage, process death or provider key revocation from these fields.
+
+Use the **request UUID**, not the item UUID, to cancel submitted work. Exit 0 confirms that the matching queue delivery was archived as cancelled, including a replay of that cancellation. Exit 10 means no confirmation. A draft is not a submitted job. A completed finding cannot be overwritten. The supervisor stops on a refused lease renewal; an in-flight provider request can still complete. Cancellation does not release a financial hold. Reconcile with the recipient and independent meter before any retry. [Migration 0076](migrations/0076_investigations.json) adds only these two functions; removing them does not reverse a cancellation.
+
 ## Independent task acceptance
 
 **Upgrade from `v0.2.0`: enroll existing work before switching workers.** The inline gate replaces the unreleased coordinator prototype. It uses the existing validation and repair loop. Historical migrations and records remain intact.

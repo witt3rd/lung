@@ -902,12 +902,17 @@ SQL
       request() { as "$1" request-finding chat "$key" audit "${2:-1}"; }
       [[ $(rc request peer <<<"$source") == 10 && $(rc request captain 2 <<<"$source") == 10 ]]
       [[ $(rc request captain <<<"$(jq '.+{project:"sibling"}' <<<"$source")") == 10 ]]
+      board() { as captain investigations chat; }
+      [[ $(board) == '[]' && $(rc as peer investigations chat) == 10 && $(rc as captain investigations copy) == 10 ]]
       draft=$(request captain <<<"$source")
       id=$(jq -er 'select(.status=="awaiting_approval" and (has("message")|not)) | .item' <<<"$draft")
       [[ $(request captain <<<"$source") == "$draft" ]]
+      board | jq -e --arg key "$key" 'length==1 and .[0].request==$key and .[0].status=="awaiting_approval" and (tostring|contains("Investigate")|not)' >/dev/null
+      [[ $(rc as captain cancel-investigation chat "$key") == 10 ]]
       [[ $(adm -c "select count(*) from lung.items where item_id='$id'") == 0 ]]
       [[ $(rc raw captain -v ON_ERROR_STOP=1 -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()+interval '1 hour')") != 0 ]]
       adm -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()+interval '1 hour')" >/dev/null
+      [[ $(board | jq -r '.[0].status') == approved ]]
       [[ $(rc request captain <<<"$(jq '.intent="changed"' <<<"$source")") == 10 ]]
       adm -c "update lung.agent_profiles set read_only=false where profile_name='audit'" >/dev/null
       [[ $(rc request captain <<<"$source") == 10 ]]
@@ -920,6 +925,37 @@ SQL
       [[ $(adm -c "select count(*) from pgmq.q_pool where message->>'id'='$id'") == 1 ]]
       [[ $(adm -c "select count(*) from lung_engagement.launches where item_id='$id'") == 0 ]]
       [[ $(as captain assignment-result "$(jq -r .engagement <<<"$draft")" "$id" | jq -r .status) == pending ]]
+      # L35: stop a supervised fixture after its actual start. No model, no
+      # independent charge until the meter reports; replay cannot restart it.
+      board | jq -e '.[0] | .status=="queued" and .held_usd=="0" and .settled_usd==null' >/dev/null
+      [[ $(rc as peer cancel-investigation chat "$key") == 10 && $(rc as captain cancel-investigation copy "$key") == 10 ]]
+      [[ $(rc as captain cancel-investigation chat "$id") == 10 ]]
+      adm -c "insert into lung.allowance_ledger(tenant_id,allowance_id,version,entry_kind,unit,amount)
+        select md5('tenant')::uuid,'shared',max(version)+1,'topup','money(USD)',2000000000000 from lung.allowance_ledger where allowance_id='shared';
+        insert into lung_engagement.launches values('$id','$(rolename specialist)'::regrole::oid,now()+interval '1 minute',10,250,25,500);
+        insert into lung_engagement.funding values('$id','shared',125000000000,'$(rolename meter)'::regrole::oid)" >/dev/null
+      cat >"$T/interrupt" <<SH
+#!/bin/sh
+trap 'touch "$T/stopped"; exit 1' TERM
+touch '$T/started'
+for i in \$(seq 300); do sleep .05; done
+exit 1
+SH
+      chmod +x "$T/interrupt"
+      supervise_request() { env -i PATH="$PATH" HOME="$T" LUNG_POOL_HOST="$SH" LUNG_POOL_PORT="$SP" LUNG_POOL_DB="$DB" \
+        LUNG_POOL_USER="$(rolename specialist)" PGPASSFILE="$T/pgpass" LUNG_FINDING_RUNNER="$T/interrupt" timeout 35 "$dispatch" finding "$id"; }
+      local pid stopped=0
+      supervise_request 2>"$T/interrupt-log" & pid=$!
+      for i in {1..150}; do [[ ! -e $T/started ]] || break; sleep .05; done
+      [[ -e $T/started ]]
+      board | jq -e '.[0] | .status=="leased" and .lease_host!=null and .held_usd=="0.125" and .settled_usd==null' >/dev/null
+      as captain cancel-investigation chat "$key"
+      as captain cancel-investigation chat "$key"
+      wait "$pid" || stopped=$?
+      [[ $stopped == 3 && -e $T/stopped && $(rc supervise_request) == 10 ]]
+      board | jq -e '.[0] | .status=="cancelled" and .lease_host==null and .held_usd=="0.125" and .settled_usd==null' >/dev/null
+      [[ $(raw meter -c "select lung_engagement.settle_finding('$id','interrupt-receipt',10000000000)") == t ]]
+      board | jq -e '.[0] | .status=="cancelled" and .held_usd=="0" and .settled_usd=="0.01"' >/dev/null
       key=$(adm -c "select md5('expired')::uuid")
       id=$(request captain <<<"$source" | jq -er .item)
       adm -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()-interval '1 second')" >/dev/null
@@ -938,7 +974,8 @@ SQL
       set -eo pipefail
       jq -er '.operations[].sql.up' "$HERE"/migrations/{0012_identities_profiles,0027_chat_sessions,0068_captain_roster}.json |
         AU=${OWN:-$AU} adm -f - >/dev/null
-      jq -er '.operations[].sql.up' "$HERE"/migrations/0074_finding_requests.json | AU=${OWN:-$AU} adm -f - >/dev/null
+      jq -er '.operations[].sql.up' "$HERE"/migrations/{0074_finding_requests,0076_investigations}.json | AU=${OWN:-$AU} adm -f - >/dev/null
+      adm -c "grant execute on function lung_engagement.investigations(text),lung_engagement.cancel_investigation(text,uuid) to $group" >/dev/null
       adm -c "grant execute on function lung_engagement.specialists(text), lung_engagement.request_finding(text,uuid,text,bigint,jsonb) to $group" >/dev/null
       adm >/dev/null <<'SQL'
         insert into lung.chat_sessions(session_id,tenant_id,principal_id,project)
@@ -960,10 +997,10 @@ SQL
       as captain specialists chat | jq -e '.specialists==[]' >/dev/null
       adm -c "update lung.agent_profiles set read_only=true where profile_name='audit'" >/dev/null
       finding_request
-      [[ $(rc as captain specialists chat) == 10 ]]
+      [[ $(rc as captain investigations chat) == 10 && $(rc as captain specialists chat) == 10 ]]
     )
     captain_roster
-    chk 'L33–34 bound roster, independent draft approval and concurrent submission replay' "$?" 0
+    chk 'L33–35 session roster, approval, replay, active cancellation and settlement' "$?" 0
   else
     echo 'SKIP L30 (needs disposable container, native queue, agent and dispatcher)'; skip=$((skip+1))
   fi
