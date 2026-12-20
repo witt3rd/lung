@@ -65,6 +65,21 @@ def mkTimerWake (steward : String) (period now : Nat) : Except String WakeMessag
 def implicitSteward (project : String) : String :=
   s!"steward:{project}"
 
+/-- Reconciliation 2.2.3: an outcome wake on the shared pool is not a private
+    inbox delivery. Only the declared project's steward can process it there.
+    This checks the routing pair, not authentication of the project UUID. -/
+def poolOutcomeAddress (project recipient : String) : Bool :=
+  project != "" && recipient == implicitSteward project
+
+theorem poolOutcomeAddress_iff (project recipient : String) :
+    poolOutcomeAddress project recipient = true ↔
+      project ≠ "" ∧ recipient = implicitSteward project := by
+  simp [poolOutcomeAddress]
+
+example : poolOutcomeAddress "demo" "steward:demo" = true ∧
+    poolOutcomeAddress "demo" "requester" = false ∧
+    poolOutcomeAddress "demo" "steward:another" = false := by decide
+
 /-- Attach a steward to a worker item via `reply_to`. -/
 def attachSteward (steward : String) (addr : Addressing.Addressing) : Addressing.Addressing :=
   { addr with replyTo := some steward }
@@ -116,6 +131,23 @@ private def strField (msg : Json) (k : String) : String :=
   match (msg.getObjVal? k).toOption with
   | some (.str s) => s
   | _ => ""
+
+/-- A misdirected pool wake is a failed notification, not a new assignment
+    and not evidence that the original worker failed. -/
+def wakeRefusal (queue : String) (body : Json) : Option String :=
+  if queue == "pool" && strField body "kind" == "outcome_wake" &&
+      !poolOutcomeAddress (strField body "project") (strField body "steward") then
+    some "{\"outcome\":\"blocked\",\"kind\":\"misdirectedWake\",\"what\":\"Expected the project steward or a registered reply inbox\"}"
+  else none
+
+theorem poolWake_admitted (body : Json) (h : strField body "kind" = "outcome_wake") :
+    wakeRefusal "pool" body = none ↔ strField body "project" ≠ "" ∧
+      strField body "steward" = implicitSteward (strField body "project") := by
+  rw [← poolOutcomeAddress_iff]
+  simp [wakeRefusal, h]
+
+example : wakeRefusal "pool" (Json.mkObj [("kind", "outcome_wake"), ("project", "demo"),
+    ("steward", "steward:demo")]) = none := by decide +kernel
 
 /-- Pure model of `lung.enqueue_outcome_wake`: given a finished/reaped pool message `msg`,
     returns `none` if `msg` is itself a wake (by `kind` or `id` prefix) or has no target steward,
