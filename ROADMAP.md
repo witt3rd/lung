@@ -2,9 +2,32 @@
 
 **Goal:** An operator can delegate an outcome, verify what happened, and recover from interruption without losing evidence or repeating consequential work. The same core should serve independent applications without a private deployment stack.
 
-**First delivery milestone: one complete bounded job under a dedicated restricted database login (K).** A reproducible signed deployment (L) is also required before downstream adoption.
+**Status:** A is complete on `main`. K's isolated job works; park K until signed qualification. K and L still gate downstream adoption. J includes Composable Engagements, not a separate implementation program. P is a handoff, not an activated service.
 
-**Status:** independent task acceptance (A) is complete on `main`, pending release and downstream adoption. Composable agent teams (J) are in progress. The native living being engine (P) is a Phase 1 handoff, not an activated service.
+## Breadth first: what counts as one pass
+
+Each entry names **one request, the setting, and a visible result that ends the pass**. Try it with what exists. Before a change, ask: *Which part of that result fails without this change?* If none, leave it out. Fix the first missing behavior and retry the request. Stop on success or a concrete blocker and move across the product before deepening any one feature. No nested plans. A limitation is not an assignment.
+
+Start with ordinary use in isolation. Keep existing safety, authority, spending and verification requirements. Do not invent adversaries or new infrastructure for hypothetical deployments. If the real setting requires stronger guarantees, narrow the demonstration rather than claiming readiness. The detailed criteria below describe eventual qualification, not extra work to append to a pass.
+
+| Entry and request | Done when for the first working pass | Not required for this pass |
+|---|---|---|
+| A · Submit a candidate requiring review | Independent rejection prevents publication and an accepted candidate can proceed. Met on main. | Downstream rollout |
+| B · Resume after a lost publication reply | On one local retry the agent finds the existing commit and does not publish again. | Other effect types |
+| C · Delegate one bounded goal | A steward takes it to a verifiable result without another owner prompt. | Sustained operation |
+| D · Correct a source during a chat | The next answer cites the corrected revision in the same session. | Rebuilding historical memory |
+| E · Ask what one job cost | The operator can match its charge and outstanding hold to the existing ledger. | New accounting or dashboards |
+| F · Start a second application | A clean consumer completes one local request without editing Lung. | Production migration |
+| G · Remove one handwritten decision | The existing caller runs the proved replacement, the old path is gone and the same example works. | Repository-wide conversion |
+| H · Unblock slow verification | Only reopen for a measured delivery blocker. Stop when the same change clears the existing checks without that blocker. | General tuning |
+| I · Install a release | A fresh consumer verifies the signed pin and runs one command. | Deployment |
+| J · Ask one worker and keep talking | In one conversation a cited answer or explicit failure returns automatically while the owner continues chatting, without manual enrollment or polling. Show a successful answer before calling it usable. | Second client, teams, contention |
+| K · Run one restricted job | A dedicated login completes a local job and the recipient and meter confirm its effect and charge. Met in isolation. | Signed qualification |
+| L · Run the worker from a clean image | A clean build from public inputs runs one isolated job without a host checkout. | Provider rollout and rollback |
+| M · Withdraw consent | One previously permitted action is refused after withdrawal. | Other identity providers |
+| N · Correct cited evidence | One dependent decision visibly needs review; an unrelated decision stays unchanged. | General provenance framework |
+| O · Verify a delivery | The recipient observes the requested behavior on one target, independently of the publication report. | Other targets |
+| P · Continue a being's conversation | One local conversation resumes with the right identity and permitted context. | Scheduled activity and additional channels |
 
 This is the canonical product direction and definition of done. [Postgres](docs/decisions/0080-state-lives-in-the-database.md) owns live goals, initiatives, assignments, evidence and decisions. The letters below are navigation aids, not queue IDs. Check live state before dispatching. A completed initiative does not establish a deployed outcome. Do not commit plan waves here.
 
@@ -14,7 +37,7 @@ Use Lean Core/Std, then shared VBM components, then product-specific Lean. Speci
 
 ## Engineering sequence: build once, verify at each use
 
-Start with K's restricted job. J continues in parallel; coordinate at the boundaries below rather than building alternative worker, queue or publication paths. The sequence describes dependencies, not a requirement to finish every initiative in a row before starting another.
+These are shared dependencies, not a work order. Use the same worker, queue, funding and publication paths across the factory and interactive engagements.
 
 | Order | Shared capability and first proof of use | Reuse and independent acceptance |
 |---|---|---|
@@ -38,7 +61,7 @@ Lung owns generic runtime machinery, authorization mechanisms, verified applicat
 | P1 N | Evidence & Correspondence | For each consequential decision, state what the representation must distinguish and challenge it with opposite outcomes. Bind immutable evidence to its source, scope, revision and freshness. Trace premise changes to dependent judgments and review before reuse. Applies to A, B and D. |
 | P1 O | Verified Delivery & Acceptance | Extend A and I beyond publication. Independently demonstrate implementation, deployment, observed recipient behavior and business acceptance. A deployed but incorrectly joined result must remain unaccepted even if counts match. Downstream authority owns the business verdict. |
 
-**K in progress:** [Source inventory](pool/README.md#restricted-worker-permission-inventory-k-design-only) and [login binding specification](spec/LungSpec/WorkerPrincipal.lean) exist. They are not enforcement. Next trace profile lookup, queue, capacity, route, allowance, planning, reporting and recovery from the compiled entry points on an isolated database. For each operation name the caller, authenticated and effective database roles, minimum object/routine grants, permitted rows and a negative control. Include inherited and privileged-routine access. Reuse [capacity](spec/LungSpec/Capacity.lean), [worker checks](scripts/test_work.sh), [allowance checks](scripts/test_steward_allowance.sh) and [cloud checks](scripts/test_cloud_worker.sh); none alone establishes readiness.
+**K parked:** [Cleanroom](scripts/test_cleanroom_db_bootstrap.sh) demonstrated the seeded restricted job (`b95dae01`) and loss of a report after publication (`0077f835`). Local provider and recipient fixtures are not a signed deployment.
 
 **K canary:** Under the same restricted identity, plan and run a bounded job, claim and renew its lease, resolve allowance and model route, execute, report, and match the terminal result to an independent recipient observation. Race claims, drain while work completes, recover expired leases through exhaustion and reject stale completion. Pair valid access with denial of forged or ambiguous profiles, identity administration and cross-application or cross-customer reads and writes. No routine worker receives administrator credentials. Health checks, an empty queue and queue-only tests cannot close K.
 
@@ -62,11 +85,13 @@ Lung owns generic runtime machinery, authorization mechanisms, verified applicat
 
 **Done when:** The publication path handles interruption before and after the effect, avoids duplicate effects and resumes legitimate work. Where a recipient cannot establish the result, preserve uncertainty and require reconciliation before consequential retry. Do not generalize one recipient's guarantee to every tool.
 
-### J. Composable agent teams (in parallel)
+### J. Composable Engagements
 
-**Evidence:** [Composable Engagements](docs/composable-engagements/ROADMAP.md) owns the detailed sequence and acceptance tests. `b371408c` documents an offline two-process exchange through a test adapter: a typed finding survived chat restart without a second invocation. Native fleet delegation is not established by that test.
+**Scope:** [The original 13 capabilities and Prospecta scenario](docs/composable-engagements/ROADMAP.md) describe one composition of Lung. The Captain coordinates a bounded undertaking; the Steward sustains a mission. Specialist profiles describe capabilities, identities provide continuity. These distinctions do not require separate execution systems.
 
-**Next:** Establish shared admission and fair capacity across concurrent Captains before specialist fan-out (`0b2fa6c6`). Coordinate with C and E. A conversation must not create a second owner budget or silently move local-only work to paid capacity.
+**Evidence:** Shell request through worker pickup to a revision-bound inbox answer is demonstrated. Automatic return to the originating conversation is not.
+
+**Later passes:** Preserve the [eight agreed outcomes](docs/composable-engagements/ROADMAP.md#implementation-order): delegate while chatting, see placement and payer, wait when busy, share the fleet across Pi and Agy, preserve other conversations and stewards, steer a team, hand over the read-only Prospecta roadmap, then run concurrent engagements alongside the factory. Opening a conversation creates neither funds nor capacity. No silent paid spillover.
 
 **Done when:** Concurrent conversations can delegate through the native scheduler, inspect and redirect work, reconcile conflicting findings and resume after restart without duplicate effects. Demonstrate shared spend and placement enforcement under contention. Required publication still goes through A.
 
