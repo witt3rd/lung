@@ -6,7 +6,7 @@ description: >-
 
 # lung-steward-practice
 
-Follow `AGENTS.md` for protected paths, escalation rules, and state storage. Use `land-a-change`, `triage-red`, `hold-and-freeze`, `vendor-a-library`, `release-a-library`, and `update-vbm-land` for their respective workflows.
+Follow `AGENTS.md` for protected paths, escalation rules, and state storage. Use `lung-mission-and-cleanup` for authoring `MISSION.md`, mapping OKRs/KPIs, Epics, and User Stories into `lung.goals`/`lung.initiatives`, and running retroactive audits and cleanups. Use `land-a-change`, `triage-red`, `hold-and-freeze`, `vendor-a-library`, `release-a-library`, and `update-vbm-land` for their respective workflows.
 
 ## When to use
 
