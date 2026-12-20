@@ -855,6 +855,7 @@ SH
         [[ $(rc prepare "$rev" 'src/a file' "$bad") == 2 ]]
       done
       [[ $(rc prepare HEAD 'src/a file') == 2 ]]
+      [[ $(rc "$dispatch" finding-source "$(git rev-parse HEAD)" spec/LungSpec/ProviderResolve.lean <<<'synthetic sk-placeholder-example-only') == 2 ]]
       fragment=$(prepare "$rev" 'src/a file')
       jq -e --arg rev "$rev" --arg blob "$(git -C "$repo" rev-parse "$rev:src/a file")" '
         .revision==$rev and (.intent|fromjson|.sources)==[{path:"src/a file",blob:$blob,text:"line one\nline two: λ\n"}]' <<<"$fragment" >/dev/null
@@ -1001,6 +1002,100 @@ SQL
     )
     captain_roster
     chk 'L33–35 session roster, approval, replay, active cancellation and settlement' "$?" 0
+
+    # L36. One enrolled chat, four fresh requests. The Captain never gets
+    # the grant issuer, supervisor, meter or general queue credentials.
+    rehearse() (
+      set -eo pipefail
+      cd "$HERE/.."; source scripts/mock-serve.sh
+      local scenario=$1 dir="$T/pilot-$1" rev key id draft project profile version pid broker model server srv status=0 window=262144
+      if [[ $scenario == oversized ]]; then window=32768; fi
+      local dispatch="$PWD/.lake/build/bin/lung-dispatch"
+      mkdir "$dir"
+      trap 'for p in "${server:-}" "${srv:-}"; do if [[ -n $p ]]; then kill "$p" 2>/dev/null || :; wait "$p" || :; fi; done' EXIT
+      trap 'echo "L36 $scenario: failed at line $LINENO" >&2; if [[ -e $dir/events ]]; then paste -sd, "$dir/events" >&2; fi' ERR
+      rev=$(git rev-parse HEAD)
+      project=$(adm -c "select md5('right')::uuid")
+      key=$(adm -c "select md5('pilot-$scenario')::uuid")
+      read -r profile version < <(as captain specialists pilot | jq -er '.specialists[] | select(.name=="audit") | "\(.name) \(.version)"')
+      local files=(impl/Lung/{DispatchFinding,WorkMain}.lean spec/LungSpec/{FindingBroker,DispatchFinding,ProviderResolve}.lean cloud/broker/src/index.ts)
+      "$dispatch" finding-source "$rev" "${files[@]}" >"$dir/source" <<<'Trace credential delivery to a finding reviewer. Cite path and lines. Distinguish the ordinary worker from the reviewer.'
+      propose() { as captain request-finding pilot "$key" "$profile" "$version" <"$dir/source"; }
+      observe() { as captain investigations pilot | jq -ec --arg k "$key" '.[]|select(.request==$k)'; }
+      draft=$(propose)
+      id=$(jq -er 'select(.status=="awaiting_approval")|.item' <<<"$draft")
+      adm -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()+interval '2 minutes')" >/dev/null
+      propose | jq -e '.status=="submitted"' >/dev/null
+      adm -c "insert into lung_engagement.launches values('$id','$(rolename specialist)'::regrole::oid,now()+interval '1 minute',10,250,25,500);
+        insert into lung_engagement.funding values('$id','shared',125000000000,'$(rolename meter)'::regrole::oid)" >/dev/null
+      openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 -keyout "$dir/tls-key" -out "$dir/cert" 2>/dev/null
+      MOCK_BODIES="$dir/wire" mock_serve '{"cost":0.001,"replies":[{"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"spec/LungSpec/FindingBroker.lean:40","severity":"note","why":"Scripted delivery witness, not a source audit."}]}}]}]}'
+      env -i PATH="$PATH" node --experimental-strip-types pool/finding-fixture.mjs "$dir" "$project" "$id" "$port" "$scenario" & server=$!
+      for i in {1..150}; do [[ ! -s $dir/ports ]] || break; sleep .05; done
+      read -r broker model <"$dir/ports"
+      [[ $broker =~ ^[0-9]+$ && $model =~ ^[0-9]+$ ]]
+      # No commercial inference: this trusted fixture redirects only the
+      # model transport. It neither selects nor synthesizes the credential.
+      cat >"$dir/runner" <<SH
+#!/bin/sh
+set -eu
+[ -z "\${LUNG_API_KEY:-}\${OPENROUTER_API_KEY:-}\${PGPASSFILE:-}\${LUNG_FINDING_BROKER_TOKEN:-}" ]
+echo runner >>'$dir/events'
+[ "\$(stat -c %a "\$LUNG_CREDENTIAL_FILE")" = 600 ]
+[ "\$LUNG_BASE_URL" = https://openrouter.ai/api/v1 ]
+echo ready >>'$dir/events'
+export LUNG_BASE_URL=http://127.0.0.1:$model/v1 LUNG_WINDOW=$window LUNG_CALLS_PER_HOUR=1000
+exec '$PWD/.lake/build/bin/lung-agent' "\$@"
+SH
+      chmod +x "$dir/runner"
+      run_pilot() { env -i PATH="$PATH" HOME="$dir" LUNG_POOL_HOST="$SH" LUNG_POOL_PORT="$SP" LUNG_POOL_DB="$DB" \
+        LUNG_POOL_USER="$(rolename specialist)" PGPASSFILE="$T/pgpass" LUNG_FINDING_RUNNER="$dir/runner" \
+        SSL_CERT_FILE="$dir/cert" LUNG_FINDING_BROKER_PROJECT="$project" LUNG_FINDING_BROKER_TOKEN=synthetic-supervisor \
+        LUNG_FINDING_BROKER_URL="https://127.0.0.1:$broker" timeout 40 "$dispatch" finding "$id"; }
+      if [[ $scenario == oversized ]]; then
+        run_pilot 2>"$dir/log" || status=$?
+        [[ $status == 3 && ! -e $dir/wire/1.json && $(paste -sd, "$dir/events") == mint,runner,ready,revoked ]]
+        observe | jq -e '.status!="finding_reported" and .held_usd=="0.125" and .settled_usd==null' >/dev/null
+        return
+      fi
+      run_pilot 2>"$dir/log" & pid=$!
+      for i in {1..300}; do grep -qx authorized "$dir/events" 2>/dev/null && break; kill -0 "$pid" 2>/dev/null || break; sleep .05; done
+      grep -qx authorized "$dir/events"
+      observe | jq -e '.status=="leased" and .held_usd=="0.125"' >/dev/null
+      if [[ $scenario == cancel ]]; then as captain cancel-investigation pilot "$key"; else kill -USR2 "$server"; fi
+      wait "$pid" || status=$?
+      [[ $(rc run_pilot) == 10 ]]
+      local events=mint,runner,ready,authorized,revoked
+      if [[ $scenario == lost ]]; then events+=,ack_lost; fi
+      [[ $(paste -sd, "$dir/events") == "$events" ]]
+      if [[ $scenario == cancel ]]; then
+        [[ $status == 3 && ! -e $dir/wire/1.json ]]
+        observe | jq -e '.status=="cancelled" and .held_usd=="0.125" and .settled_usd==null' >/dev/null
+        return
+      fi
+      [[ $scenario:$status == normal:0 || $scenario:$status == lost:3 ]]
+      jq -e --slurpfile src "$dir/source" '.model=="mock-right" and any(..|strings; (try fromjson catch null)==$src[0])' "$dir/wire/1.json" >/dev/null
+      for path in "${files[@]}"; do
+        cmp <(git show "$rev:$path") <(jq -jr --arg p "$path" '.intent|fromjson|.sources[]|select(.path==$p)|.text' "$dir/source")
+      done
+      # New queue processes recover using only the session and request ID.
+      unset draft id
+      local recovered
+      recovered=$(observe)
+      id=$(jq -er 'select(.status=="finding_reported" and .held_usd=="0.125")|.item' <<<"$recovered")
+      as captain assignment-result "$(jq -r .engagement <<<"$recovered")" "$id" | jq -e --arg rev "$rev" '.status=="finding" and .revision==$rev and (.findings|length)==1' >/dev/null
+      if [[ $scenario == normal ]]; then
+        [[ $(raw meter -c "select lung_engagement.settle_finding('$id','pilot-receipt',1000000000)") == t ]]
+        observe | jq -e '.held_usd=="0" and .settled_usd=="0.001"' >/dev/null
+      fi
+    )
+    adm -c "insert into lung.chat_sessions(session_id,tenant_id,principal_id,project) values('pilot',md5('tenant')::uuid,md5('actor')::uuid,'right');
+      insert into lung_engagement.captain_sessions values('pilot',md5('eng')::uuid);
+      update lung.project_providers set provider_kind='openrouter',adapter=jsonb_build_object('base_url','https://openrouter.ai/api/v1'),version=version+1 where project_id=md5('right')::uuid" >/dev/null || exit 2
+    for scenario in normal cancel lost oversized; do
+      rehearse "$scenario"
+      chk "L36 source to TLS broker, reviewer, recovery and revocation: $scenario" "$?" 0
+    done
   else
     echo 'SKIP L30 (needs disposable container, native queue, agent and dispatcher)'; skip=$((skip+1))
   fi
