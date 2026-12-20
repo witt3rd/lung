@@ -358,7 +358,7 @@ sha=$(git rev-parse "$2")
 test "$(git show "$sha:result")" = confirmed
 case $1 in
   --validate) result=validated;;
-  --push) git push -q origin "$sha:refs/heads/verified"; result=landed;;
+  --push) git push -q origin "$sha:refs/heads/verified/$(git branch --show-current)"; result=landed;;
   *) exit 2;;
 esac
 printf '{"result":"%s","exit":0,"sha":"%s"}\n' "$result" "$sha"
@@ -367,7 +367,8 @@ chmod +x "$T/clone/scripts/land-direct"
 git -C "$T/clone" add scripts
 git -C "$T/clone" -c user.name=test -c user.email=t@t commit -qm fixture
 cp pool/repo-cache "$T/tool/pool/"
-MOCK_BODIES="$T/requests" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"open(\"result\",\"w\").write(\"confirmed\")"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+round='{"tool_calls":[{"name":"python","arguments":{"code":"open(\"result\",\"w\").write(\"confirmed\")"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}'
+MOCK_BODIES="$T/requests" mock_serve "{\"replies\":[$round,$round]}"
 model_pid=$srv
 cat > "$T/tool/scripts/task" <<TASK
 #!/bin/bash
@@ -386,33 +387,40 @@ update lung.project_model_routes set model_id='mock' where project_id='00000000-
 update lung.allowances set grant_amount=2000000000000 where allowance_id='other-allowance';
 grant execute on function lung_worker.reserve_job(bigint,int,text,text,text,text,text,text,text,numeric) to h_other;
 insert into lung_worker.meters select 'other-allowance',oid,rolname from pg_roles where rolname='fixture_meter';
+insert into lung.items(item_id,project_id,slug,title,status)
+values (gen_random_uuid(),'00000000-0000-7000-8000-000000000002','interrupted','Interrupted','ready');
 insert into lung_acceptance.bindings(tenant_id,project_id,item_id,generation,owner_id,repository,target_ref,requirement,policy_id,revision,policy_digest)
 select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','main','exempt',gen_random_uuid(),1,'fixture'
-from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug='outside';
+from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug in ('outside','interrupted');
 SQL
 worker_queue send pool outside '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":5,"intent":"write confirmed to result","done_when":"reported"}' >/dev/null
-env -i PATH="$T/bin:$PWD/.lake/build/bin:$PATH" HOME="$T" GIT_AUTHOR_NAME=test GIT_COMMITTER_NAME=test GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_EMAIL=t@t \
+job_env() {
+  env -i PATH="$T/bin:$PWD/.lake/build/bin:$PATH" HOME="$T" GIT_AUTHOR_NAME=test GIT_COMMITTER_NAME=test GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_EMAIL=t@t \
   LUNG_TOOL_ROOT="$T/tool" LUNG_HOME="$T/home" LUNG_HOST=other LUNG_POOL_PSQL="$T/bin/psql-scoped" \
   PGHOST=localhost PGPORT=5432 PGDATABASE=postgres PGUSER=h_other LUNG_KEEP_RUN="$T/kept" \
-  timeout 45 .lake/build/bin/lung-serve @db pool 120 30 > "$T/serve.out" 2> "$T/err" || fail 'job failed'
-sha=$(git -C "$T/clone" rev-parse refs/heads/verified) || { head -c 900 "$T/kept/outside/agent.out" >&2; fail 'no recipient commit'; }
+  timeout 45 "$@"
+}
+job_env .lake/build/bin/lung-serve @db pool 120 30 > "$T/serve.out" 2> "$T/err" || fail 'job failed'
+sha=$(git -C "$T/clone" rev-parse refs/heads/verified/agent/outside) || { head -c 900 "$T/kept/outside/agent.out" >&2; fail 'no recipient commit'; }
 [ "$(git -C "$T/clone" show "$sha:result")" = confirmed ] && jq -e --arg sha "$sha" '.landed==$sha and .commit==$sha' "$T/kept/outside/orch-report.json" >/dev/null && ran_case || fail 'recipient mismatch'
 # Provider fixture charges floor(request characters / 3) input tokens per
 # streamed tool call, no text output, at one dollar per million tokens.
 jq -se 'length==2 and all(.model=="mock")' "$T/requests"/*.json >/dev/null && ran_case || fail 'wrong provider requests'
-charge=$(python3 -c 'import sys; print(sum(len(open(f).read())//3 for f in sys.argv[1:])*1000000)' "$T/requests"/*.json)
+meter() { python3 -c 'import sys; print(sum(len(open(f).read())//3 for f in sys.argv[1:])*1000000)' "$@"; }
+charge=$(meter "$T/requests"/*.json)
 msg_id=$(scoped "select msg_id from lung_worker.outcomes('pool') where id='outside' and body->>'outcome'='landed' and body->>'landedSha'='${sha:0:7}' and body->>'spentPico'='$charge'")
 [ -n "$msg_id" ] && [ "$(scoped "$balance_sql")" = 'other-allowance|2000000000000|1500000000000|5' ] && ran_case || fail 'missing terminal outcome or hold'
 for attempt in first retry; do
   [ "$(docker exec "$ID" psql -XAt -U fixture_meter -d postgres -v ON_ERROR_STOP=1 -c "select lung_worker.settle_job($msg_id,'local-provider',$charge)")" = t ] || fail 'meter settlement failed'
 done
 [ "$(scoped "$balance_sql")" = "other-allowance|$((2000000000000-charge))|0|5" ] && ran_case || fail 'charge or release mismatch'
-# Crash boundary: commit a reservation and abandon the delivery without a
-# report. Advance only this fixture's visibility timestamp, never sleep.
+# Model supervisor loss AFTER publication: run the worker on a live lease
+# but never forward its report. Advance only this fixture's visibility clock.
 # Enough headroom for two full fuses: refusal must not depend on low funds.
 docker exec "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "update lung.allowances set grant_amount=4000000000000 where allowance_id='other-allowance'"
-worker_queue send pool interrupted '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","retries":1}' >/dev/null
-lost=$(scoped "select msg_id from lung_worker.claim('pool','interrupted',120) where gen=1")
+worker_queue send pool interrupted '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","retries":1,"intent":"write confirmed to result","done_when":"reported"}' >/dev/null
+scoped "select json_build_object('claimed','interrupted','msg',msg_id,'gen',gen,'body',body) from lung_worker.claim('pool','interrupted',120) where gen=1" > "$T/lost.claim"
+lost=$(jq -er .msg "$T/lost.claim")
 [ -n "$lost" ] || fail 'interrupted fixture was not claimed'
 reserve_lost() {
   scoped "select lung_worker.reserve_job($lost,$1,'interrupted','other','other','fixture','mock','everyday','other-allowance',1500000000000)"
@@ -421,7 +429,12 @@ expire_lost() {
   docker exec "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "update pgmq.q_pool set vt=clock_timestamp() where msg_id=$lost and read_ct=$1"
 }
 held="other-allowance|$((4000000000000-charge))|1500000000000|5"
-reserve_lost 1 | jq -e '.gen==1 and .pico==1500000000000' >/dev/null && [ "$(scoped "$balance_sql")" = "$held" ] && ran_case || fail 'interrupted hold missing'
+mkdir -p "$T/home/runs/interrupted"
+job_env env LUNG_CLAIM_FROM="$T/lost.claim" LUNG_REPORT_FILE="$T/unforwarded" .lake/build/bin/lung-work run > "$T/out" 2> "$T/err" || fail 'interrupted worker failed'
+effect=$(git -C "$T/clone" rev-parse refs/heads/verified/agent/interrupted) || fail 'missing external effect'
+[ "$sha" != "$effect" ] && [ "$(git -C "$T/clone" show "$effect:result")" = confirmed ] &&
+  [ -z "$(scoped "select id from lung_worker.outcomes('pool') where msg_id=$lost")" ] && ran_case || fail 'effect/report gap not demonstrated'
+[ "$(scoped "$balance_sql")" = "$held" ] && ran_case || fail 'interrupted hold missing'
 expire_lost 1
 [ "$(scoped "select gen from lung_worker.claim('pool','interrupted',120) where msg_id=$lost")" = 2 ] && ran_case || fail 'expired delivery was not recovered'
 [ "$(scoped "select lung_worker.renew('pool',$lost,1,120),lung_worker.finish('pool',$lost,1,'{}')")" = 'f|f' ] && ran_case || fail 'superseded worker retained authority'
@@ -436,4 +449,11 @@ scoped "select body from lung_worker.outcomes('pool') where msg_id=$lost" | jq -
   length==1 and .[0].outcome=="blocked" and .[0].cause.cause=="leaseLapsed" and
   .[0].cause.deliveries==2 and .[0].spentPico==null' >/dev/null && ran_case || fail 'wrong exhaustion record'
 [ "$(scoped "$balance_sql")" = "$held" ] && ran_case || fail 'unknown expenditure treated as a refund'
+# Reconcile from provider observations alone, not the unforwarded report.
+jq -se 'length==4 and all(.model=="mock")' "$T/requests"/*.json >/dev/null || fail 'unexpected model traffic'
+observed=$(meter "$T/requests/3.json" "$T/requests/4.json")
+settle_lost() { docker exec "$ID" psql -XAt -U fixture_meter -d postgres -v ON_ERROR_STOP=1 -c "select lung_worker.settle_job($lost,'provider-interrupted',$1)"; }
+[ "$(settle_lost "$observed")" = t ] && [ "$(settle_lost "$observed")" = t ] && [ "$(settle_lost 0)" = f ] && ran_case || fail 'interrupted settlement not idempotent'
+[ "$(scoped "$balance_sql")" = "other-allowance|$((4000000000000-charge-observed))|0|5" ] &&
+  [ "$(git -C "$T/clone" rev-parse refs/heads/verified/agent/interrupted)" = "$effect" ] && ran_case || fail 'wrong reconciliation after effect'
 ran_done test_cleanroom_db_bootstrap
