@@ -25,7 +25,7 @@ decision 0070 V2/V9):
      `would_route`, `commit_sha`, and `image_digest`.
    - Envelope carries `image` (`image_digest`) and `commit` (`commit_sha`) for V9 attribution.
 3. **Telemetry join (`joinOutcomeToLearn`)**:
-   - Joins an independent `OutcomeFact` by `(commit_sha, image_digest)` to an autonomous (`.agent`)
+   - Joins an independent `OutcomeFact` by `(decision_id, commit_sha, image_digest)` to an autonomous (`.agent`)
      impact decision, emitting `some (LearnEvent.harmful riskRank)` on harmful outcomes (`reverted`,
      `red_main`, `incident_reopened`, `regression`, `owner_flag`), and `none` otherwise.
 
@@ -39,7 +39,7 @@ incubating: none (specific to lung's `TelemetryEvent` projection).
 - `projectBatch_seq`: `projectBatch ctx recs` numbers `seq` consecutively from `ctx.seq`.
 - `projectBatch_roundtrip`: every event in `projectBatch ctx recs` round-trips when `ctx.ok = true`.
 - `floored_shadow_exit_nonzero`: any floored shadow decision projects to a non-zero exit code (`2`).
-- `join_harmful_matches_commit_image`: a harmful `OutcomeFact` matching `(commit_sha, image_digest)` on an autonomous decision emits `some (.harmful riskRank)` and lowers `LearnState.cut` when `riskRank < state.cut`.
+- `join_harmful_matches_commit_image`: a harmful `OutcomeFact` matching `(decision_id, commit_sha, image_digest)` on an autonomous decision emits `some (.harmful riskRank)` and lowers `LearnState.cut` when `riskRank < state.cut`.
 - `join_mismatch_is_none`: mismatched `commit_sha` or `image_digest` or non-autonomous route emits `none`.
 -/
 
@@ -209,12 +209,12 @@ structure DecisionAttribution where
   riskRank    : Nat
   deriving DecidableEq, Repr
 
-/-- Join an independent `OutcomeFact` by `(commit_sha, image_digest)` to a recorded
+/-- Story 1.3.2: join a validated `OutcomeFact` to its own recorded
 `DecisionAttribution`. Emits `some (LearnEvent.harmful attr.riskRank)` iff the decision
-was autonomous (`.agent`), `fact.kind.isHarmful = true`, and both `commitSha` and
+was autonomous (`.agent`), decision IDs match, `fact.kind.isHarmful = true`, and both `commitSha` and
 `imageDigest` match non-empty attribution values. -/
 def joinOutcomeToLearn (attr : DecisionAttribution) (fact : OutcomeFact) : Option LearnEvent :=
-  if attr.route == .agent && fact.kind.isHarmful &&
+  if fact.decisionId == attr.decisionId && attr.route == .agent && fact.kind.isHarmful &&
      !attr.commitSha.isEmpty && !attr.imageDigest.isEmpty &&
      fact.commitSha == some attr.commitSha && fact.imageDigest == some attr.imageDigest then
     some (.harmful attr.riskRank)
@@ -288,10 +288,11 @@ theorem floored_shadow_exit_nonzero (key : ImpactKey) (decisionId : String)
   simp [ImpactRecord.exitCode, hw, routeExitCode]
 
 /-- **Telemetry join triggers `harmful` on autonomous decisions**: a harmful `OutcomeFact`
-matching non-empty `(commit_sha, image_digest)` on an `.agent` decision emits `some (.harmful attr.riskRank)`
+matching its own `.agent` decision and non-empty `(commit_sha, image_digest)` emits `some (.harmful attr.riskRank)`
 and lowers `LearnState.cut` when `attr.riskRank < st.cut`. -/
 theorem join_harmful_matches_commit_image (pol : LearnPolicy) (st : LearnState)
     (attr : DecisionAttribution) (fact : OutcomeFact)
+    (hid : fact.decisionId = attr.decisionId)
     (hroute : attr.route = .agent)
     (hharm : fact.kind.isHarmful = true)
     (hcne : attr.commitSha ≠ "")
@@ -311,9 +312,14 @@ theorem join_harmful_matches_commit_image (pol : LearnPolicy) (st : LearnState)
     | false => rfl
     | true => exact absurd (String.isEmpty_iff.mp h) hine
   have hjoin : joinOutcomeToLearn attr fact = some (.harmful attr.riskRank) := by
-    simp [joinOutcomeToLearn, hroute, hharm, hcne', hine', hcommit, himage]
+    simp [joinOutcomeToLearn, hid, hroute, hharm, hcne', hine', hcommit, himage]
   have hlow := harmful_lowers pol st attr.riskRank hlt
   exact ⟨hjoin, hlow.1, hlow.2⟩
+
+/-- Shared artifacts do not transfer feedback between decisions. -/
+theorem other_decision_no_feedback (attr : DecisionAttribution) (fact : OutcomeFact)
+    (h : fact.decisionId ≠ attr.decisionId) : joinOutcomeToLearn attr fact = none := by
+  simp [joinOutcomeToLearn, beq_false_of_ne h]
 
 /-- Mismatched `commit_sha` or `image_digest` or non-autonomous route never triggers `harmful`. -/
 theorem join_mismatch_is_none (attr : DecisionAttribution) (fact : OutcomeFact)
@@ -376,7 +382,8 @@ theorem witness_join_harmful_and_mismatch :
     joinOutcomeToLearn attr factHit = some (.harmful 1) ∧
     (LearnState.step pol st (.harmful 1)).cut = 1 ∧
     (LearnState.step pol st (.harmful 1)).streak = 0 ∧
-    joinOutcomeToLearn attr factMiss = none := by
+    joinOutcomeToLearn attr factMiss = none ∧
+    joinOutcomeToLearn { attr with decisionId := "dec-2" } factHit = none := by
   decide
 
 end LungSpec.ImpactTelemetry
