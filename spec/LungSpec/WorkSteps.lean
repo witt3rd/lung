@@ -778,6 +778,19 @@ def setupPrepOf (prof : Json) (project : String) : SetupPrep :=
   { tool, foreign, own, checkTool, supplied, askCache, prep,
     setup := WorkCalls.Setup.start foreign project tool prep }
 
+/-- The installation supplies the trusted scripts directory and sibling agent.
+    Neither can be selected by enrollment names or clone URLs. -/
+def installedSetup (sp : SetupPrep) (root : String) : SetupPrep :=
+  { sp with tool := root, setup := { sp.setup with tool := root } }
+
+theorem installed_paths (sp : SetupPrep) (root : String) :
+    (installedSetup sp root).setup.tool = root ∧ (installedSetup sp root).tool = root ∧
+    (installedSetup sp root).supplied = sp.supplied := by exact ⟨rfl, rfl, rfl⟩
+
+def installedAgent (binDir : String) : String := binDir ++ "/lung-agent"
+
+example : installedAgent "/bin" = "/bin/lung-agent" := rfl
+
 theorem setupPrepOf_own (prof : Json) :
     (setupPrepOf prof "lung").foreign = false ∧
     (setupPrepOf prof "lung").own = true ∧
