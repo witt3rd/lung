@@ -2,6 +2,8 @@
 
 Work in the target repository under its charter. Resolve this skill's files relative to this directory, not the target. Default to a complete assessment; for a named pass, deliver just that account. Never infer permission to dispatch workers, change the application, alter gates, access live data or start initiatives. A useful result can be no further engineering.
 
+Apply [field checks](references/field-checks.md) when preparing the discovery packet and before reporting verdicts. Lead with failed cases and reliance limits, not totals.
+
 ## Independent inputs first
 
 Read [pass boundaries](references/independent-passes.md). Preserve existing records by revision. Keep technical inventories and previous story groupings out of beneficiary discovery. Use independent contexts where authorized; otherwise record prior exposure and label the passes separated, not independent. If inputs are missing, report the limitation instead of inventing testimony.

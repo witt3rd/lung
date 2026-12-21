@@ -10,9 +10,9 @@
 [Frozen reference; entry → decision → effect → reader; recovery, bypasses, observed versus inferred.]
 
 ## C — Obligation crosswalk
-| Source ID / passage | Distinction | Story / case | Caller / revision | Evidence and gap | Disposition / owner |
+| Story ID | Source ID / passage | Distinction and case | Caller / revision | Evidence and gap | Disposition / owner |
 |---|---|---|---|---|---|
-| … | … | … | … | … | … |
+| S01 | … | … | … | … | … |
 
 [Unmatched needs, unexplained capabilities, corrections and disputed mappings.]
 

@@ -1,6 +1,9 @@
 # [Product] user stories and acceptance scorecard
 [Insert target links to mission, reconciliation and engineering constraints.]
 
+## Failed cases and reliance limits
+[Case ID, story, control, expected vs observed, consequence, reliance decision, evidence and retest owner.]
+
 ## Scorecard — [as of revision/date; assessment scope]
 | Objective | Demonstrated benefit | Material gap | Satisfied | Partial | Missing | Unverified | Deferred | Total |
 |---|---|---|---:|---:|---:|---:|---:|---:|
@@ -22,9 +25,9 @@
 Acceptance panel: [cases, observed results, exclusions]. Engineering health: [indicator, source and limits]. Neither substitutes for the product outcome above.
 
 ### Epic — [journey] · 1A · [lead]
-| ID and beneficiary story | Done when, including failure case | Verdict, revision, evidence link and gap |
-|---|---|---|
-| S1 … | … | … |
+| ID | Objective | Verdict | Beneficiary story | Done when, including failure case | Revision, evidence link and gap |
+|---|---|---|---|---|---|
+| S01 | O1 | Unverified | … | … | … |
 
 Not required this pass: …
 

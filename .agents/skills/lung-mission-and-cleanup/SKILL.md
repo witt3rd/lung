@@ -41,7 +41,7 @@ Lung's control plane (`lung.goals`, `lung.initiatives`) is intentionally unopini
   > **`done_when`:** `<one concrete, observable end-to-end result>`
   > **`not_required_for_this_pass`:** `<explicit exclusions>`
 
-Before starting authorized delivery, check live Postgres (`lung.goals`, `lung.initiatives`) so parallel sessions share one plan and do not duplicate machinery.
+Before starting authorized delivery, obtain explicit live-read authority or pause delivery. Only with that authority, check live Postgres (`lung.goals`, `lung.initiatives`) so parallel sessions share one plan and do not duplicate machinery.
 
 ## 3. Prevent Over-Engineering and Scope Spirals
 
@@ -66,6 +66,7 @@ When a project has accumulated fast, loosely bounded commits, run this audit **b
 ## Verify
 
 - `MISSION.md` exists and passes the 5-question resource test.
-- Live Postgres `lung.goals` and `lung.initiatives` reflect the current Goals, Epics, and User Stories.
+- Audit only: use the [field checks](references/field-checks.md); no live control-plane access is required.
+- Delivery only, with explicit live-read authority: compare `lung.goals` and `lung.initiatives` to approved work. Report discrepancies; reading does not authorize synchronization.
 - Every active Epic has explicit `done_when` and `not_required_for_this_pass` boundaries.
 - State the acceptance evidence and independent necessity judgment separately. Required checks pass; unresolved obligations remain visible.
