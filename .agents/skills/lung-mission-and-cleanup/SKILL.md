@@ -8,6 +8,12 @@ description: >-
 
 Use this skill when setting up a project's direction, translating a roadmap into bounded work, or auditing recent work to remove unjustified machinery before building new features.
 
+## Product discovery and acceptance audit
+
+For a new mission, product retrofit or `USER_STORIES.md` assessment, use the [product audit protocol](audit.md) first. Produce or reconcile `MISSION.md`, `USER_STORIES.md` and `docs/product-reconciliation.md` in the target repository. Preserve independent beneficiary discovery: keep live initiatives and implementation inventories out of that pass. Stop for owner review before translating proposed outcomes into execution. An audit alone does not authorize queue changes or cleanup.
+
+The following sections cover mission essentials and **authorized execution** following review.
+
 ## 1. Craft the Mission (`MISSION.md`)
 
 A mission states **who benefits** and **what real outcome they achieve** - not the architecture or technology stack.
@@ -35,7 +41,7 @@ Lung's control plane (`lung.goals`, `lung.initiatives`) is intentionally unopini
   > **`done_when`:** `<one concrete, observable end-to-end result>`
   > **`not_required_for_this_pass`:** `<explicit exclusions>`
 
-Always check live Postgres (`lung.goals`, `lung.initiatives`) before starting work so parallel sessions share one plan and do not duplicate machinery.
+Before starting authorized delivery, check live Postgres (`lung.goals`, `lung.initiatives`) so parallel sessions share one plan and do not duplicate machinery.
 
 ## 3. Prevent Over-Engineering and Scope Spirals
 
