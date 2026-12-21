@@ -52,7 +52,7 @@ fail() {
 
 mkdir -p "$T/bin" "$T/home/runs" "$T/tmp" "$T/state" "$T/scratch" "$T/tool/scripts" "$T/tool/pool"
 
-# --- Part 0: Scratch Postgres container with migrations through 0054 ---
+# --- Part 0: Scratch Postgres container with plan submission and dispatch policy migrations ---
 USE_IMG=
 PLAIN=
 if command -v docker >/dev/null 2>&1; then
@@ -98,7 +98,9 @@ for m in \
   pool/migrations/0043_initiative_deliverables.json \
   pool/migrations/0046_deliverable_marks_and_triggers.json \
   pool/migrations/0048_reject_item_deps_cycles.json \
-  pool/migrations/0054_direct_db_plan_submit.json
+  pool/migrations/0054_direct_db_plan_submit.json \
+  pool/migrations/0056_task_acceptance.json \
+  pool/migrations/0058_acceptance_dispatch.json
 do
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | \
     docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "$m failed"
@@ -112,6 +114,9 @@ INIT_CYC="00000000-0000-7000-8000-000000000202"
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
 insert into lung.projects (project_id, slug, name, problem_statement)
 values ('$PROJ', 'proj', 'Proj', 'DB-only plan wave test project');
+-- Only this disposable planning project has an explicit owner exemption.
+insert into lung_acceptance.project_policies(project_id,tenant_id,revision,requirement,owner_id)
+values ('$PROJ',gen_random_uuid(),1,'exempt',gen_random_uuid());
 insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id, adapter, version)
 values ('$PROJ', 'or-primary', 'openrouter', 0, 'login', 'proj-login', 'proj-usd', '{}'::jsonb, 1);
 insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id, reasoning, cache_word, is_default, version)
