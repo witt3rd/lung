@@ -6,7 +6,7 @@ import LungSpec.SortCore
 /-! # LungSpec.DecisionsRun: pure DB projection, markdown/JSON import, and gateway view for decisions (decision 0080)
 
 Pure specification for `lung-queue decisions [--json] [PROJECT]` and `lung-queue decisions import FILE_OR_DIR`
-and the typed Postgres state port (`Lung.Decisions`):
+and the typed Postgres state port (`Lung.PoolQueue.decisionsPorts`):
 * `decodeJsonImport` / `parseMarkdownDecision` / `decodeImportFiles`: fail-closed decoders for JSON and `docs/decisions/00*.md`
   files, enforcing `DecisionRecord.wf` (`accepted_requires_decided`) and `DecisionLink.wf` (`self_link_refused`).
 * `importSql`: emits transactional (`begin; ... commit;`), idempotent SQL upserting `lung.decisions` (preserving

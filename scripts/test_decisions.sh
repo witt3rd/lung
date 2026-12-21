@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Process-boundary test of `lung-queue decisions [--json] [PROJECT]` and `lung-queue decisions import FILE_OR_DIR`
-# (LungSpec.Decisions, LungSpec.DecisionsRun, Lung.Decisions) against a scratch Postgres container (destroyed in trap).
+# (LungSpec.Decisions, LungSpec.DecisionsRun, Lung.PoolQueue.decisionsPorts) against a scratch Postgres container (destroyed in trap).
 # Verifies:
 # - Transactional idempotent import of `docs/decisions/00*.md` preserving existing numbers 0001..N and advancing `decision_number_seq`
 # - Read-back via `lung-queue decisions --json`, `lung-queue decisions --json PROJECT`, and human-readable `lung-queue decisions`
