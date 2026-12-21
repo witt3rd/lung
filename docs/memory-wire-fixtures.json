@@ -1,0 +1,25 @@
+{
+  "revision": "R1",
+  "status": "proposed, synthetic, not runtime observations",
+  "doc_put": {
+    "http": 200,
+    "body": {"status":"conflict","outcome":"conflict","detail":"revision conflict","bank_id":"b","bank":"b","source":"fixture.md","path":"fixture.md","expected_rev":1,"actual_rev":2,"retention":"unattested"},
+    "cases_merge_over_body": [
+      {"patch":{},"expect":"conflict(1,2)","cost":"unknown"},
+      {"patch":{"cost_pico":null},"expect":"conflict(1,2)","cost":"unknown"},
+      {"patch":{"cost_pico":"17"},"expect":"conflict(1,2)","cost":"17"},
+      {"patch":{"cost_pico":17},"expect":"malformed"},
+      {"patch":{"retention":"invalid"},"expect":"malformed"},
+      {"patch":{"actual_rev":null},"expect":"malformed"}
+    ]
+  },
+  "round": {
+    "slot":["b","agent-1","session-1",1],
+    "digest_version":1,
+    "canonical_utf8":"{\"raw_turns\":[{\"content\":\"red\",\"role\":\"user\"}],\"turn_range\":{\"end_turn_idx\":1,\"start_turn_idx\":0}}",
+    "range_digest":"89304f3f2f93ebeb4e2bb64d506b57b47f50014c05c1ca6033054d0e721667dc",
+    "visibility_scope":"scoped","scope_id":"team-1","acl_principals":["actor-1","actor-2"],"audience":"group-1","provenance_refs":[],"source_pointers":[],
+    "cases":[["new","accepted"],["lost reply then identical retry","already_accepted"],["same ACL reversed","already_accepted"],["authorized changed audience","conflict"],["changed raw suffix beyond truncation","conflict"],["revoked caller","denied"],["missing visibility","denied"],["projection rollback","unavailable"]]
+  },
+  "journal":{"initial":41,"matching_receipts_in_order":[43,44,42],"watermarks":[41,41,44]}
+}

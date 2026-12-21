@@ -2,6 +2,8 @@
 
 **Historical baseline: `4dcdc41d`.** See [user stories and acceptance scorecard](../USER_STORIES.md) for the objectives, story IDs and current delivery brief. This review does not authorize implementation, migration, deletion or rollout.
 
+**Lung · Prospecta · Beings:** [shared memory wire and fixtures](memory-wire.md). Negotiate by revising that record directly, not by sending handoffs through the owner.
+
 ## Downstream evidence before deciding what belongs upstream
 
 Read-only comparison of committed consumer snapshots, not claims about deployed versions. Paths below are relative to each consumer. The snapshots can be reproduced from `lung-app.json`, `web/package.json`, the imports below and Git blob IDs. No downstream edits or live service calls.
