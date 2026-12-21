@@ -1,5 +1,24 @@
 # Pool hosts: a share of the machine, enforced by the kernel
 
+## Build and verification defaults (LAN or cloud)
+
+Give each worker account a private, writable scratch directory outside checkouts and home directories. Use a disk-backed filesystem with room for concurrent builds, not a small RAM-backed `/tmp`. In a container, mount a writable build volume and check its quota from inside the job. Keep scratch separate from durable state. Set the host profile's `tmp` to that directory for `pool/loop`; independent SSH and CI jobs must set `TMPDIR` themselves. Check `df -h "$TMPDIR"` and `df -i "$TMPDIR"` as the worker. Clean up after jobs exit, never while another worker uses the directory.
+
+Resolve the pinned tools in the checkout before entering a clean home. Supply real tool directories rather than session-dependent shims; do not expand trust to make a fixture work. For example, from a fresh worktree on a Linux build host with system dependencies installed:
+
+```bash
+set -eo pipefail
+: "${TMPDIR:?set a private disk-backed scratch directory}"
+lean=$(mise which lean)
+export PATH="$(dirname "$lean"):/usr/local/bin:/usr/bin:/bin"
+# For a standalone routing check, rebuild the executable under test first.
+lake build lung-serve && bash scripts/test_serve.sh
+```
+
+Add any additional dependency directories required by your deployment. A copied `.lake` cache speeds up builds but does not establish which revision a binary runs. For landing, run `.land/land-direct` instead of manually replaying Tier 1. Verify the installed worker separately: a passing checkout does not prove the service has been upgraded.
+
+## Scheduling
+
 Any host takes any item for any project, side by side, as long as its **slice has headroom**. There is no count of items per host and no weight: the number running is whatever fits.
 
 **The share.** The pool runs in one systemd slice per host, `lung-pool.slice`. Its `CPUQuota` (100% is one core) and `MemoryMax` are the host's share of the machine: together the workers can never take more, however many run, and never starve what else the box does. Raise the quota to give the pool more of the box; with it very high the pool saturates it. The slice also has a low `CPUWeight` and `IOWeight` (20, the default is 100): the quota caps the pool, the weight makes it yield to everything else on the box whenever the CPU is scarce, which is how it plays nicely while the machines are shared.
