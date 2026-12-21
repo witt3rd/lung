@@ -6,11 +6,15 @@
 
 ## Current delivery brief
 
-**First priority: resource retirement (3.4.1).** Compare inventory before and after repeated work and interruption. Separate active resources, retained evidence and reusable caches from abandoned resources. Unknown ownership is not permission to delete.
+**Owner review, not a dispatch order.** New features remain paused. The [story verdicts](#story-verdicts) below are the single current assessment. The [historical review](docs/mission-reconciliation.md#disposition-of-the-original-seven-corrections) explains earlier evidence, not a second backlog. No change to live plans until owner review.
 
-Review the evidence against the proposed outcomes before changing live plans. New features remain paused. For the reported visual regression (2.1.3), compare outgoing requests before and after recovery, not just tool logs or answer quality. Record the binary revision and distinguish a local fix from a verified deployment.
+**Remaining corrective work proposed for this pass, in order:**
 
-Evidence baseline: `4dcdc41d` unless separately identified. A gap is not authorization to start work.
+1. **3.4.1, resource retirement first.** The fleet operator needs to distinguish debris from active work, retained evidence, rollback copies and caches. Compare inventory around one isolated successful and interrupted run. Stop at the first attributable leak or a clean comparison. Unknown ownership is not permission to delete. This first comparison alone cannot close 3.4.1.
+2. **2.1.3, visual evidence.** Compare outgoing requests from the installed binary with the existing synthetic regression cases. Record revision, current image, encoded excerpt, retrieval and next-turn exclusion. Stop with the first differing request or evidence of agreement. Do not infer deployment from `b0d5debc`.
+3. **2.2.2, stop at value.** Replay a satisfied deliverable and a further wake in isolation. Require the acceptance evidence to survive, no new assignment for that deliverable and an unmet control still eligible. Stop at that result or the first broken handoff. No new planner or progress gate.
+
+These are the only proposed immediate corrections. Other gaps retain their original acceptance criteria. **Owner decisions:** confirm the priorities and later scope, particularly automatic learning versus shadow evaluation, automatic reflection versus intentional saving, and which application journeys must precede adoption. The operator must establish migration and customization history before any downstream upgrade. No deferral, deployment or permission change is implicit.
 
 > **[Mission](MISSION.md): To let people and organizations delegate real, consequential work to autonomous agents they can trust - and verify what happened.**
 
@@ -28,16 +32,16 @@ Evidence labels: **Observed** means a named run or recipient was reported; **iso
 
 ## Acceptance scorecard
 
-Five questions organize the review: can I trust the work (M1), direct it (M2), operate Lung independently (M3), carry experience forward (M4), and build and run my own application without rebuilding the infrastructure (M5)? The last is a first-class objective, not a fifth system. The technical commitments apply across all five. The historical database snapshot below still describes four goals.
+Five questions organize the review: can I trust the work (M1), direct it (M2), operate Lung independently (M3), carry experience forward (M4), and build and run my own application without rebuilding the infrastructure (M5)? The last is a first-class objective, not a fifth system. The technical commitments apply across all five. The [historical database snapshot](docs/mission-reconciliation.md#scope-and-history) still describes four mission goals. The read-only check for this review found no active initiative.
 
 | Objective | Key result for the first useful demonstration | KPI and evidence source | Baseline and qualification |
 |---|---|---|---|
 | M1. Trust consequential work | KR1.1 One authorized job reaches the intended recipient within its grant; the paired out-of-scope job has no effect. | Jobs with matching recipient evidence, authority and reconciled charge / attempted jobs; count unauthorized effects separately. Compare queue, recipient and meter. | Restricted local case demonstrated. No production ceiling established. |
 | M1 | KR1.2 One lost acknowledgment resolves without a second effect; one required rejection prevents publication. | Duplicate effects, unresolved effects, rejected candidates published. Target zero for the named cases, not a fleet-wide guarantee. | Separate controls exist. Automatic resolution not established. |
-| M1 | KR1.3 Feedback removes one avoidable escalation without losing a mandatory one. | Compare decisions on the same labelled cases before and after feedback. Count avoidable asks and missed mandatory asks separately. | No paired result established. |
-| M2. Direct people and agents without managing infrastructure | KR2.1 One question and one edit return to the originating conversation through shared workers. | Completed journeys / requests, manual interventions, time to first useful result, attributable cost. Use session, queue and recipient, not dispatch count. | Downstream successes reported; earlier failures and steward errors remain. |
+| M1 | KR1.3 Feedback removes one avoidable escalation without losing a mandatory one. | Compare decisions on the same labelled cases before and after feedback. Count avoidable asks and missed mandatory asks separately. | Paired synthetic replay passed (1.3.2); a reduction in live owner interruptions is unmeasured. |
+| M2. Direct people and agents without managing infrastructure | KR2.1 One question and one edit return to the originating conversation through shared workers. | Completed journeys / requests, manual interventions, time to first useful result, attributable cost. Use session, queue and recipient, not dispatch count. | Two findings and one landed edit in six attempts; separate wake failures and the repair are recorded under 2.2.3. |
 | M2 | KR2.2 One bounded goal reaches acceptance and stops without manual queue management. | Accepted deliverables / agreed deliverables; unplanned owner interventions and extra tasks after completion, target zero in the example. | Planning and dispatch exist; no complete trace supplied. |
-| M2 | KR2.3 One operator can explain a busy worker, a blocked request and the project bill from the console. | Three answers reconciled with source records; count unmatched starts, outcomes and charges. | Partial visibility; direct execution and secondary failures need distinction. |
+| M2 | KR2.3 One operator can explain a busy worker, a blocked request and the project bill from the console. | Three answers reconciled with source records; count unmatched starts, outcomes and charges. | Fleet Health reconciled four priced and two unpriced assignments. This is neither a settled bill nor a complete activity census. |
 | M3. Deploy and operate Lung independently | KR3.1 A new operator runs one job from public inputs without a host checkout. KR3.2 A second operator installs a verified release and restores a compatible prior version. | Successful clean reproductions / attempts, undocumented steps, time to first result and recovery. Compare manifest, actual process and recipient. | Container agent smoke only; full worker and signed recovery run not established. |
 | M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | Individual boundaries exercised; joined journey open. |
 | M4 | KR4.2 One later task benefits from a retained lesson; a revoked lesson does not guide it. | Compare matched later tasks with and without the lesson. Count repeated errors, irrelevant injections and revoked uses, not notes stored. | An explicit note changed a scripted later action in isolation. Automatic learning and exclusion of withdrawn material are not established. |
@@ -45,9 +49,74 @@ Five questions organize the review: can I trust the work (M1), direct it (M2), o
 | M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | Shared UI imports do not establish runtime reuse. |
 | M5 | KR5.3 Two independent applications expose the same released capability through different domain experiences without app-specific branches in Lung. | Count independent consumers with an observed result on the same release, not package downloads. | Two source integrations at different pins; common-release behavior open. |
 | M5 | KR5.4 An owner-directed improvement reaches an application user. | Accepted improvements / commissioned improvements, manual engineering interventions and observed change in the app's own outcome measure. | A delegated repository edit is not a deployed product improvement. |
-| M5 | KR5.5 A consumer inherits a release improvement without losing state or local behavior. | Upgrade effort, local patches reapplied, failed compatibility cases, downtime and lost records. | Source differences identified below; no upgrade run in this review. |
+| M5 | KR5.5 A consumer inherits a release improvement without losing state or local behavior. | Upgrade effort, local patches reapplied, failed compatibility cases, downtime and lost records. | [Vendor comparison](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) shows drift in one consumer; no upgrade run. |
 
 For ongoing use, define the observation window and eligible population **before** claiming a rate. Keep blocked, unknown and unpriced results visible. For time, separate queue, setup, inference, verification and notification. For cost, distinguish measured, estimated, held and settled. No invented percentage targets or blended success score. A single successful example establishes feasibility, not reliability.
+
+## Story verdicts
+
+**Assessment at `fb5968b7`** against the existing `done_when` text below. Evidence starts at `4dcdc41d` and includes the later revisions cited here. This is a retrospective by a contributor familiar with the implementation, not independent discovery or self-certification. Downstream Captain reports and separate recipient checks are identified where available. No fresh external audit, beneficiary interviews, deployment census or new runtime experiments were conducted for this consolidation.
+
+**Satisfied** means the named case worked in the indicated setting, not every deployment. **Partial** means a subset worked; **Missing** means the required behavior is absent on the inspected path; **Unverified** means the evidence does not decide it. **Deferred** requires an explicit owner decision. A recommendation to wait is not that decision. Each ID counts once. The engineering rows are separate from product stories.
+
+| Objective | Satisfied | Partial | Missing | Unverified | Deferred | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| M1 Trust | 4 | 4 | 0 | 2 | 0 | 10 |
+| M2 Direction | 3 | 6 | 1 | 2 | 0 | 12 |
+| M3 Operation | 0 | 4 | 0 | 2 | 0 | 6 |
+| M4 Continuity | 0 | 3 | 1 | 2 | 0 | 6 |
+| M5 Applications | 0 | 2 | 0 | 4 | 0 | 6 |
+| Product | 7 | 19 | 2 | 12 | 0 | 40 |
+| Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
+| **All** | **9** | **19** | **2** | **13** | **0** | **43** |
+
+These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
+
+| Story | Verdict | Decisive evidence and disposition |
+|---|---|---|
+| 1.1.1 | Satisfied | Isolated restricted job and foreign denial (`b95dae01`). Keep; not a LAN qualification. |
+| 1.1.2 | Satisfied | Isolated reservation race, settlement and retained hold (`665711f4`, `0077f835`). Keep. Do not claim provider enforcement. |
+| 1.1.3 | Unverified | [Assignment withdrawal](docs/mission-reconciliation.md#identity-adapter-disposition-5f10ff69) changed a directory result, not a demonstrated tool decision. Retain separate authorization checks. |
+| 1.1.4 | Partial | Read-only checkout exercised (`1eba8231`). Keep jail controls; paired secret exclusion on the intended deployment is unconfirmed. |
+| 1.2.1 | Partial | `82aae7d1` supplies the inline path; `25ae401` used exemption. Keep the gate. Exact-base approval and rejection on the same target remain unconfirmed here. |
+| 1.2.2 | Partial | `0077f835` observed a commit after report loss. Keep interrupted-call protection; fixture reconciliation is not an autonomous retry decision. |
+| 1.2.3 | Unverified | Revision metadata (`cb6b1ab0`) is not a selective reopening demonstration. Require the dependent and unrelated cases together. |
+| 1.2.4 | Satisfied | Live Fleet Health changed after the `d7a100ae` rollout; browser and independent SQL agreed. Keep recipient observation distinct from a commit. |
+| 1.3.1 | Partial | `test_steward_host_roll.sh` exercised escalation with a fake executor. Keep mandatory limits; a paired live explanation is unconfirmed. |
+| 1.3.2 | Satisfied | [Isolated labelled replay](docs/mission-reconciliation.md#learned-autonomy-replay), including wrong-decision rejection (`9fdcf3d8`). Keep shadow evaluation; no automatic grants. |
+| 2.1.1 | Satisfied | Downstream Captain reported automatic return (`ask-prospecta-c35aa1`). Keep ordinary reporting; no reconnect claim. |
+| 2.1.2 | Satisfied | Downstream Captain compared `25ae401` with the two-file request. Keep ordinary publication. |
+| 2.1.3 | Partial | Failure reproduced; `b0d5debc` adds request-capture cases. Verify the installed binary, not just source. |
+| 2.2.1 | Satisfied | [Four-item isolated replay](docs/mission-reconciliation.md#planning-learning-and-memory) passed after `4433bf98`. Keep scheduling; no wholesale validator import. |
+| 2.2.2 | Unverified | `initiativeWaveDecision` counts paths, not acceptance. Check a second wake after success before changing policy. |
+| 2.2.3 | Partial | `81e3fc9b`, `cf067c48` address misrouting. Keep real inboxes; missing-active-plan handling was not exercised in the same replay. |
+| 2.2.4 | Partial | `test_steward_red_main.sh` exercised repair and duplicate delivery. Confirm preserved failure context and terminal escalation before claiming the whole case. |
+| 2.3.1 | Unverified | Single-worker outcomes do not demonstrate steering and synthesis. No team runtime justified by this evidence. |
+| 2.3.2 | Partial | Fixed-host and shared-scope admission (`0059`, `0060`) exist. Contended progress, privacy and no paid spillover together remain open. |
+| 2.3.3 | Missing | Pi clears its in-memory pending map on shutdown. Durable lookup exists; automatic reattachment is missing. Reuse the existing result ID. |
+| 2.4.1 | Partial | `d7a100ae` corrected the live health subtotal and wake population. Job-level UI-to-recipient trace and settlement remain separate. |
+| 2.4.2 | Partial | Isolated drain plus four-host installed parity at `cf067c48`. No combined interrupted-job rollout observation. Retain rollback material. |
+| 3.1.1 | Partial | `4dcdc41d` ran the agent, not a worker job. Correct the historical closure before qualifying deployment. |
+| 3.1.2 | Partial | Signed `v0.2.0` exists. No clean compatible restore of the current path observed. Preserve prior releases. |
+| 3.1.3 | Unverified | Local profile and symlink setup is not independent installation. Require a clean operator journey. |
+| 3.2.1 | Partial | ACP and interrupted provider controls (`00461229`, `f2b4fdf5`) are separate. Keep ports; no joined external client replay. |
+| 3.2.2 | Unverified | Gateway checks exist; no paired permit/deny result at both boundaries on the intended deployment. Keep actor scope. |
+| 3.4.1 | Partial | `bff96786`, `78309307` address two PostgreSQL fixtures. Abandoned resources were observed; crash recovery and cache safety remain open. |
+| 3.3.1 | Satisfied | `c19b9b24` and `851fa65d`: one runner action, compiled CLI and one observed invocation for plain, JSON and error results. Keep this bounded claim only. |
+| 3.3.2 | Unverified | Component extraction is not a paired resident-memory measurement. No general rewrite. |
+| 3.3.3 | Satisfied | Consumer `b2d6da9` replayed the Markdown selection; changing the area map itself ran the full gate. Keep explicit dependencies. |
+| 4.1.1 | Partial | `cb6b1ab0` and recovery fixtures cover revisions, not a resumed, identity-scoped conversation. Preserve historical context. |
+| 4.1.2 | Unverified | Durable wake replay (`b7aef5de`) does not demonstrate per-round archival exactly once. Keep the existing journal. |
+| 4.1.3 | Unverified | Presence adapters and `0055` do not demonstrate one due event reaching the right conversation. Do not activate channels. |
+| 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
+| 4.2.2 | Missing | The examined automatic path writes run artifacts, not a formulated lesson. Keep explicit saving, not a claim of automatic reflection. |
+| 4.2.3 | Partial | `test_core_recover.sh` exercised unavailable recall and unretained notes. No complete operator recovery and privacy demonstration. |
+| 5.1.1 | Unverified | Two existing consumers are not a clean start on a released pin. No generator implied. |
+| 5.2.1 | Unverified | A repository scout is not an app specialist using an authorized domain tool. Require the application recipient. |
+| 5.3.1 | Partial | [Two source traces](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) share a decision contract. No common-release delivery observed. Keep shared components. |
+| 5.4.1 | Unverified | Steward wakes are not evidence of a recurring business responsibility. Do not build a second scheduler. |
+| 5.5.1 | Partial | An owner-directed edit landed and was inspected. No measured application-user improvement followed in this evidence. |
+| 5.6.1 | Unverified | One exact vendor match and one drifted tree. Preserve local changes; no upgrade or data continuity demonstrated. |
 
 ## M1. Trustworthy autonomous execution
 
@@ -76,13 +145,13 @@ For ongoing use, define the observation window and eligible population **before*
 
 - **2.1.1 Background question.** As a Captain I can ask about an enrolled repository and continue the conversation. **Done when** an existing worker examines the repository, another exchange is possible while it runs, and a cited, revision-bound answer or explicit failure returns automatically to the originating session without manual provisioning, polling or a commit. Require a successful answer to claim usability. **Observed:** `ask-prospecta-f817cf` and downstream `ask-prospecta-c35aa1`, revision `0e3f48f`; `fa627f` and `92bc75` were earlier failures. The Captain reported success. No independent transcript timing check. The Pi extension polls `pool/task --result`; the operator did not. Pending state is in memory, so reconnect is not established. Do not rebuild the ordinary report path (`1eba8231`, `ac0b22d4`).
 - **2.1.2 Bounded edit.** As a Captain I can commission a change with a concrete acceptance condition and check what actually landed. **Done when** the intended files and no others change, the result returns and I independently compare it with the request. **Observed:** `prospecta-move-architecture-from-mission-md-to-a3c2ee` → `25ae401`. First attempt `4bceab` was refused. The client tool does not itself prove goal attribution or ledger settlement. Keep question and publication distinct, with one execution path.
-- **2.1.3 Keep visual evidence available.** As someone asking about a photograph, I want the agent to retain it while gathering evidence. **Done when** captured requests from the installed binary show the current synthetic image survives escape-heavy tool output, internal failure and context elision. The excerpt fits after encoding and the full result remains retrievable. A genuine new turn excludes the old image unless explicitly retrieved. **Open:** the incident investigation reproduced image loss with synthetic inputs; the original requests were reconstructed, not captured.
+- **2.1.3 Keep visual evidence available.** As someone asking about a photograph, I want the agent to retain it while gathering evidence. **Done when** captured requests from the installed binary show the current synthetic image survives escape-heavy tool output, internal failure and context elision. The excerpt fits after encoding and the full result remains retrievable. A genuine new turn excludes the old image unless explicitly retrieved. **Partial:** the original requests were reconstructed, not captured. `b0d5debc` adds synthetic coverage in `scripts/test_multimodal_image.sh`. Installed behavior remains unverified.
 
 ### Epic 2.2. Run a project without feeding its queue (C, I-06–08, I-24–25)
 
 - **2.2.1 Plan for a result.** As a steward I can choose an unmet deliverable, identify dependencies and avoid conflicting parallel work. **Done when** two independent slices can run together, a conflicting slice waits, and integration follows prerequisites on one actual plan. **Isolated:** the [four-item replay](docs/mission-reconciliation.md#planning-learning-and-memory) exposed early submission across wakes. Repeating it with the corrected snapshot reader passed both submission and claim order. The test supplied a plan, not a model-generated decomposition. It does not establish optimal scheduling.
 - **2.2.2 Stop at value.** As an owner I can leave one objective with the steward and return to a result, a specific blocker or a decision only I can make. **Done when** the accepted deliverable closes with evidence and a further wake queues nothing unnecessary. **Gap:** `StewardRun.lean:862–891` counts declared paths outside `spec/` and `docs/` as wiring. It checks aggregate counts and prior plan IDs, not whether a consumer ran or a KR moved. A root document can qualify; a single earlier wiring item can mask later drift. Do not treat `WaveProgressGate` as proof of mission progress.
-- **2.2.3 Recover without erasing history.** As a steward I can process a new outcome despite historical plan formats. **Done when** a Captain's reply does not start a different project's plan import, a genuine steward wake advances the right work once, and a genuinely missing active plan is still reported. **Open incident:** the [wake trace](docs/mission-reconciliation.md#why-four-replies-produced-four-steward-failures) identifies a routing error, not a stale Prospecta plan.
+- **2.2.3 Recover without erasing history.** As a steward I can process a new outcome despite historical plan formats. **Done when** a Captain's reply does not start a different project's plan import, a genuine steward wake advances the right work once, and a genuinely missing active plan is still reported. **Partial:** the [wake trace](docs/mission-reconciliation.md#why-four-replies-produced-four-steward-failures) identified a routing error, not a stale Prospecta plan. The supervisor guard and client fix passed isolated controls; do not discard historical outcomes.
 - **2.2.4 Self-healing.** As an operator I can leave a recoverable failure to the factory. **Done when** one known mechanical fault is repaired once, prior failure evidence reaches the retry, and a repeated unresolved fault stops with an actionable explanation. **Partial:** existing blocked digest, red-main, retry and host controls. Identify overlap with `Incident`, `TriageWake` and investigation logic before extending them.
 
 ### Epic 2.3. Coordinate specialists on shared resources (J, E)
@@ -93,8 +162,8 @@ For ongoing use, define the observation window and eligible population **before*
 
 ### Epic 2.4. See and steer operations (E, I-01, I-05, I-14)
 
-- **2.4.1 Oversight.** As an operator I can see queued, running, blocked and landed work, causal history, owner decisions, model usage and cost. **Done when** one dashboard job matches its queue and recipient records and a failed follow-up wake is distinguishable from a failed assignment. **Partial:** dashboard showed blocked wakes even after successful answers. Verify successful job visibility and exact project reconciliation separately. A direct `scripts/task` run is not evidence of pool accounting.
-- **2.4.2 Intervention.** As an operator I can drain a host or stop a job without losing accountability. **Done when** no new job starts on the drained host, the held job finishes or records uncertainty, and service resumes on the intended binary. **Partial:** cleanroom drain controls exist. One rollout reported a Git failure amid three successes; checking checkout HEAD did not prove the installed binary on every host. No blanket fleet certification.
+- **2.4.1 Oversight.** As an operator I can see queued, running, blocked and landed work, causal history, owner decisions, model usage and cost. **Done when** one dashboard job matches its queue and recipient records and a failed follow-up wake is distinguishable from a failed assignment. **Partial:** the original dashboard mixed failed wakes with assignments. [Fleet Health now distinguishes them](docs/mission-reconciliation.md#disposition-of-the-original-seven-corrections); verify individual job visibility and settlement separately. A direct `scripts/task` run is not evidence of pool accounting.
+- **2.4.2 Intervention.** As an operator I can drain a host or stop a job without losing accountability. **Done when** no new job starts on the drained host, the held job finishes or records uncertainty, and service resumes on the intended binary. **Partial:** the failed rollout was corrected at `cf067c48`. Installed parity and isolated drain controls are separate observations, not one interrupted-job recovery.
 
 ## M3. Independent deployment and operation
 
@@ -135,9 +204,9 @@ These constraints apply to every relevant journey. Retain the original 3.3 refer
 
 ### Epic 4.2. Turn experience into useful memory (I-12, D)
 
-- **4.2.1 Recall.** As an agent I receive relevant authorized evidence before deciding. **Done when** a useful source is available to the next decision, an irrelevant or revoked one is absent, and source, qualifications and scope are recoverable. **Source:** `CoreMain.lean:105–115` calls `MemoryWiring.recallBlock` and an ambient probe. Judged recall helpers exist separately. Demonstrate the judge's actual participation; an alias or a passing helper example is insufficient.
-- **4.2.2 Reflection.** As a future agent I can benefit from a lesson without inheriting raw logs as truth. **Done when** a completed experience yields a useful, attributed lesson in the authorized bank and a later task applies it; a correction changes subsequent use. **Gap:** `CoreMain.lean:151–161` reaches `MemoryRetain.retainEnd`; `MemoryRetain.lean:102–108` constructs brief, outcome and report notes. That is not reflective distillation. Compare [0076](docs/decisions/0076-memory-is-judged-and-reflective.md) with actual bank writes and recall. Prospecta preserves memory; Lung owns what it asks to remember and how it uses it.
-- **4.2.3 Failure and privacy.** As an operator I can distinguish no relevant memory from an unavailable bank or a refused write. **Done when** an unavailable source produces an honest status, no unauthorized fallback and a recoverable disposition. **Open:** assess staging, health, promotion and shadow logic against this need. Do not assume every proposed stage must ship.
+- **4.2.1 Recall.** As an agent I receive relevant authorized evidence before deciding. **Done when** a useful source is available to the next decision, an irrelevant or revoked one is absent, and source, qualifications and scope are recoverable. **Partial:** `CoreMain.lean:105–115` calls `MemoryWiring.recallBlock` and an ambient probe. In the isolated replay the model received the useful note and both in-scope distractors. The separate judged filter excluded them with supplied judgments and revocation evidence; this is not a live provider failure.
+- **4.2.2 Reflection.** As a future agent I can benefit from a lesson without inheriting raw logs as truth. **Done when** a completed experience yields a useful, attributed lesson in the authorized bank and a later task applies it; a correction changes subsequent use. **Missing on the automatic path:** `CoreMain.lean:151–161` reaches `MemoryRetain.retainEnd`; `MemoryRetain.lean:102–108` constructs brief, outcome and report notes. That is not reflective distillation. Compare [0076](docs/decisions/0076-memory-is-judged-and-reflective.md) with actual bank writes and recall. Prospecta preserves memory; Lung owns what it asks to remember and how it uses it.
+- **4.2.3 Failure and privacy.** As an operator I can distinguish no relevant memory from an unavailable bank or a refused write. **Done when** an unavailable source produces an honest status, no unauthorized fallback and a recoverable disposition. **Partial:** the offline recovery suite exercises unavailable sources and refused writes. The complete operator experience remains open. Do not assume every proposed stage must ship.
 
 ## M5. Application development and operation
 

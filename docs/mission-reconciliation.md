@@ -283,9 +283,22 @@ The LAN snapshot contained **5 chat sessions, 206 chat events, 1 channel link an
 
 The main overstatement was in our own public description. The README now distinguishes the intended single core from the two observed turn implementations, and the verified functions from their deployment assumptions. No check, proof, pin or threshold was removed.
 
-## Proposed corrections, in order of consequence
+## Disposition of the original seven corrections
 
-This is the finite review list, **not live assignments**. Each row reuses an existing story. First reconcile the observed problem; do not commission every possible follow-up. Separate decisions requiring owner or deployment authority from reversible repository changes.
+The investigations above describe historical snapshots. This crosswalk records subsequent evidence through `fb5968b7`. Only [the acceptance scorecard](../USER_STORIES.md#current-delivery-brief) sets current priorities. These observations come from the original runs, not a fresh independent audit.
+
+| Original correction | Evidence and limit |
+|---|---|
+| 1. Misrouted replies | `d6ba3da5` / `81e3fc9b` refuse a mismatched pool outcome before spawning a steward. `cf067c48` removes the fictitious inbox from Pi. An isolated old-address replay failed; corrected ID lookup and legitimate inbox controls passed. Not every historical import case was replayed. |
+| 2. Installed drift | Before rollout the outlier refused an exempt ad hoc item. At `cf067c48` all four hosts had matching nine-binary manifests, active loops and verified previous copies. Installed workers admitted the ordinary case and blocked a required override without an assessor against disposable PostgreSQL. This is point-in-time evidence, not a claim about later revisions. |
+| 3. Financial reporting | `5213fb48` / `d7a100ae` replaced the LAN health calculator. For the original six assignments, the live endpoint changed from ten rows, two unreadable and $0.205262775 to six, none unreadable and **$0.34813605 known**, four priced and two unpriced. An independent SQL aggregate agreed. The browser matched the then-current 24-hour sample (12 outcomes, 10 priced, 2 unpriced, $5.403901125 known). Other cost views and billing are not certified. |
+| 4. Deployment claims | The agent-only container run is partial, not a worker acceptance. The vendor comparison found a preservation risk, not permission to overwrite. No downstream release or migration action taken here. |
+| 5. Historical commitments | See the four-item scheduling case, labelled learning replay and memory experiment above. Keep the corrected scheduling projection and existing learning and memory components. Production learning and reflective recall are not established. |
+| 6. Duplicate execution | The matching LAN gateway and queue binary (`851fa65d`) were installed on the dashboard host. A separate local gateway instance with that binary, mock inference and disposable PostgreSQL returned the actual database response in one invocation per plain, JSON and error case. The live health endpoint and browser worked after restart. No live model turn, edge RPC parity or wholesale chat-loop replacement was established. |
+| 7. Subtraction | `96e7b4bd` removed `Lung.Decisions`; all 11 decision cases passed before and after and the compiled CLI checksum was identical. `34604b5d` retained `IdentityDb` for a distinct obligation without activating it. The remaining import inventory is evidence, not a deletion quota. |
+
+<details>
+<summary>Original comparison criteria (historical, not a backlog)</summary>
 
 | Order | Story and disposition | Smallest correction | Evidence that ends the correction |
 |---|---|---|---|
@@ -297,7 +310,7 @@ This is the finite review list, **not live assignments**. Each row reuses an exi
 | 6 | 1.1.3, 3.2, 4.1, 5.2 · consolidate | Trace one shared chat tool decision from both gateways to the effect. Reuse the Lean/VBM definition, not a port of its logic. Retain transport and presentation. | Both clients exercise the same generated decision for the agreed case, the old decision is removed, and the observed effect still meets the story. If a required port is missing, record the specific blocker and stop. |
 | 7 | 3.3 · subtract | Remove only confirmed redundant wrappers and stale claims. Keep proof-only obligations, supported tools and independent controls. | Named consumers still work, relevant checks pass and each removed artifact has a demonstrated replacement or no remaining obligation. No deletion quota. |
 
-Stop there. These seven decisions do not authorize new features. The import inventory is supporting evidence, not a queue of 56 tasks. The retrospective remains open until dispositions are agreed; this pass closes the initial evidence collection, not every correction.
+</details>
 
 ## How the retrospective ends
 
