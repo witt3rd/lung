@@ -273,7 +273,10 @@ wenv run-u "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover
 toolmock ''
 env_ LUNG_MEMORY_PROFILE="$(wprofile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-v LUNG_JOURNAL="$T/jv" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "V: the run failed"
 [ "$(toolnames "$T/bo/1.json")" = "python,recall,finish" ] && ran_case || fail "V: with the switch off the tools are python, recall, finish: $(toolnames "$T/bo/1.json")"
-[ "$(count '^memory ')" = 0 ] && [ "$(grep -c 'memory\.' "$T/jv" || true)" = 0 ] && ran_case || fail "V: the provider was asked, or a memory record is in the journal, with the switch off"
+[ "$(count '^memory ')" = 0 ] && ran_case || fail "V: provider queried with memory off"
+# Instructions may mention memory. Only the record kind identifies a memory effect.
+jq -se 'length > 0 and all(.[] | select(.k == "rec"); .kind | startswith("memory.") | not)' "$T/jv" >/dev/null &&
+  ran_case || fail "V: invalid journal or memory record with memory off"
 # a bank attached and no write bank: search only (the retain tool needs the bank it writes to)
 toolmock ''
 env_ LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile "$port")" MEM_TEST_TOKEN=mt LUNG_RUN_ID=run-v3 LUNG_JOURNAL="$T/jv3" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 || true
