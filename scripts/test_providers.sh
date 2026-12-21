@@ -20,15 +20,16 @@ cd "$(dirname "$0")/.."
 Q=$PWD/.lake/build/bin/lung-queue
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-providers-test.XXXXXX")
 IMG=$(cat pool/PGIMAGE.plain)
-ID="lung-prov-test-$$"
-CID=
+ID="lung-prov-test-${T##*.}"
 cleanup() {
+  local rc=$? cid
   trap - EXIT INT TERM HUP
-  if [ -n "$CID" ]; then
-    docker rm -f -v "$ID" >/dev/null 2>&1 || true
-    docker volume rm "$ID-data" >/dev/null 2>&1 || true
+  if [ -s "$T/cid" ]; then
+    cid=$(<"$T/cid")
+    docker rm -fv "$cid" >/dev/null || rc=1
   fi
-  rm -rf -- "$T"
+  rm -rf -- "$T" || rc=1
+  exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 143' INT TERM HUP
@@ -146,9 +147,7 @@ fi
 if [ -n "$USE_IMG" ]; then
   pw=$(openssl rand -hex 16)
   umask 077; echo "POSTGRES_PASSWORD=$pw" > "$T/env"
-  docker volume create "$ID-data" >/dev/null || fail "docker volume create failed"
-  docker run -d --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$USE_IMG" >/dev/null || fail "docker run failed"
-  CID=1
+  docker run -d --rm --cidfile "$T/cid" --label lung.fixture=providers --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m --tmpfs /var/lib/postgresql/data "$USE_IMG" >/dev/null || fail "docker run failed"
   for _ in $(seq 120); do
     if docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1; then
       sleep 0.5

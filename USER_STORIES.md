@@ -6,6 +6,8 @@
 
 ## Current delivery brief
 
+**First priority: resource retirement (3.4.1).** Compare inventory before and after repeated work and interruption. Separate active resources, retained evidence and reusable caches from abandoned resources. Unknown ownership is not permission to delete.
+
 Review the evidence against the proposed outcomes before changing live plans. New features remain paused. For the reported visual regression (2.1.3), compare outgoing requests before and after recovery, not just tool logs or answer quality. Record the binary revision and distinguish a local fix from a verified deployment.
 
 Evidence baseline: `4dcdc41d` unless separately identified. A gap is not authorization to start work.
@@ -106,6 +108,10 @@ For ongoing use, define the observation window and eligible population **before*
 
 - **3.2.1 Embedded agent.** As a client developer I can stream a turn, invoke an allowed tool and distinguish completion from interruption. **Done when** one external client observes consistent messages and effects across a normal and interrupted turn. **Partial:** ACP, NDJSON, MCP, gateway and jail surfaces exist. Check the actual client's chosen path, not just encoder fixtures. Preserve ordinary chat and provider compatibility.
 - **3.2.2 Gateway operation.** As an operator I can connect a client to the intended project without exposing another project's data. **Done when** a permitted request and a denied cross-project request agree at the gateway and service. **Open across deployments:** compare `gateway/`, `ui/`, `cloud/` and downstream bindings. Whether two products can reuse the experience is a different question (5.3).
+
+### Epic 3.4. Operate continuously without manual cleanup
+
+- **3.4.1 Retire disposable resources.** As an operator I can keep workers running without periodic manual cleanup. **Done when** repeated success, failure, cancellation and recovery after a killed worker leave no abandoned worktrees, scratch directories, containers, volumes or experimental images. Show ownership and disposition for each resource, report failed cleanup, and demonstrate cache reclamation under storage pressure without disturbing concurrent jobs, unpublished changes, evidence or rollback material. **Open:** historical leftovers were observed; a clean exit alone does not establish crash recovery.
 
 ## Engineering objectives across M1–M5 (G, H, I-02–04, I-10–11, I-19, I-27)
 
