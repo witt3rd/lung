@@ -305,6 +305,20 @@ theorem dbQueryPortM_empty_sql_skips_runner {m : Type → Type} [Monad m]
     (dbQueryPortM getPsqlEnv runPsql1).run args = (dbQueryPortM getPsqlEnv runPsql2).run args := by
   simp [dbQueryPortM, he]
 
+/-- Mission reconciliation §One common tool turn: nonempty SQL uses one runner
+    action. Neither the result format nor an error schedules another attempt.
+    This assumes the runner itself launches the client once. -/
+theorem dbQueryPortM_run_once {m : Type → Type} [Monad m]
+    (getClient : m (Option String)) (run : String → Array String → m DbQueryOutput)
+    (args : String) (h : dbQuerySql args ≠ "") :
+    (dbQueryPortM getClient run).run args = (do
+      let cmd := dbQueryPsqlBin (← getClient)
+      let out ← run cmd #["-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-c", wrapReadOnlySql (dbQuerySql args)]
+      pure (dbQueryRenderOutput out)) := by
+  simp [dbQueryPortM, String.isEmpty_iff, h]
+
+#guard dbQuerySql "{\"sql\":\"select 1\"}" == "select 1"
+
 theorem recallPortM_run_eq {m : Type → Type} [Monad m] [LawfulMonad m]
     (store : Array String) (args : String) :
     (recallPortM (m := m) (pure store)).run args = pure (readBack store (recallArgs args)) := by
