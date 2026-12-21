@@ -65,6 +65,23 @@ The read-only control-plane snapshot found the following mismatches. Do not infe
 | `spec/`, `impl/`, `substrate/`, `vendor/`, `.land/`, `scripts/`, `review/` | 3.3 | Separate runtime decisions, proof-only dependencies, build inputs, generated registries, verification tooling and third-party pins. Compare against [the existing inventory](../ROADMAP.md#g-handwritten-c-and-python). Do not modify vendored sources or relax checks to lower a count. |
 | `gateway/`, `ui/`, `cloud/`, `pool/`, `.pi/`, `.agents/`, documentation | 2.1–2.4, 3.1–3.2, 4.1, 5.1–5.6 | Trace the same request across front ends and SQL. Identify repeated policy, stale instructions and undocumented local prerequisites. Keep adapter-specific I/O; do not create a new common service merely because two clients exist. |
 
+### Stop at value (2.2.2)
+
+**Failed paired replay, 2026-12-21 UTC.** At `0e44273b`, ran the compiled `lung-steward` (SHA-256 `b419b3c419ba36f4db73196cfccf76be3cf65dc2f2fe8ec5ac00b4891f16d975`) and `lung-queue` against two fresh disposable PostgreSQL fixtures based on `scripts/test_steward_plan_submit.sh` (including 0043, 0046 and 0054). Each had one active initiative at `plan_items`, one open deliverable and one ready item with the same slug, `publish-state`. The deliverable's `done_when` required the file `result` to contain exactly `ready`. No paid worker, real publication or live database was involved.
+
+A timer wake dispatched the ready item once. In each scratch repository the fixture committed a different value, compared the committed bytes against the expected bytes with `cmp`, and supplied the same typed `landed`/`verified` queue outcome with the respective real commit SHA. This simulates a successful integration check, not product acceptance. The independent comparison was an observation, not an input to the steward. Processed the emitted outcome wake, then a fresh timer wake.
+
+| Recipient at commit | Independent result | Runtime mark | Initiative after outcome | Additional plans on outcome / timer |
+|---|---|---|---|---|
+| `ready` (`52243f9`) | Pass | verified | active, next step none | 1 / 0 |
+| `pending` (`43d39a1`) | Fail | verified | active, next step none | 1 / 0 |
+
+Both runs retained one mark and one queued `plan-init-demo-0`. The unsuccessful deliverable was incorrectly marked landed. The successful case had already commissioned unnecessary work. A quiet later wake did not undo it. An earlier timer-only comparison produced the same result; the paired run above used the actual outcome wake with fixture budget, slots and registered inbox.
+
+1. **First lost distinction:** `StewardRun/Sql.lean:84–99` reads initiative and item metadata without the checklist criterion. `StewardRun.encodePoolBody` (`:661`) sends `implemented cleanly, zero warnings, Tier 1 green` in both cases. Sharing a slug did not carry the business requirement.
+2. **Unsupported conclusion:** `recordLandedDeliverables` (`:1768–1805`) and `buildLandedMarkCall` (`:1094–1105`) use the item slug, SHA and commit summary to request a verified `tier1_script` mark. No result of the named acceptance check enters that call. Migration 0046 updates the matching checklist entry. The existing stamping test checks this transition, not whether the deliverable works.
+3. **Stale planning input:** migration 0043 sets `next_step` to `none` when the checklist is done; it does not complete the initiative. The steward retains the initiative list from before recording the mark (`:2109–2115`) and uses it for planning (`:2182–2208`). Refreshing that list alone would also suppress work for the false positive. Correct the evidence handoff before relying on the stop.
+
 ### Planning, learning and memory
 
 Three cases where a missing import would lead to three different cleanup decisions. The source comparisons use the baseline above. The database observations are a read-only snapshot of one LAN control plane, not a census of other installations.

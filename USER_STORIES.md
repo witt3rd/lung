@@ -12,7 +12,7 @@
 
 1. **3.4.1, first retirement correction verified in isolation.** The interrupted foreign checkout and clean-exit controls passed. Stop this pass here. No historical cleanup authorized; unknown ownership is not permission to delete.
 2. **2.1.3, visual evidence.** Installed replay stopped at request two: the current image disappeared. Compare that same input on a build containing `b0d5debc` before considering any new code or rollout.
-3. **2.2.2, stop at value.** Replay a satisfied deliverable and a further wake in isolation. Require the acceptance evidence to survive, no new assignment for that deliverable and an unmet control still eligible. Stop at that result or the first broken handoff. No new planner or progress gate.
+3. **2.2.2, stop at value.** [Replay failed](docs/mission-reconciliation.md#stop-at-value-222). The worker did not receive the stored criterion. The steward treated a landing as acceptance and sent another plan even when the objective was met. Stop at this diagnosis; no new planner or progress gate.
 
 These are the only proposed immediate corrections. Other gaps retain their original acceptance criteria. **Owner decisions:** confirm the priorities and later scope, particularly automatic learning versus shadow evaluation, automatic reflection versus intentional saving, and which application journeys must precede adoption. The operator must establish migration and customization history before any downstream upgrade. No deferral, deployment or permission change is implicit.
 
@@ -40,7 +40,7 @@ Five questions organize the review: can I trust the work (M1), direct it (M2), o
 | M1 | KR1.2 One lost acknowledgment resolves without a second effect; one required rejection prevents publication. | Duplicate effects, unresolved effects, rejected candidates published. Target zero for the named cases, not a fleet-wide guarantee. | Separate controls exist. Automatic resolution not established. |
 | M1 | KR1.3 Feedback removes one avoidable escalation without losing a mandatory one. | Compare decisions on the same labelled cases before and after feedback. Count avoidable asks and missed mandatory asks separately. | Paired synthetic replay passed (1.3.2); a reduction in live owner interruptions is unmeasured. |
 | M2. Direct people and agents without managing infrastructure | KR2.1 One question and one edit return to the originating conversation through shared workers. | Completed journeys / requests, manual interventions, time to first useful result, attributable cost. Use session, queue and recipient, not dispatch count. | Two findings and one landed edit in six attempts; separate wake failures and the repair are recorded under 2.2.3. |
-| M2 | KR2.2 One bounded goal reaches acceptance and stops without manual queue management. | Accepted deliverables / agreed deliverables; unplanned owner interventions and extra tasks after completion, target zero in the example. | Planning and dispatch exist; no complete trace supplied. |
+| M2 | KR2.2 One bounded goal reaches acceptance and stops without manual queue management. | Accepted deliverables / agreed deliverables; unplanned owner interventions and extra tasks after completion, target zero in the example. | Paired replay: one unnecessary plan on success; the failed control also received a verified mark. |
 | M2 | KR2.3 One operator can explain a busy worker, a blocked request and the project bill from the console. | Three answers reconciled with source records; count unmatched starts, outcomes and charges. | Fleet Health reconciled four priced and two unpriced assignments. This is neither a settled bill nor a complete activity census. |
 | M3. Deploy and operate Lung independently | KR3.1 A new operator runs one job from public inputs without a host checkout. KR3.2 A second operator installs a verified release and restores a compatible prior version. | Successful clean reproductions / attempts, undocumented steps, time to first result and recovery. Compare manifest, actual process and recipient. | Container agent smoke only; full worker and signed recovery run not established. |
 | M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | Individual boundaries exercised; joined journey open. |
@@ -62,13 +62,13 @@ For ongoing use, define the observation window and eligible population **before*
 | Objective | Satisfied | Partial | Missing | Unverified | Deferred | Total |
 |---|---:|---:|---:|---:|---:|---:|
 | M1 Trust | 4 | 4 | 0 | 2 | 0 | 10 |
-| M2 Direction | 3 | 6 | 1 | 2 | 0 | 12 |
+| M2 Direction | 3 | 6 | 2 | 1 | 0 | 12 |
 | M3 Operation | 0 | 4 | 0 | 2 | 0 | 6 |
 | M4 Continuity | 0 | 3 | 1 | 2 | 0 | 6 |
 | M5 Applications | 0 | 2 | 0 | 4 | 0 | 6 |
-| Product | 7 | 19 | 2 | 12 | 0 | 40 |
+| Product | 7 | 19 | 3 | 11 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **9** | **19** | **2** | **13** | **0** | **43** |
+| **All** | **9** | **19** | **3** | **12** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -88,7 +88,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 2.1.2 | Satisfied | Downstream Captain compared `25ae401` with the two-file request. Keep ordinary publication. |
 | 2.1.3 | Partial | **Failed on the installed `cf067c48` agent:** request one carried the JPEG, request two did not. The later source fix was not in that binary. |
 | 2.2.1 | Satisfied | [Four-item isolated replay](docs/mission-reconciliation.md#planning-learning-and-memory) passed after `4433bf98`. Keep scheduling; no wholesale validator import. |
-| 2.2.2 | Unverified | `initiativeWaveDecision` counts paths, not acceptance. Check a second wake after success before changing policy. |
+| 2.2.2 | Missing | **Failed** at `0e44273b`: [opposite recipient results](docs/mission-reconciliation.md#stop-at-value-222) produced identical verified marks and extra planning. Preserve the criterion and distinguish landing from acceptance. |
 | 2.2.3 | Partial | `81e3fc9b`, `cf067c48` address misrouting. Keep real inboxes; missing-active-plan handling was not exercised in the same replay. |
 | 2.2.4 | Partial | `test_steward_red_main.sh` exercised repair and duplicate delivery. Confirm preserved failure context and terminal escalation before claiming the whole case. |
 | 2.3.1 | Unverified | Single-worker outcomes do not demonstrate steering and synthesis. No team runtime justified by this evidence. |
@@ -150,7 +150,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 ### Epic 2.2. Run a project without feeding its queue (C, I-06–08, I-24–25)
 
 - **2.2.1 Plan for a result.** As a steward I can choose an unmet deliverable, identify dependencies and avoid conflicting parallel work. **Done when** two independent slices can run together, a conflicting slice waits, and integration follows prerequisites on one actual plan. **Isolated:** the [four-item replay](docs/mission-reconciliation.md#planning-learning-and-memory) exposed early submission across wakes. Repeating it with the corrected snapshot reader passed both submission and claim order. The test supplied a plan, not a model-generated decomposition. It does not establish optimal scheduling.
-- **2.2.2 Stop at value.** As an owner I can leave one objective with the steward and return to a result, a specific blocker or a decision only I can make. **Done when** the accepted deliverable closes with evidence and a further wake queues nothing unnecessary. **Gap:** `StewardRun.lean:862–891` counts declared paths outside `spec/` and `docs/` as wiring. It checks aggregate counts and prior plan IDs, not whether a consumer ran or a KR moved. A root document can qualify; a single earlier wiring item can mask later drift. Do not treat `WaveProgressGate` as proof of mission progress.
+- **2.2.2 Stop at value.** As an owner I can leave one objective with the steward and return to a result, a specific blocker or a decision only I can make. **Done when** the accepted deliverable closes with evidence and a further wake queues nothing unnecessary. **Missing on the tested path:** ordinary dispatch worked, but neither the mark nor the planning decision distinguished success from failure. A further wake queued no additional work, but the unnecessary plan was already pending. `WaveProgressGate` counts declared paths and prior plans, not acceptance.
 - **2.2.3 Recover without erasing history.** As a steward I can process a new outcome despite historical plan formats. **Done when** a Captain's reply does not start a different project's plan import, a genuine steward wake advances the right work once, and a genuinely missing active plan is still reported. **Partial:** the [wake trace](docs/mission-reconciliation.md#why-four-replies-produced-four-steward-failures) identified a routing error, not a stale Prospecta plan. The supervisor guard and client fix passed isolated controls; do not discard historical outcomes.
 - **2.2.4 Self-healing.** As an operator I can leave a recoverable failure to the factory. **Done when** one known mechanical fault is repaired once, prior failure evidence reaches the retry, and a repeated unresolved fault stops with an actionable explanation. **Partial:** existing blocked digest, red-main, retry and host controls. Identify overlap with `Incident`, `TriageWake` and investigation logic before extending them.
 
