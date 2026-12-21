@@ -967,6 +967,47 @@ theorem madeFiles_empty : madeFiles "" "" "" "" "" "" = [] := rfl
 
 example : madeFiles "p" "" "" "agent/1" "" "" = [("project", "p"), ("branch", "agent/1")] := by decide
 
+/-- Story 3.4.1: Git created a foreign checkout but HEAD was not recorded.
+    There is no base for a preservation patch. Never force this removal. -/
+def pendingCheckout (project work base : String) : Bool :=
+  WorkRun.isForeign project && work != "" && base == ""
+
+def checkoutRef (work : String) : WorkCalls.Call :=
+  { cmd := "git", args := ["-C", work, "symbolic-ref", "--quiet", "HEAD"] }
+
+/-- Only the recorded layout and branch can proceed to Git's clean-tree check.
+    The run record is written after a successful add, not from an intended path. -/
+def cleanRemoval? (repo work branch : String) (code : UInt32) (ref : String) : Option WorkCalls.Call :=
+  if repo != "" && branch != "" && work == WorkRun.foreignWork repo (WorkRun.taskIdOf branch) &&
+      code == 0 && trim ref == "refs/heads/" ++ branch then
+    some { cmd := "git", args := ["-C", repo, "worktree", "remove", "--", work] }
+  else none
+
+theorem cleanRemoval_exact (repo work branch : String) (code : UInt32) (ref : String) (call : WorkCalls.Call) :
+    cleanRemoval? repo work branch code ref = some call ↔
+      repo ≠ "" ∧ branch ≠ "" ∧ work = WorkRun.foreignWork repo (WorkRun.taskIdOf branch) ∧
+      code = 0 ∧ trim ref = "refs/heads/" ++ branch ∧
+      call = { cmd := "git", args := ["-C", repo, "worktree", "remove", "--", work] } := by
+  simp [cleanRemoval?, and_assoc, eq_comm (a := call)]
+
+#guard (cleanRemoval? "/r" "/r.wt/agent-a" "agent/a" 0 "refs/heads/agent/a\n").isSome
+#guard (cleanRemoval? "/r" "/r.wt/agent-a" "agent/a" 0 "refs/heads/agent/b\n").isNone
+
+/-- A refused removal must stop before scratch or recovery records are erased.
+    Success passes no checkout to the ordinary force-removal path. -/
+def retirePending {m : Type → Type} [Monad m]
+    (run : WorkCalls.Call → m (UInt32 × String × String))
+    (project repo work branch base : String) : m (Except String String) := do
+  unless pendingCheckout project work base do return .ok work
+  let (code, ref, _) ← run (checkoutRef work)
+  let some call := cleanRemoval? repo work branch code ref
+    | return .error s!"cannot confirm checkout {work} belongs to {branch}; run record retained"
+  let (rc, _, err) ← run call
+  if rc != 0 then return .error s!"cannot remove {work}; run record retained: {trim err}"
+  return .ok ""
+
+#guard (Id.run (retirePending (fun _ => (1, "", "")) "p" "/r" "/r.wt/agent-a" "agent/a" "")).toOption.isNone
+
 /-- The ordered cleanup acts for `finish` and `reap`. -/
 def finishActs (project repo work branch scratch base : String) (landed : Bool)
     (keep home id : String) (workExists : Bool) : List (Sum Nat Proc) :=
