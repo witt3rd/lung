@@ -249,6 +249,21 @@ Two smaller distinctions matter for cleanup. `Roles.lean:133` consumes the host 
 - **Which agent acts, and with what scope?** The worker's addressed launch uses `WorkMain.lean:153–160,241`, mesh data and `Addressing.route`. `impl/Lung/IdentityDb.lean` describes a separate unwired reader for agent profiles, identities and scope assignments. `Instances.lean` indexes running processes and journals, not human authority. Do not treat these as interchangeable identity stores or delete the reader merely because a login works.
 - **Can the grant be withdrawn?** A principal check, a project membership check (`edge-gateway.ts:1041`), an agent tool filter and a publication authorization answer different questions. This review did not observe one withdrawal propagating to an already active client and the ultimate operation. Keep those checks. Before proposing more, trace one permitted action before and after withdrawal against the same resource, with a still-authorized control. No new identity subsystem follows from this gap.
 
+#### Identity adapter disposition (`5f10ff69`)
+
+**Retain for the database transition in [0080](decisions/0080-state-lives-in-the-database.md), but do not activate as a replacement for mesh boot.** No runtime importer of `Lung.IdentityDb` was found in Lung or the six related checkouts examined. Unlike the removed decisions wrapper, this adapter provides a distinct typed database read and import path. The LAN tables `agent_profiles`, `identities` and `scope_assignments` each contained zero rows at review. Existence of those tables does not establish adoption.
+
+| Boundary | What actually selects behavior |
+|---|---|
+| Gateway submission | `gateway/server.ts:6691` tests whether an addressed identity or steward is known. Project existence and recognition of a name are not an assignment check. |
+| Addressed worker | `WorkMain.launchRoute` reads the mesh when configured. `LaunchRoute` uses the `identities` list and passes identity and profile labels into launch. `test_work.sh` checks the launch envelope, not which kit boots. |
+| Agent boot | `MeshPlan.loadVarsM` uses the instance, optional pool and mesh profiles. In the `test_mesh_boot.sh` fixture, supplying the keeper instance alongside different identity and profile labels still requested `mesh-keeper-model` with Python, recall and finish. The same fixture had three instances and four profiles but no `identities` list; `IdentityDb.decodeMeshImport` succeeded with **zero** entries. That importer reads an address registry, not a whole deployment. |
+| Memory | `CoreMain.lean:166` uses `LUNG_IDENTITY` for epoch attribution when present. This does not establish a profile choice, bank authorization or the right to act. |
+
+**Disposable database comparison.** Ran the actual `Lung.IdentityDb` functions with Lean against PostgreSQL and migration 0012. Imported one synthetic reviewer with a reader profile, orientation and two banks. The importer returned both input banks; `readRegistry` returned the name, profile and orientation but only the first bank (`importMeshSql` uses `entry.banks.head?`). The assignment reader returned 0, 1, 0 active assignments before granting, after granting and after withdrawal. The registry still contained the reviewer at every step. Deactivating the identity then removed it from the registry. This is a directory lookup, not a failed withdrawal at an actual tool: the production worker did not use this adapter in the experiment.
+
+**Consequence:** a registry match alone must not confer project authority. Do not swap in `readRegistry` as boot configuration, infer assignments from a name, or treat the importer as lossless migration. A future database-backed launch needs the appropriate active assignment and actual profile settings; the application supplies authority. Existing mesh boot (12 cases) and worker (132 cases) suites passed. No change to live access, storage or boot behavior.
+
 #### Presence, channels and continuing beings (4.1, 4.2, 5.3)
 
 The LAN snapshot contained **5 chat sessions, 206 chat events, 1 channel link and 0 voice calls**. None of `lung.agent_beats`, `lung.inter_agent_mail` or `lung.utterance_log` from 0055 resolved there. This is not a census of downstream or independent beings deployments. Do not infer end-to-end continuity from stored events, or conclude voice is unused elsewhere.
