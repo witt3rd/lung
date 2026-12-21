@@ -2319,4 +2319,51 @@ done
 kill "$DOM_PID" 2>/dev/null || true
 wait "$DOM_PID" 2>/dev/null || true
 stop_gateway
+
+# Steward chat: the compiled tool calls the configured client once, regardless
+# of output format. Inspect the actual next model request, not just its reply.
+cat > "$T/chat-client" <<'CLIENT'
+#!/bin/bash
+set -eu
+[ "$1" = fixture ]; shift
+if [ "${@: -2:1}" != -c ]; then cat >/dev/null; echo null; exit; fi
+jq -cn --arg sql "${!#}" '$sql' >> "$HOME/db-calls"
+case "$CASE_ID" in
+  plain) echo ready;;
+  json) echo '{"state":"ready"}';;
+  error) echo 'fixture refusal' >&2; exit 3;;
+esac
+CLIENT
+chmod +x "$T/chat-client"
+env -i PATH="$PATH" HOME="$T" LUNG_HOME="$T/isolated" LUNG_QUEUE_BIN="$Q" LUNG_POOL_PSQL="$T/chat-client fixture" \
+  LUNG_UNIFIED_CHAT=1 OPENROUTER_API_KEY=fixture LUNG_FAST_STATUS_MODEL=status LUNG_CHAT_MODEL=primary \
+  timeout 40 node --experimental-strip-types --input-type=module <<'JS' && ran_case || fail 'native chat query boundary'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createGatewayServer,configFromEnv} from './gateway/server.ts';
+const local = fetch, server = createGatewayServer(configFromEnv());
+await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+let calls = 0;
+for (const [id,expected] of [['plain','ready\n'],['json','{"state":"ready"}\n'],['error','fixture refusal']]) {
+  process.env.CASE_ID = id;
+  const sql = 'select state from jobs;';
+  let observed;
+  globalThis.fetch = async (_, opts) => {
+    const req = JSON.parse(opts.body);
+    const tool = req.messages.find(m => m.role === 'tool');
+    if (tool) observed = tool.content;
+    const message = req.model === 'status' || tool ? {content:'fixture'} :
+      {tool_calls:[{id:'q',type:'function',function:{name:'db_query',arguments:JSON.stringify({sql})}}]};
+    return Response.json({choices:[{message}]});
+  };
+  const res = await local(`http://127.0.0.1:${server.address().port}/v1/commands/send_chat`, {
+    method:'POST',headers:{'Content-Type':'application/json',Accept:'text/event-stream'},
+    body:JSON.stringify({session_id:id,steward:'steward:demo',project:'demo',text:'What is the job state?'})});
+  await res.text(); assert.equal(res.status,200); assert.equal(observed,expected);
+  const queries = readFileSync(process.env.HOME+'/db-calls','utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(queries.length,++calls);
+  assert.equal(queries.at(-1),`BEGIN TRANSACTION READ ONLY;\nSET LOCAL statement_timeout = '10s';\n${sql}\nCOMMIT;`);
+}
+server.close();
+JS
 ran_done test_gateway_read

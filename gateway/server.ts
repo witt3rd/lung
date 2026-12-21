@@ -523,23 +523,12 @@ async function readChatJsonlEvents(jsonlPath: string, afterSeq: number): Promise
   }
 }
 
-async function runReadOnlySqlForChat(sql: string): Promise<{ ok: boolean; output: string }> {
-  const cleaned = sql.trim().replace(/;+$/, "");
-  if (!cleaned) return { ok: false, output: "empty sql" };
-  const wrapped = `BEGIN TRANSACTION READ ONLY;\nSET LOCAL statement_timeout = '10s';\n${cleaned};\nCOMMIT;`;
-  const r = await runPsql(wrapped, [], true);
-  if (r.ok) {
-    const txt = r.json !== undefined ? JSON.stringify(r.json, null, 2) : "(0 rows)";
-    return { ok: true, output: txt };
-  }
-  // runPsql expects JSON output; for arbitrary table SELECTs, run psql directly with plain aligned text
-  try {
-    const { stdout } = await execFileAsync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-c", wrapped], { maxBuffer: 4 * 1024 * 1024 });
-    return { ok: true, output: stdout.trim() || "(0 rows)" };
-  } catch (err: unknown) {
-    const e = err as { stderr?: string; message?: string };
-    return { ok: false, output: (e.stderr || e.message || "db_query failed").trim() };
-  }
+async function runReadOnlySqlForChat(bin: string, sql: string): Promise<{ ok: boolean; output: string }> {
+  const r = await runLungQueue(bin, ["chat-query"], true, JSON.stringify({ sql }));
+  if (!r.ok) return { ok: false, output: r.error ?? "db_query failed" };
+  const { ok, output } = objOf(r.json);
+  if (typeof ok !== "boolean" || typeof output !== "string") return { ok: false, output: "invalid db_query result" };
+  return { ok, output };
 }
 
 async function readChatEvents(bin: string, journalPath: string, afterSeq: number): Promise<{ ok: true; events: ChatTraceEvent[] } | { ok: false; code: number; error: string }> {
@@ -5766,7 +5755,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
             priorMessages,
             startSeq,
             turn,
-            runReadOnlySql: runReadOnlySqlForChat,
+            runReadOnlySql: (sql) => runReadOnlySqlForChat(cfg.lungQueueBin, sql),
             submitWork: async (w) => {
               const proj = w.project.trim();
               const slug = w.slug.trim().replace(/[^A-Za-z0-9._-]/g, "-");

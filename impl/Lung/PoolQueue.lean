@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.QueueCli
+import LungSpec.ToolPorts
 import LungSpec.QueueConn
 import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
@@ -443,6 +444,17 @@ def cli (c : Conn) (args : List String) : IO UInt32 :=
   | .error r => do IO.eprintln r.message; pure r.exit.toUInt32
 
 def main (args : List String) : IO UInt32 := do
+  -- Use the LAN gateway's inherited PG environment and client prefix. Quiet
+  -- tuples preserve JSON values as text without parsing or retrying the SQL.
+  if args == ["chat-query"] then
+    let port := LungSpec.ToolPorts.dbQueryPortM (m := IO) (liftM <| IO.getEnv "LUNG_POOL_PSQL") fun client argv => do
+      let cmd :: pre := (LungSpec.QueueCli.clientOf (some client)).toList
+        | throw (IO.userError "missing database client")
+      let out ← IO.Process.output { cmd, args := pre.toArray ++ #["-qtA"] ++ argv }
+      pure ⟨out.exitCode, out.stdout, out.stderr⟩
+    let (ok, output) ← port.run (← (← IO.getStdin).readToEnd)
+    IO.println (Json.mkObj [("ok", toJson ok), ("output", Json.str output)]).compress
+    return 0
   -- The gateway supplies its own scoped rows; never open another connection.
   if let ["health", "--rows", start, len] := args then
     match LungSpec.HealthRun.gatewayDocument start len (← (← IO.getStdin).readToEnd) with
