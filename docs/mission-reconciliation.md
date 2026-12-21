@@ -177,6 +177,20 @@ Joined `lung.outcome` for `q='pool'` to `pgmq.a_pool` on message ID. Assignment 
 
 **Disposition:** keep distinct protections for duplicate execution, duplicate scheduling and duplicate charges. Do not add an investigation lifecycle to paper over a misrouted wake. The missing outcome is a justified retry or stop after checking the recipient, not more retries.
 
+#### Resource retirement (3.4.1)
+
+On 2026-12-21 UTC, compared two runs of installed `lung-work` (SHA-256 `a917ed3bcd083fe9081edf0f5a43594e042777dc126ec9213cd57b83d5b6e7e5`) on one build host. Used the disposable foreign repository and simulated external services from `scripts/test_work.sh` at `d341afbf`. Git and the worker were real; the orchestrator reported synthetic success. This is a lifecycle test, not publication evidence.
+
+| Observation | Extra registered worktrees | Run scratch | Run records |
+|---|---:|---:|---:|
+| Before / after successful run | 0 | 0 | 0 |
+| Interrupted after `git worktree add` | 1 | 1 | 1 |
+| After `lung-work reap interrupted` twice, both exit 0 | 1 | 0 | 0 |
+
+The fixture paused the child's `git -C <work> rev-parse HEAD` and killed only its own worker. At that point the run record contained project, repository, branch and scratch, not worktree path or base. `WorkMain.lean:300–322` records those last fields only after the Git read. `WorkRun.steps` omits worktree removal when `hasWork` is false; the final removal of the run record leaves a second reap without the ownership information. The directory still existed, was clean and at the original base. The unlanded branch is intentionally retained, not the leak. A clean checkout in this fixture is not permission to remove arbitrary pre-existing paths.
+
+The successful run's evidence, including its journal, survived both reaps. Docker container, volume and image ID sets were unchanged; neither job created any. That does not test Docker cleanup or establish ownership of historical resources. The temporary repository was discarded after observation. No live assignment, historical cleanup or paid inference.
+
 #### Installation and image evidence (2.4.2 and 3.1)
 
 - **Fleet:** four loop services were active, with the same checkout revision. Three installed `lung-work` files shared SHA-256 prefix `a917ed3bcd08` and contained the project-exemption fallback SQL from `f3d5094e`. The fourth (`bd5493fb9178`) contained only the earlier per-item query. A Git update failed in the previous rollout. This is concrete installed-file drift, not proof of the exact source revision or of which binary every process used. The successful edit proves one path, not uniform eligibility. Verify the installed artifact and the same admission case on the outlier before claiming convergence.
