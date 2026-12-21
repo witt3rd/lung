@@ -32,6 +32,7 @@ def message : Stored.Msg → RequestMessage
   | .text "system" t => .system t
   | .text "assistant" t => .assistant (some t) []
   | .text _ t => .user t
+  | .synthUser t => .user t
   | .asst c calls => .assistant (if c.isEmpty then none else some c) (calls.toList.map fun k => ⟨k.id, k.name, k.args⟩)
   | .tool i c => .tool i c
 
@@ -92,9 +93,23 @@ theorem parseModalities_empty : parseModalities (some "") = none := by decide
 example : parseModalities (some "text") = some ["text"] := by decide
 example : parseModalities (some " text , audio ") = some ["text", "audio"] := by decide
 
+/-- Whether a `Stored.Msg` represents a genuine user turn (`.text "user" _`), as opposed to a
+synthetic user-role message (`.synthUser _`: failure report, elision placeholder, orphan tool result,
+or closing tail). -/
+def isGenuineUserMsg : Stored.Msg → Bool
+  | .text "user" _ => true
+  | _ => false
+
+/-- Index of the last genuine user turn in `msgs` (`none` if none exists). -/
+def lastGenuineUserIdx (msgs : List Stored.Msg) : Option Nat :=
+  let rec go (i : Nat) (acc : Option Nat) : List Stored.Msg → Option Nat
+    | [] => acc
+    | m :: rest => go (i + 1) (if isGenuineUserMsg m then some i else acc) rest
+  go 0 none msgs
+
 /-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, `tool_choice: none` when tools are switched off, and optional `modalities` when opted in (`LUNG_MODALITIES`). -/
 def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) (modalities : Option (List String) := none) (resolveMedia : Media.ImageRef → Option String := fun _ => none) : Request :=
-  { model, messages := Media.expandLatestTurn resolveMedia (msgs.toList.map message), tools := ts,
+  { model, messages := Media.expandLatestTurnWith resolveMedia (lastGenuineUserIdx msgs.toList) (msgs.toList.map message), tools := ts,
     toolChoice := if toolsOff && !ts.isEmpty then some .never else none,
     stream := if stream then some true else none,
     includeUsage := if stream then some true else none,
@@ -105,7 +120,23 @@ theorem request_modalities (model : String) (mt : Option Nat) (msgs : Array Stor
 
 theorem messages_length (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).messages.length = msgs.size := by
-  simp [request, Media.expandLatestTurn_none_resolver]
+  simp [request, Media.expandLatestTurnWith_none_resolver]
+
+/-- Non-vacuity witness: synthetic user messages (`.synthUser`, e.g., `[oversized]` or elision
+placeholders) never advance `lastGenuineUserIdx`, while a genuine `.text "user"` turn does. -/
+example :
+    lastGenuineUserIdx
+      [ .text "system" "sys"
+      , .text "user" "turn 1"
+      , .asst "" #[⟨"c1", "python", "{}"⟩]
+      , .tool "c1" "ok"
+      , .synthUser "[oversized]"
+      , .synthUser "[earlier input elided to save context; handle 1: recall(1) reads it back]" ] = some 1 ∧
+    lastGenuineUserIdx
+      [ .text "system" "sys"
+      , .text "user" "turn 1"
+      , .synthUser "[oversized]"
+      , .text "user" "turn 2" ] = some 3 := ⟨rfl, rfl⟩
 
 theorem request_model (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).model = model := rfl

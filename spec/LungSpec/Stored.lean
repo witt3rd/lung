@@ -197,6 +197,7 @@ theorem decodeToolResult_encode (id content : String)
 answer to one call. -/
 inductive Msg where
   | text (role content : String)
+  | synthUser (content : String)
   | asst (content : String) (calls : Array Call)
   | tool (id content : String)
   deriving DecidableEq
@@ -207,6 +208,12 @@ def role : Block → String
   | .assistant _ => "assistant"
   | .elided true _ => "user"
   | .elided false _ => "assistant"
+
+/-- Whether a block represents a genuine user turn (an admitted `.user` reference, as opposed to
+a synthetic failure report or elision placeholder). -/
+def isGenuineUserBlock : Block → Bool
+  | .user _ (.ref _ _) => true
+  | _ => false
 
 /-- The text of a block: the stored text; a failure report in brackets; an elision's placeholder, which says how to recall the content. -/
 def text (st : Nat → String) : Block → String
@@ -263,8 +270,8 @@ def render (st : Nat → String) : List Block → List Msg
       | none => Msg.text "assistant" (text st b) :: render st rest
     else
       match decodeToolResult (text st b) with
-      | some (_, content) => Msg.text "user" ("[tool result] " ++ content) :: render st rest   -- an orphan: its call is gone
-      | none => Msg.text "user" (text st b) :: render st rest
+      | some (_, content) => Msg.synthUser ("[tool result] " ++ content) :: render st rest   -- an orphan: its call is gone
+      | none => (if isGenuineUserBlock b then Msg.text "user" (text st b) else Msg.synthUser (text st b)) :: render st rest
 termination_by bs => bs.length
 decreasing_by
   all_goals first
@@ -278,6 +285,7 @@ No other `tool` message exists. -/
 inductive Paired : List Msg → Prop
   | nil : Paired []
   | text (r s : String) (rest : List Msg) : Paired rest → Paired (Msg.text r s :: rest)
+  | synthUser (s : String) (rest : List Msg) : Paired rest → Paired (Msg.synthUser s :: rest)
   | turn (content : String) (calls : Array Call) (answer : Call → String) (rest : List Msg) :
       Paired rest → Paired (Msg.asst content calls :: (calls.toList.map fun c => Msg.tool c.id (answer c)) ++ rest)
 
@@ -285,6 +293,7 @@ theorem Paired.append {a b : List Msg} (ha : Paired a) (hb : Paired b) : Paired 
   induction ha with
   | nil => simpa using hb
   | text r s rest _ ih => simpa using Paired.text r s _ ih
+  | synthUser s rest _ ih => simpa using Paired.synthUser s _ ih
   | turn content calls answer rest _ ih => simpa using Paired.turn content calls answer _ ih
 
 /-- **Every call is answered exactly once, directly after it.** Whatever the blocks, what `render` shows is well paired: every assistant turn is followed
@@ -309,14 +318,37 @@ theorem render_paired (st : Nat → String) : ∀ (n : Nat) (bs : List Block), b
           simpa using this
         · exact .text _ _ _ (ih _ hr)
       · split
-        · exact .text _ _ _ (ih _ hr)
-        · exact .text _ _ _ (ih _ hr)
+        · exact .synthUser _ _ (ih _ hr)
+        · split
+          · exact .text _ _ _ (ih _ hr)
+          · exact .synthUser _ _ (ih _ hr)
 
-/-- A result whose call is not in front of it is plain text, never a `tool` message. -/
+/-- A result whose call is not in front of it is a synthetic user message, never a `tool` message and never a genuine user turn. -/
 theorem orphan_result_text (st : Nat → String) (b : Block) (hb : role b = "user") (id content : String)
     (hd : decodeToolResult (text st b) = some (id, content)) :
-    render st [b] = [Msg.text "user" ("[tool result] " ++ content)] := by
+    render st [b] = [Msg.synthUser ("[tool result] " ++ content)] := by
   rw [render]; simp [hb, hd]; rw [render]
+
+/-- Any non-genuine user block renders as `Msg.synthUser` (even without unfolding `decodeToolResult`). -/
+theorem non_genuine_user_synth (st : Nat → String) (b : Block)
+    (hr : role b ≠ "assistant") (hg : isGenuineUserBlock b = false) :
+    ∃ s, render st [b] = [Msg.synthUser s] := by
+  rw [render]
+  have hrole : (role b == "assistant") = false := beq_false_of_ne hr
+  simp only [hrole, Bool.false_eq_true, ↓reduceIte]
+  cases hd : decodeToolResult (text st b) with
+  | some p => exact ⟨"[tool result] " ++ p.2, by rw [render]⟩
+  | none => exact ⟨text st b, by simp [hg]; rw [render]⟩
+
+/-- A synthetic failure user block renders as `Msg.synthUser`, not a genuine user turn. -/
+theorem failure_user_synth (st : Nat → String) (src : ActorId) (k : FailureKind) :
+    ∃ s, render st [.user src (.failure k)] = [Msg.synthUser s] :=
+  non_genuine_user_synth st (.user src (.failure k)) (by simp [role]) rfl
+
+/-- An elided user block renders as `Msg.synthUser`, not a genuine user turn. -/
+theorem elided_user_synth (st : Nat → String) (h : Nat) :
+    ∃ s, render st [.elided true h] = [Msg.synthUser s] :=
+  non_genuine_user_synth st (.elided true h) (by simp [role]) rfl
 
 /-- A call nobody answered is shown with the placeholder, so the request is well formed. -/
 theorem unanswered_placeholder (st : Nat → String) (b : Block) (hb : role b = "assistant") (content : String) (calls : Array Call)
@@ -425,7 +457,7 @@ example : role sampleAsstBlock = "assistant" ∧
 
 /- Non-vacuity for `orphan_result_text`, `unanswered_placeholder`, and `answered_content`:
    an orphan tool result renders as plain user text, an unanswered call gets `noResult`, and a following result answers its call. -/
-#guard render sampleStore [sampleToolBlock] == [Msg.text "user" "[tool result] ok"]
+#guard render sampleStore [sampleToolBlock] == [Msg.synthUser "[tool result] ok"]
 #guard render sampleStore [sampleAsstBlock] == [Msg.asst "hi" #[sampleCall], Msg.tool "c1" noResult]
 #guard render sampleStore [sampleAsstBlock, sampleToolBlock] == [Msg.asst "hi" #[sampleCall], Msg.tool "c1" "ok"]
 

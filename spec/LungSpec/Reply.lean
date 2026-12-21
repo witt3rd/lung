@@ -537,12 +537,13 @@ theorem closingK_final (w : Nat) (r : LlmReq) (h : r.final = true) (h2 : r.hando
 def requestMsgs (sys : String) (rendered : Array Stored.Msg) (tail : Option String) : Array Stored.Msg :=
   let m := #[Stored.Msg.text "system" sys] ++ rendered
   match tail with
-  | some t => m.push (.text "user" t)
+  | some t => m.push (.synthUser t)
   | none => m
 
 /-- The role a message goes out under: plain text under its own, a native assistant turn the assistant's, a tool result the tool's. -/
 def wireRole : Stored.Msg → String
   | .text role _ => role
+  | .synthUser _ => "user"
   | .asst .. => "assistant"
   | .tool .. => "tool"
 
@@ -550,7 +551,7 @@ def wireRole : Stored.Msg → String
 def agentInitiated (msgs : Array Stored.Msg) : Bool := msgs.back?.map wireRole != some "user"
 
 theorem requestMsgs_closing (sys : String) (rendered : Array Stored.Msg) (t : String) :
-    (requestMsgs sys rendered (some t)).back? = some (.text "user" t) := by
+    (requestMsgs sys rendered (some t)).back? = some (.synthUser t) := by
   simp [requestMsgs]
 
 theorem requestMsgs_none (sys : String) (rendered : Array Stored.Msg) : requestMsgs sys rendered none = #[Stored.Msg.text "system" sys] ++ rendered := rfl

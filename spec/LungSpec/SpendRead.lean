@@ -23,6 +23,7 @@ open LeanJson.Compat LungSpec
 def msgText (m : Stored.Msg) : String :=
   match m with
   | .text role s => role ++ ": " ++ s
+  | .synthUser s => "user: " ++ s
   | .asst content calls => "assistant: " ++ content ++
       (if calls.isEmpty then "" else " " ++ String.intercalate " " (calls.toList.map fun c => s!"[called {c.name} {c.args}]"))
   | .tool id content => "tool result (" ++ id ++ "): " ++ content

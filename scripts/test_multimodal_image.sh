@@ -10,6 +10,7 @@
 # 6. `lung-agent chat --message-file` handles verb-shadowing ("stop right now") and >100 KB prompts.
 export LC_ALL=C
 export LUNG_WINDOW=500000
+export LUNG_CALLS_PER_HOUR=1000
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh
@@ -19,6 +20,7 @@ AGENT=.lake/build/bin/lung-agent
 [ -x "$AGENT" ] || { echo "tier1: multimodal: missing $AGENT" >&2; exit 1; }
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-multimodal-test.XXXXXX")
+export LUNG_HOME="$T/home" 
 # Fixtures inside cwd so bwrap-jailed guest.py can read them (bwrap mounts fresh --tmpfs /tmp)
 W=$(mktemp -d "$PWD/.lake/multimodal-fixtures.XXXXXX")
 srv=""
@@ -40,6 +42,7 @@ python3 - "$W" "$T" <<'PY'
 import pathlib, sys
 w, t = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 (w / "fixture.jpg").write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
+(w / "fixture2.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82")
 (w / "not_an_image.bin").write_bytes(b"\x00\x01\x02\x03not-an-image\x00\xff")
 (t / "verb_prompt.txt").write_text("stop right now and say hello from file", encoding="utf-8")
 (t / "big_prompt.txt").write_text("hello " + ("x" * 110000), encoding="utf-8")
@@ -189,5 +192,83 @@ assert len(u2) == 1 and len(u2[0]) > 100000, len(u2[0])
 PY
 kill "$srv" 2>/dev/null || true; srv=""
 
+# 7. Escaped large tool result (raw <= excerptBytes, escaped > admitCap) is fitted to admitCap with full recall()
+mkdir -p "$T/b9"
+MOCK_BODIES="$T/b9" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(\"\\\"\" * 2500)"}}]},{"tool_calls":[{"name":"python","arguments":{"code":"r = recall(4); print(\"RECALLED_QUOTES=\" + str(r.count(\"\\\"\")))"}}]},"escaped ok"]}'
+LUNG_WINDOW=4000 LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY="k" LUNG_MODEL="m" LUNG_JOURNAL="$T/j9.jsonl" \
+  "$AGENT" chat --no-orient --no-skills "escape test" > "$T/o9" 2> "$T/err" || fail "escaped large result run failed"
+python3 - "$T/b9/2.json" "$T/b9/3.json" <<'PY' && ran_case || fail "escaped large result recall check failed"
+import json, re, sys
+r2 = json.load(open(sys.argv[1]))
+tool2 = [m for m in r2["messages"] if m["role"] == "tool"]
+assert len(tool2) == 1, tool2
+c2 = tool2[0]["content"]
+assert "[oversized]" not in c2 and "[FailureKind.oversized]" not in c2, f"unexpected oversized failure: {c2[:200]}"
+assert re.search(r"kept as handle \d+: read it back", c2), f"expected recall handle pointer in {c2[:300]}"
+r3 = json.load(open(sys.argv[2]))
+tool3 = [m for m in r3["messages"] if m["role"] == "tool"]
+assert any("RECALLED_QUOTES=2500" in m["content"] for m in tool3), tool3
+PY
+kill "$srv" 2>/dev/null || true; srv=""
+
+# 8. Session multi-turn: genuine new turn excludes previous --image, and elision (synthetic user) retains current --image
+mkdir -p "$T/b10a" "$T/b10b"
+PY_BULK_A='{"tool_calls":[{"name":"python","arguments":{"code":"print(\"a\" * 2200)"}}]}'
+MOCK_BODIES="$T/b10a" mock_serve "{\"replies\":[$PY_BULK_A,$PY_BULK_A,$PY_BULK_A,$PY_BULK_A,{\"tool_calls\":[{\"name\":\"finish\",\"arguments\":{\"outcome\":\"done\"}}]}]}"
+LUNG_WINDOW=20000 LUNG_CTX_BUDGET=4000 LUNG_EXCERPT_BYTES=5000 LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY="k" LUNG_MODEL="m" LUNG_JOURNAL="$T/j10.jsonl"   "$AGENT" --session --no-orient --no-skills --image "$W/fixture.jpg" "turn 1 old" > "$T/o10a" 2> "$T/err" || fail "session turn 1 failed"
+kill "$srv" 2>/dev/null || true; srv=""
+
+PY_BULK='{"tool_calls":[{"name":"python","arguments":{"code":"print(\"b\" * 2200)"}}]}'
+MOCK_BODIES="$T/b10b" mock_serve "{\"replies\":[$PY_BULK,$PY_BULK,{\"tool_calls\":[{\"name\":\"finish\",\"arguments\":{\"outcome\":\"done\"}}]}]}"
+LUNG_WINDOW=20000 LUNG_CTX_BUDGET=4000 LUNG_EXCERPT_BYTES=5000 LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY="k" LUNG_MODEL="m" LUNG_JOURNAL="$T/j10.jsonl"   "$AGENT" --session --no-orient --no-skills --continue "$T/j10.jsonl" --image "$W/fixture2.png" --message "turn 2 cur" > "$T/o10b" 2> "$T/err" || fail "session turn 2 failed"
+python3 - "$T/b10b/1.json" "$T/b10b/3.json" <<'PY' && ran_case || fail "elision/new-turn image provenance check failed"
+import json, sys
+for idx, path in enumerate(sys.argv[1:]):
+    req = json.load(open(path))
+    img_urls = [
+        p["image_url"]["url"]
+        for m in req["messages"]
+        if m["role"] == "user" and isinstance(m.get("content"), list)
+        for p in m["content"]
+        if p.get("type") == "image_url"
+    ]
+    assert len(img_urls) == 1, (idx, img_urls)
+    assert img_urls[0].startswith("data:image/png;base64,"), (idx, img_urls)
+    assert not any(u.startswith("data:image/jpeg;base64,") for u in img_urls), (idx, img_urls)
+req6 = json.load(open(sys.argv[2]))
+elided_msgs = [m for m in req6["messages"] if m["role"] == "user" and isinstance(m.get("content"), str) and "[earlier input elided" in m["content"]]
+assert len(elided_msgs) >= 1, req6["messages"]
+PY
+kill "$srv" 2>/dev/null || true; srv=""
+
+# 9. Synthetic .failure user message ([FailureKind.oversized]) from oversized steer retains current --image
+mkdir -p "$T/b11" "$T/inbox11"
+MOCK_ARRIVE="$T/arrive11" MOCK_BODIES="$T/b11" mock_serve '{"delay_ms":800,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+(
+  mock_wait_arrivals "$T/arrive11" 1
+  python3 - "$T/inbox11" <<'PY'
+import pathlib, sys
+d = pathlib.Path(sys.argv[1])
+(d / ".steer1.tmp").write_text("x" * 100000, encoding="utf-8")
+(d / ".steer1.tmp").rename(d / "steer1.msg")
+PY
+) &
+LUNG_WINDOW=180 LUNG_INBOX="$T/inbox11" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY="k" LUNG_MODEL="m" LUNG_JOURNAL="$T/j11.jsonl"   "$AGENT" --no-orient --no-skills --image "$W/fixture.jpg" "hi" > "$T/o11" 2> "$T/err" || fail "oversized steer failure-retention run failed"
+python3 - "$T/b11/2.json" <<'PY' && ran_case || fail "synthetic failure retained current --image check failed"
+import json, sys
+req = json.load(open(sys.argv[1]))
+msgs = req["messages"]
+assert any(m["role"] == "user" and m.get("content") == "[LungSpec.FailureKind.oversized]" for m in msgs), msgs
+img_urls = [
+    p["image_url"]["url"]
+    for m in msgs
+    if m["role"] == "user" and isinstance(m.get("content"), list)
+    for p in m["content"]
+    if p.get("type") == "image_url"
+]
+assert len(img_urls) == 1 and img_urls[0].startswith("data:image/jpeg;base64,/9j/"), img_urls
+PY
+kill "$srv" 2>/dev/null || true; srv=""
+
 ran_done test_multimodal_image
-echo "multimodal_image: text-only invariance, --image, guest.py read_image, ACP ContentBlock.image, fail-closed limits, and --message-file: ok"
+echo "multimodal_image: text-only invariance, --image, guest.py read_image, ACP ContentBlock.image, fail-closed limits, --message-file, escaped-result recall, and genuine-turn provenance: ok"

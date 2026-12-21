@@ -146,8 +146,84 @@ theorem runGateM_refuse {G : Type}
 
 /-! ## Tool call & batch orchestration -/
 
+/-- Whether the serialized `Stored.encodeToolResult` envelope fits within `admitCap` tokens. -/
+def fitsToolEnvelope (callId : String) (admitCap : Nat) (s : String) : Bool :=
+  (Stored.encodeToolResult callId s).utf8ByteSize ≤ Policy.bytesForTokens admitCap
+
+/-- Fit a tool-output excerpt for `raw` (already stored in full at handle `h`) so that its
+actual serialized `Stored.encodeToolResult` envelope fits within `admitCap` tokens, binary-searching
+the `VbmContext.cutText` byte budget without arbitrary padding and retaining full `recall(h)`. -/
+def fitToolEnvelope (callId tool : String) (admitCap : Nat) (h : Nat) (raw : String) : String :=
+  let maxBytes := Policy.bytesForTokens admitCap
+  let rec search (lo hi : Nat) (best : String) : Nat → String
+    | 0 => best
+    | fuel + 1 =>
+      if lo > hi then best
+      else
+        let mid := (lo + hi) / 2
+        let cand := VbmContext.cutText tool mid h raw
+        if fitsToolEnvelope callId admitCap cand then
+          search (mid + 1) hi cand fuel
+        else if mid = 0 then
+          best
+        else
+          search lo (mid - 1) best fuel
+  let pointer := VbmContext.cutText tool 0 h raw
+  if !fitsToolEnvelope callId admitCap pointer then
+    let shortPtr := s!"[output omitted; handle {h}: recall({h}) reads it back]"
+    if fitsToolEnvelope callId admitCap shortPtr then shortPtr else ""
+  else
+    search 0 maxBytes pointer (Nat.log2 maxBytes + 2)
+
+theorem fitToolEnvelope_search_preserves_fit (callId tool : String) (admitCap h : Nat) (raw : String) :
+    ∀ (fuel lo hi : Nat) (best : String),
+      fitsToolEnvelope callId admitCap best = true →
+      fitsToolEnvelope callId admitCap (fitToolEnvelope.search callId tool admitCap h raw lo hi best fuel) = true := by
+  intro fuel
+  induction fuel with
+  | zero => intro lo hi best hb; exact hb
+  | succ fuel ih =>
+    intro lo hi best hb
+    unfold fitToolEnvelope.search
+    dsimp only
+    split
+    · exact hb
+    · split
+      · exact ih _ _ _ (by assumption)
+      · split
+        · exact hb
+        · exact ih _ _ _ hb
+
+/-- **Every fitted tool envelope fits `admitCap`** whenever the empty envelope itself fits `admitCap`. -/
+theorem fitToolEnvelope_fits (callId tool : String) (admitCap h : Nat) (raw : String)
+    (hempty : fitsToolEnvelope callId admitCap "" = true) :
+    fitsToolEnvelope callId admitCap (fitToolEnvelope callId tool admitCap h raw) = true := by
+  unfold fitToolEnvelope
+  dsimp only
+  split
+  · split
+    · assumption
+    · exact hempty
+  · rename_i hptr
+    have hpt : fitsToolEnvelope callId admitCap (VbmContext.cutText tool 0 h raw) = true := by
+      cases hc : fitsToolEnvelope callId admitCap (VbmContext.cutText tool 0 h raw) <;> simp_all
+    exact fitToolEnvelope_search_preserves_fit callId tool admitCap h raw _ _ _ _ hpt
+
+/-- Non-vacuity witness for `fitToolEnvelope_fits`: 5000 `"` characters whose raw excerpt overflows
+`admitCap = 1000` after `Stored.encodeToolResult` escaping is fitted so the serialized envelope fits
+`admitCap` while retaining the `handle 42` pointer. -/
+example :
+    let raw := String.ofList (List.replicate 5000 '"')
+    let fitted := fitToolEnvelope "call_1" "python" 1000 42 raw
+    fitsToolEnvelope "call_1" 1000 "" = true ∧
+    fitsToolEnvelope "call_1" 1000 fitted = true ∧
+    Policy.estimateTokens (Stored.encodeToolResult "call_1" fitted).utf8ByteSize ≤ 1000 := by
+  native_decide
+
 /-- Monadic orchestration of `runCall`: looks up the provider call and tool port, times the port execution,
-excerpts and logs the output, stores the encoded tool result, and returns `(callDone c ran payload, portName, ms)`. -/
+excerpts and logs the output, fits the serialized `Stored.encodeToolResult` envelope within `admitCap`
+(storing the full `text` under a recallable handle if JSON escaping pushed it over `admitCap`), stores
+the encoded tool result, and returns `(callDone c ran payload, portName, ms)`. -/
 def runCallM {m : Type → Type} [Monad m] {P : Type}
     (getCall : Nat → m Stored.Call)
     (getPort : Nat → P)
@@ -157,6 +233,7 @@ def runCallM {m : Type → Type} [Monad m] {P : Type}
     (excerpt : String → String → m String)
     (eprintln : String → m Unit)
     (put : String → m Payload)
+    (admitCap : Nat)
     (c : ToolCall) : m (SEvent × String × Nat) := do
   let call ← getCall c.id
   let port := getPort (InterpPlan.toolSlot c.tool)
@@ -165,7 +242,13 @@ def runCallM {m : Type → Type} [Monad m] {P : Type}
   let (ran, text) ← portRun port call.args
   let t1 ← monoNanosNow
   let ms := CallNumbers.ms t0 t1
-  let msg ← excerpt pname text
+  let msg₀ ← excerpt pname text
+  let msg ←
+    if fitsToolEnvelope call.id admitCap msg₀ then
+      pure msg₀
+    else
+      let whole ← put text
+      pure (fitToolEnvelope call.id pname admitCap whole.handle text)
   eprintln (InterpPlan.callLine pname c.id msg.length)
   let payload ← put (Stored.encodeToolResult call.id msg)
   pure (InterpPlan.callDone c ran payload, pname, ms)
@@ -200,11 +283,12 @@ theorem runCallM_id {P : Type}
     (getCall : Nat → Id Stored.Call) (getPort : Nat → P) (portName : P → String)
     (portRun : P → String → Id (Bool × String)) (monoNanosNow : Id Nat)
     (excerpt : String → String → Id String) (eprintln : String → Id Unit)
-    (put : String → Id Payload) (c : ToolCall) :
-    ∃ h n o, (runCallM getCall getPort portName portRun monoNanosNow excerpt eprintln put c).1 =
+    (put : String → Id Payload) (admitCap : Nat) (c : ToolCall) :
+    ∃ h n o, (runCallM getCall getPort portName portRun monoNanosNow excerpt eprintln put admitCap c).1 =
       .toolDone ⟨c.id, o⟩ h n := by
   simp only [runCallM, bind, pure]
-  exact InterpPlan.callDone_id c _ _
+  split
+  split <;> exact InterpPlan.callDone_id c _ _
 
 /-- `runBatchLoopM` preserves the batch length in both outputs and timings. -/
 theorem runBatchLoopM_length
@@ -817,7 +901,7 @@ def runCallH {m : Type → Type} [Monad m]
     {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
     (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
     (c : ToolCall) : m (SEvent × String × Nat) :=
-  runCallM hk.getCall hk.getPort hk.portName hk.portRun hk.monoNanosNow hk.excerpt hk.eprintln hk.putText c
+  runCallM hk.getCall hk.getPort hk.portName hk.portRun hk.monoNanosNow hk.excerpt hk.eprintln hk.putText hk.admitCap c
 
 /-- Hook-bundled `runBatch`. -/
 def runBatchH {m : Type → Type} [Monad m]
@@ -906,7 +990,7 @@ theorem runCallH_id {P Gate Sandbox Inbox Usage Amount MoneyCtx ReportRef : Type
     (hk : InterpHooks Id Sandbox Gate P Inbox Usage Amount MoneyCtx ReportRef)
     (c : ToolCall) :
     ∃ h n o, (runCallH hk c).1 = .toolDone ⟨c.id, o⟩ h n :=
-  runCallM_id hk.getCall hk.getPort hk.portName hk.portRun hk.monoNanosNow hk.excerpt hk.eprintln hk.putText c
+  runCallM_id hk.getCall hk.getPort hk.portName hk.portRun hk.monoNanosNow hk.excerpt hk.eprintln hk.putText hk.admitCap c
 
 theorem runBatchH_length {P Gate Sandbox Inbox Usage Amount MoneyCtx ReportRef : Type}
     (hk : InterpHooks Id Sandbox Gate P Inbox Usage Amount MoneyCtx ReportRef)

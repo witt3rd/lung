@@ -191,15 +191,12 @@ def lastUserIdx (msgs : List RequestMessage) : Option Nat :=
     | _ :: rest => go (i + 1) acc rest
   go 0 none msgs
 
-/-- Hydrate `ContentPart.imageUrl` for the current user turn (from the most recent `.user` message
-    onward, across all tool-call rounds of that turn). Prior user turns stay as compact text
-    placeholders so old images are never re-sent forever, and text-only messages are left untouched
-    byte-for-byte (`expandLatestTurn_none_resolver`), keeping prompt-cache prefix invariance intact
-    across tool-call rounds. -/
-def expandLatestTurn (resolve : ImageRef → Option String) (msgs : List RequestMessage) : List RequestMessage :=
-  let cutoff : Nat := match lastUserIdx msgs with
-    | none => 0
-    | some k => k
+/-- Hydrate `ContentPart.imageUrl` from `cutoff?` (or `0` when `none`) onward, across all tool-call
+    rounds of that turn. Prior messages stay as compact text placeholders so old images are never
+    re-sent forever, and text-only messages are left untouched byte-for-byte
+    (`expandLatestTurnWith_none_resolver`), keeping prompt-cache prefix invariance intact. -/
+def expandLatestTurnWith (resolve : ImageRef → Option String) (cutoff? : Option Nat) (msgs : List RequestMessage) : List RequestMessage :=
+  let cutoff : Nat := cutoff?.getD 0
   let rec go (i : Nat) (toolImgs : List ContentPart) : List RequestMessage → List RequestMessage
     | [] =>
       if toolImgs.isEmpty then []
@@ -224,19 +221,24 @@ def expandLatestTurn (resolve : ImageRef → Option String) (msgs : List Request
           other :: go (i + 1) toolImgs rest
   go 0 [] msgs
 
+/-- Hydrate `ContentPart.imageUrl` for the current user turn (from the most recent `.user` message
+    onward, across all tool-call rounds of that turn). -/
+def expandLatestTurn (resolve : ImageRef → Option String) (msgs : List RequestMessage) : List RequestMessage :=
+  expandLatestTurnWith resolve (lastUserIdx msgs) msgs
+
 /-- **Prefix invariance for text-only turns:** when `resolve` returns `none` (or no markers exist),
-    `expandLatestTurn` is the exact identity on `msgs`. -/
-theorem expandLatestTurn_none_resolver (msgs : List RequestMessage) :
-    expandLatestTurn (fun _ => none) msgs = msgs := by
-  unfold expandLatestTurn
+    `expandLatestTurnWith` is the exact identity on `msgs` for any `cutoff?`. -/
+theorem expandLatestTurnWith_none_resolver (cutoff? : Option Nat) (msgs : List RequestMessage) :
+    expandLatestTurnWith (fun _ => none) cutoff? msgs = msgs := by
+  unfold expandLatestTurnWith
   suffices ∀ (cutoff i : Nat) (ms : List RequestMessage),
-      expandLatestTurn.go (fun _ => none) cutoff i [] ms = ms by
+      expandLatestTurnWith.go (fun _ => none) cutoff i [] ms = ms by
     exact this _ 0 msgs
   intro cutoff i ms
   induction ms generalizing i with
   | nil => rfl
   | cons m rest ih =>
-    unfold expandLatestTurn.go
+    unfold expandLatestTurnWith.go
     split
     · exact congrArg (m :: ·) (ih (i + 1))
     · cases m with
@@ -256,6 +258,12 @@ theorem expandLatestTurn_none_resolver (msgs : List RequestMessage) :
       | developer _ => exact congrArg _ (ih (i + 1))
       | userParts _ => exact congrArg _ (ih (i + 1))
       | assistant _ _ => exact congrArg _ (ih (i + 1))
+
+/-- **Prefix invariance for text-only turns:** when `resolve` returns `none` (or no markers exist),
+    `expandLatestTurn` is the exact identity on `msgs`. -/
+theorem expandLatestTurn_none_resolver (msgs : List RequestMessage) :
+    expandLatestTurn (fun _ => none) msgs = msgs :=
+  expandLatestTurnWith_none_resolver (lastUserIdx msgs) msgs
 
 /-! ## Non-vacuity witnesses -/
 
