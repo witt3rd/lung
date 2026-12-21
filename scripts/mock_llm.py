@@ -45,6 +45,10 @@ as each request ARRIVES, before the scripted delay, so a test can wait until a m
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Close the race if the launching shell exited before setpriv armed PDEATHSIG.
+if len(sys.argv) == 4 and os.getppid() != int(sys.argv[3]):
+    sys.exit("mock server lost its launching shell")
+
 top = json.loads(sys.argv[2])
 states = {}           # per script (the model id, or None for the top level): its own reply counter
 LOG = os.environ.get("MOCK_LOG", os.devnull)   # no fixed shared default: a test that wants the log names it
