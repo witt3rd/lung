@@ -86,11 +86,14 @@ def keepRoot (c : Ctx) : IO String := do pure (WorkRun.keepRootOf (← IO.getEnv
 
 /-! ## Reporting: the one typed report of this delivery -/
 
+/-- A recovery field must never expose a partially written path. -/
+private def writeLineAtomic (path value : String) : IO Unit := do
+  let tmp := path ++ ".tmp"
+  IO.FS.writeFile tmp (value ++ "\n")
+  IO.FS.rename tmp path
+
 /-- Write a report where the supervisor named it, atomically (a missing file is the supervisor's `workerGone`). -/
-def writeReport (c : Ctx) (j : Json) : IO Unit := do
-  let tmp := c.reportFile ++ ".tmp"
-  IO.FS.writeFile tmp (j.compress ++ "\n")
-  IO.FS.rename tmp c.reportFile
+def writeReport (c : Ctx) (j : Json) : IO Unit := writeLineAtomic c.reportFile j.compress
 
 /-- An end of the pool's own: its word and its report with the typed cause (`WorkEnd`, proved). -/
 abbrev PoolEnd := WorkEnd.PoolEnd
@@ -110,7 +113,7 @@ def recordMade (c : Ctx) (m : Made) : IO Unit := do
   let d := WorkSteps.runDir c.home c.id
   IO.FS.createDirAll d
   for (f, v) in WorkSteps.madeFiles m.project m.repo m.work m.branch m.scratch m.base do
-    IO.FS.writeFile s!"{d}/{f}" (v ++ "\n")
+    writeLineAtomic s!"{d}/{f}" v
 
 def loadMade (home id : String) : IO Made := do
   let d := WorkSteps.runDir home id
@@ -137,6 +140,10 @@ def pruneKept (keep runId : String) : IO Unit := do
 
 /-- Keep the evidence and destroy what the run made: the acts and their order are `WorkSteps.finishActs`, each run here. Idempotent. -/
 def finish (c : Ctx) (m : Made) : IO Unit := do
+  let work ← match ← WorkSteps.retirePending perform m.project m.repo m.work m.branch m.base with
+    | .error why => throw (IO.userError why)
+    | .ok path => pure path
+  let m := { m with work }
   let keep ← keepRoot c
   let ws : Lung.OrchestrateWorkspace.Workspace := { repo := m.repo, path := m.work, branch := m.branch, scratch := m.scratch, base := m.base }
   let workExists ← if m.work.isEmpty then pure false else exists? m.work
@@ -315,8 +322,14 @@ def run (c : Ctx) : IO UInt32 := do
     x := x.withWork work
     let (code, _, err) ← perform (WorkCalls.worktreeCall x)
     if let some r ← stopAt c made WorkEnd.stepWorktree code.toNat (some s!"worktree failed: {WorkSteps.trim err}") then return r
+    -- Only a successful add establishes ownership. Publish its path before
+    -- the next subprocess, while the base is still unknown.
+    made := { made with work }
+    writeLineAtomic s!"{WorkSteps.runDir c.home c.id}/work" work
   let toolDir := WorkRun.toolDir project work sp.tool
-  let base := WorkSteps.trim (← perform (WorkCalls.headCall work)).2.1
+  let (headCode, headText, headErr) ← perform (WorkCalls.headCall work)
+  if let some r ← stopAt c made WorkEnd.stepWorktree headCode.toNat (some headErr) then return r
+  let base := WorkSteps.trim headText
   made := { made with work, base }
   x := x.withWork work
   recordMade c made
@@ -544,8 +557,10 @@ def reap (id : String) : IO UInt32 := do
     | .ok p => pure p
     | .error err => do IO.eprintln s!"lung-work: {err}"; return 2
   let c : Ctx := { prof, profPath, home, me := WorkSteps.meOf prof, id, item := Json.null, project := "", claimFile := "", reportFile := "" }
-  finish c (← loadMade home id)
-  pure 0
+  try
+    finish c (← loadMade home id)
+    pure 0
+  catch e => IO.eprintln s!"lung-work reap {id}: {e}"; pure 2
 
 def main (args : List String) : IO UInt32 :=
   match WorkSteps.parseArgs args with

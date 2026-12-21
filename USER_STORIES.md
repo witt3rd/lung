@@ -10,7 +10,7 @@
 
 **Remaining corrective work proposed for this pass, in order:**
 
-1. **3.4.1, resource retirement first.** The fleet operator needs to distinguish debris from active work, retained evidence, rollback copies and caches. The first comparison found a worktree left registered after an interrupted checkout. Limit the proposed repair to that handoff: recover the owned checkout without removing unrelated or unpublished work. Repeat the same case and the clean-exit control. Unknown ownership is not permission to delete.
+1. **3.4.1, first retirement correction verified in isolation.** The interrupted foreign checkout and clean-exit controls passed. Stop this pass here. No historical cleanup authorized; unknown ownership is not permission to delete.
 2. **2.1.3, visual evidence.** Compare outgoing requests from the installed binary with the existing synthetic regression cases. Record revision, current image, encoded excerpt, retrieval and next-turn exclusion. Stop with the first differing request or evidence of agreement. Do not infer deployment from `b0d5debc`.
 3. **2.2.2, stop at value.** Replay a satisfied deliverable and a further wake in isolation. Require the acceptance evidence to survive, no new assignment for that deliverable and an unmet control still eligible. Stop at that result or the first broken handoff. No new planner or progress gate.
 
@@ -101,7 +101,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 3.1.3 | Unverified | Local profile and symlink setup is not independent installation. Require a clean operator journey. |
 | 3.2.1 | Partial | ACP and interrupted provider controls (`00461229`, `f2b4fdf5`) are separate. Keep ports; no joined external client replay. |
 | 3.2.2 | Unverified | Gateway checks exist; no paired permit/deny result at both boundaries on the intended deployment. Keep actor scope. |
-| 3.4.1 | Partial | **Failed interruption case:** [reap returned success but left the worktree](docs/mission-reconciliation.md#resource-retirement-341). Normal exit passed. `bff96786` and `78309307` concern separate PostgreSQL fixtures. |
+| 3.4.1 | Partial | [Interrupted checkout replay](docs/mission-reconciliation.md#resource-retirement-341) failed on the installed worker and passed on the corrected build. Dirty removal failed visibly and remained recoverable. `bff96786` and `78309307` concern separate PostgreSQL fixtures. |
 | 3.3.1 | Satisfied | `c19b9b24` and `851fa65d`: one runner action, compiled CLI and one observed invocation for plain, JSON and error results. Keep this bounded claim only. |
 | 3.3.2 | Unverified | Component extraction is not a paired resident-memory measurement. No general rewrite. |
 | 3.3.3 | Satisfied | Consumer `b2d6da9` replayed the Markdown selection; changing the area map itself ran the full gate. Keep explicit dependencies. |
@@ -180,7 +180,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 ### Epic 3.4. Operate continuously without manual cleanup
 
-- **3.4.1 Retire disposable resources.** As an operator I can keep workers running without periodic manual cleanup. **Done when** repeated success, failure, cancellation and recovery after a killed worker leave no abandoned worktrees, scratch directories, containers, volumes or experimental images. Show ownership and disposition for each resource, report failed cleanup, and demonstrate cache reclamation under storage pressure without disturbing concurrent jobs, unpublished changes, evidence or rollback material. **Partial:** the ordinary run retired its worktree and scratch. A kill after worktree creation but before path recording left a registered checkout even after two reaps. Cancellation, storage pressure and the other resource classes remain unverified by this replay.
+- **3.4.1 Retire disposable resources.** As an operator I can keep workers running without periodic manual cleanup. **Done when** repeated success, failure, cancellation and recovery after a killed worker leave no abandoned worktrees, scratch directories, containers, volumes or experimental images. Show ownership and disposition for each resource, report failed cleanup, and demonstrate cache reclamation under storage pressure without disturbing concurrent jobs, unpublished changes, evidence or rollback material. **Partial:** normal exit and interruption during the first HEAD read now retire the owned checkout in isolation. Cancellation, storage pressure and the other resource classes remain unverified by this replay.
 
 ## Engineering objectives across M1–M5 (G, H, I-02–04, I-10–11, I-19, I-27)
 

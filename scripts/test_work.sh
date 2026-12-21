@@ -262,6 +262,25 @@ env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/h
 grep -q new.txt "$T/kept/item7/change.patch" && ran_case || fail "reap did not keep the unsaved work as change.patch"
 [ ! -e "$T/clone.wt/agent-item7" ] && [ ! -e "$T/home/runs/item7" ] && [ ! -e "$T/tmp/lung-run.dead" ] && ran_case || fail "reap left the worktree, the run record or the scratch"
 git -C "$T/clone" rev-parse --verify -q refs/heads/agent/item7 >/dev/null && ran_case || fail "reap deleted a branch that never landed (the artifact rule)"
+# Interrupted foreign checkout: add succeeded but HEAD is not recorded yet.
+# No patch base exists, so a refused Git removal must preserve the entire run.
+rec="$T/home/runs/handoff"; wt="$T/clone.wt/agent-handoff"; sibling="$T/clone.wt/other"
+mkdir -p "$rec" "$T/tmp/lung-run.handoff"
+git -C "$T/clone" worktree add -q "$wt" -b agent/handoff origin/main
+git -C "$T/clone" worktree add -q "$sibling" -b other origin/main
+echo unrelated > "$sibling/local"
+echo "$T/clone" > "$rec/repo"; echo proj > "$rec/project"; echo agent/handoff > "$rec/branch"
+echo "$wt" > "$rec/work"; echo "$T/tmp/lung-run.handoff" > "$rec/scratch"
+reap_handoff() { env -i PATH="$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap handoff; }
+echo unpublished > "$wt/local"
+rc=0; reap_handoff 2>"$T/reap.err" || rc=$?
+[ "$rc" = 2 ] && [ -s "$T/reap.err" ] && [ -s "$rec/work" ] && [ -d "$T/tmp/lung-run.handoff" ] &&
+  [ "$(cat "$wt/local")" = unpublished ] && ran_case || fail 'unbased dirty work or recovery record lost'
+mv "$wt/local" "$T/saved"
+reap_handoff && [ ! -e "$wt" ] && [ ! -e "$rec" ] && [ ! -e "$T/tmp/lung-run.handoff" ] &&
+  [ "$(leftovers)" = 2 ] && [ "$(cat "$sibling/local")" = unrelated ] &&
+  git -C "$T/clone" show-ref --verify --quiet refs/heads/agent/handoff && ran_case || fail 'handoff retry or sibling preservation failed'
+mv "$sibling/local" "$T/saved-other"; git -C "$T/clone" worktree remove "$sibling"
 # hard-cap escalation and salvage (HardCapEscalation): hitting LUNG_FUSE_USD preserves change.patch, writes escalation.json, attaches escalation to report, and opens exactly one lung.asks row with silence_default='wait'
 claim fuse1 proj; work fuse1 ORCH_FUSE=1 ASK_LOG="$T/fuse1.asks" ASK_SQL="$T/fuse1.sql" && ran_case || fail "hard-cap escalation run failed: $(cat "$T/out.fuse1")"
 grep -q "partial salvage work" "$T/kept/fuse1/change.patch" && ran_case || fail "hard-cap stop did not preserve worktree patch in kept/fuse1/change.patch"

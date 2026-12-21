@@ -191,6 +191,10 @@ The fixture paused the child's `git -C <work> rev-parse HEAD` and killed only it
 
 The successful run's evidence, including its journal, survived both reaps. Docker container, volume and image ID sets were unchanged; neither job created any. That does not test Docker cleanup or establish ownership of historical resources. The temporary repository was discarded after observation. No live assignment, historical cleanup or paid inference.
 
+**Corrected replay (spec `b154d777`, worker SHA-256 prefix `59092783d904`).** The worker records the foreign path by atomic rename after a successful add, before reading HEAD. The same interruption now left a `work` field. Reap removed the clean checkout and its Git registration, scratch and run record; a second reap left the same inventory. The unlanded branch and previous evidence remained. Normal success again returned to baseline. In `scripts/test_work.sh`, an untracked file caused non-forced removal to fail with a diagnostic and exit 2. The file, scratch and run record survived. After moving the file to safety, retry succeeded without disturbing a dirty sibling checkout.
+
+`cleanRemoval_exact` binds the non-forced command to the expected path and observed branch. Git checks cleanliness. This covers a process interruption during HEAD lookup, not loss of power, interruption inside Git before the path handoff, or every teardown failure. The previous installed-binary result stands until rollout.
+
 #### Installation and image evidence (2.4.2 and 3.1)
 
 - **Fleet:** four loop services were active, with the same checkout revision. Three installed `lung-work` files shared SHA-256 prefix `a917ed3bcd08` and contained the project-exemption fallback SQL from `f3d5094e`. The fourth (`bd5493fb9178`) contained only the earlier per-item query. A Git update failed in the previous rollout. This is concrete installed-file drift, not proof of the exact source revision or of which binary every process used. The successful edit proves one path, not uniform eligibility. Verify the installed artifact and the same admission case on the outlier before claiming convergence.

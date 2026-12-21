@@ -134,7 +134,8 @@ def reattach (conn : Lung.PoolQueue.Conn) (queue home me profilePath : String) (
     if let some d := en.stop then stopWorker d
     if let some u := en.stopScope then stopScope me u
     if let some c := en.call then
-      discard <| IO.Process.output { cmd := c.cmd, args := c.args.toArray, env := c.env.toArray.map (fun (k, v) => (k, some v)) }
+      let out ← IO.Process.output { cmd := c.cmd, args := c.args.toArray, env := c.env.toArray.map (fun (k, v) => (k, some v)) }
+      if out.exitCode != 0 then say me s!"reap failed (exit {out.exitCode}): {out.stderr}"
   pure (LungSpec.ServeReattach.runningOf entries, LungSpec.ServeReattach.claimedScopes seen, LungSpec.ServeReattach.liveScopes entries)
 
 /-- The host's build lock (decision 0069: `flock` on `$LAKE_CACHE_DIR/.build.lock`), performed as `LungSpec.ServeReattach.lockPlan` has it: find the lock file's holders in `/proc/locks` (by the file's inode), read the holder's scope from its cgroup, say `build lock held by UNIT for N seconds`, write the holder record beside the lock, and stop a holder no live run record owns (a dead worker's scope cannot keep the lock). Off when `LAKE_CACHE_DIR` is not set (no lock to look at). -/
