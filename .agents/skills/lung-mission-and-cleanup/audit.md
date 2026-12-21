@@ -12,6 +12,8 @@ Read [pass boundaries](references/independent-passes.md). Preserve existing reco
 - **B — Inspect.** Without A's proposed verdicts, follow [existing-product audit](references/existing-product-audit.md). Freeze the inventory, including negative cases, actual readers, workarounds, build and deployment boundaries. Use authorized synthetic fixtures only. A source review is not a runtime audit.
 - **C — Reconcile.** Bring back prior plans and ledgers. Crosswalk obligations both ways, preserving historical IDs, disagreements and unexplained behavior. Split consequential cases even within one story. Use [evidence profiles](references/acceptance-evidence.md) and [correspondence](references/correspondence.md). Separate story acceptance from engineering diagnosis. Compare [ownership](references/architectural-ownership.md) against actual callers, not dependency names. Include shared domain libraries where appropriate; respect commercial boundaries.
 
+Before accepting a retrofit, run the [journey and necessity review](references/journey-review.md). Preserve A and B separately, show what each changed in C, and trace shared guarantees through actual consumers. Count beneficiary outcomes, not implementation tasks.
+
 ## Deliver and stop
 
 Reconcile rather than overwrite existing files. Adapt these templates and resolve placeholders in the target:
