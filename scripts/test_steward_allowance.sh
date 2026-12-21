@@ -56,7 +56,7 @@ fi
 
 pw=$(openssl rand -hex 16)
 umask 077; echo "POSTGRES_PASSWORD=$pw" > "$T/env"
-docker run -d --rm --cidfile "$T/cid" --label lung.fixture=steward-allowance --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m --tmpfs /var/lib/postgresql/data "$USE_IMG" >/dev/null || fail "docker run failed"
+docker run -d --rm --cidfile "$T/cid" --label lung.fixture=steward-allowance --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m -v /var/lib/postgresql/data "$USE_IMG" >/dev/null || fail "docker run failed"
 for _ in $(seq 120); do
   if docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1; then
     sleep 0.5
