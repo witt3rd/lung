@@ -14,7 +14,9 @@ cd "$(dirname "$0")/.."
 D=$PWD/.lake/build/bin/lung-dispatch
 Q=$PWD/.lake/build/bin/lung-queue
 S=$PWD/.lake/build/bin/lung-steward
-T=$(mktemp -d "${TMPDIR:-/tmp}/lung-cleanroom-db-bootstrap.XXXXXX")
+# The @db supervisor measures LUNG_HOME against the real worker disk floor.
+# Its disposable checkout belongs on build storage, not the test runner's tmpfs.
+T=$(mktemp -d "${BUILD_SCRATCH_ROOT:-/var/tmp}/lung-cleanroom-db-bootstrap.XXXXXX")
 IMG=$(cat pool/PGIMAGE)
 IMG_PLAIN=$(cat pool/PGIMAGE.plain)
 ID="lung-cleanroom-db-$$"
@@ -402,8 +404,11 @@ select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','main','exempt'
 from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug in ('outside','interrupted','question');
 SQL
 worker_queue send pool outside '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":5,"intent":"write confirmed to result","done_when":"reported"}' >/dev/null
+# Resolve the pinned toolchain before replacing HOME. A shim in the fixture
+# cannot rely on the operator's configuration or trust database.
+lean_prefix=$(lean --print-prefix)
 job_env() {
-  env -i PATH="$T/bin:$PWD/.lake/build/bin:$PATH" HOME="$T" GIT_AUTHOR_NAME=test GIT_COMMITTER_NAME=test GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_EMAIL=t@t \
+  env -i PATH="$T/bin:$PWD/.lake/build/bin:$lean_prefix/bin:$PATH" HOME="$T" GIT_AUTHOR_NAME=test GIT_COMMITTER_NAME=test GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_EMAIL=t@t \
   LUNG_TOOL_ROOT="$T/tool" LUNG_HOME="$T/home" LUNG_HOST=other LUNG_POOL_PSQL="$T/bin/psql-scoped" \
   PGHOST=localhost PGPORT=5432 PGDATABASE=postgres PGUSER=h_other LUNG_KEEP_RUN="$T/kept" \
   timeout 45 "$@"
