@@ -10,7 +10,7 @@
 
 **Recommended next outcome: stop at value (2.2.2).** An owner must be able to tell whether delegated work met the request. The [paired replay](docs/mission-reconciliation.md#stop-at-value-222) showed that a wrong result can be certified and a correct one can generate more work. That undermines trust (M1), autonomous stewardship (M2) and application improvement (M5). Passing along `done_when` alone would still let both outcomes look identical.
 
-Use the existing one-deliverable example. Carry the criterion to the worker. Compare the same landing with matching, failed and absent acceptance evidence. Only the matching case may close as accepted, and it must not commission another plan on the same or following wake. Keep unmet work visible. If the existing evidence cannot distinguish the cases, identify the missing fact and stop. No generic acceptance engine, new planner or live dispatch.
+**Stopped at the evidence boundary.** The [same-landing replay](docs/mission-reconciliation.md#same-landing-different-gate-evidence-978b67ae) found that even an explicit failed gate mark was followed by runtime verification. A delayed pass also closed a revised checklist. The verifier must identify the criterion revision actually checked; the current mark contract does not require that fact. Preserve the original finish line: carry the criterion to the worker, accept only matching evidence, keep unmet work visible and commission no extra plan after acceptance. No generic acceptance engine, new planner or live dispatch.
 
 The [outcome-relative progress handoff](docs/outcome-progress-handoff.md) connects this example to execution, recovery and acceptance. It does not expand this pass or authorize a standalone progress gate.
 
@@ -90,7 +90,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 2.1.2 | Satisfied | Downstream Captain compared `25ae401` with the two-file request. Keep ordinary publication. |
 | 2.1.3 | Partial | **Failed on `cf067c48`**, passed 13 chat-format request captures on one installed `695b3fef` agent. Responses and recovery remain unverified in that replay. |
 | 2.2.1 | Satisfied | [Four-item isolated replay](docs/mission-reconciliation.md#planning-learning-and-memory) passed after `4433bf98`. Keep scheduling; no wholesale validator import. |
-| 2.2.2 | Missing | **Failed** at `0e44273b`: [opposite recipient results](docs/mission-reconciliation.md#stop-at-value-222) produced identical verified marks and extra planning. Preserve the criterion and distinguish landing from acceptance. |
+| 2.2.2 | Missing | **Failed** at `0e44273b` and `978b67ae`: [opposite results and different evidence](docs/mission-reconciliation.md#stop-at-value-222) led to runtime verification. The mark lacks a required binding to the assessed criterion revision. |
 | 2.2.3 | Partial | `81e3fc9b`, `cf067c48` address misrouting. Keep real inboxes; missing-active-plan handling was not exercised in the same replay. |
 | 2.2.4 | Partial | `test_steward_red_main.sh` exercised repair and duplicate delivery. Confirm preserved failure context and terminal escalation before claiming the whole case. |
 | 2.3.1 | Unverified | Single-worker outcomes do not demonstrate steering and synthesis. No team runtime justified by this evidence. |

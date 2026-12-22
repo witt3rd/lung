@@ -82,6 +82,22 @@ Both runs retained one mark and one queued `plan-init-demo-0`. The unsuccessful 
 2. **Unsupported conclusion:** `recordLandedDeliverables` (`:1768–1805`) and `buildLandedMarkCall` (`:1094–1105`) use the item slug, SHA and commit summary to request a verified `tier1_script` mark. No result of the named acceptance check enters that call. Migration 0046 updates the matching checklist entry. The existing stamping test checks this transition, not whether the deliverable works.
 3. **Stale planning input:** migration 0043 sets `next_step` to `none` when the checklist is done; it does not complete the initiative. The steward retains the initiative list from before recording the mark (`:2109–2115`) and uses it for planning (`:2182–2208`). Refreshing that list alone would also suppress work for the false positive. Correct the evidence handoff before relying on the stop.
 
+#### Same landing, different gate evidence (`978b67ae`)
+
+Replayed the example with the compiled steward (SHA-256 `6fd8e87ae15f63101905951ac53b5f6d250924aaa5dc27630dad0c75139c4d16`), queue, a local Git fixture at the identical commit `f84b83f23e8b81a594da102193ab6d6d75c582af` and fresh disposable PostgreSQL per case. One active initiative, one open `publish-state` deliverable and one same-slug item. Criterion: `The recipient returns exactly ready`, verifier `http_route` at `/state`. Submitted the same landed outcome each time. Before processing its outcome wake, used the 0046 RPC to supply a synthetic gate mark or no mark. This tests evidence handling, not a live HTTP verifier or its issuer authentication.
+
+| Gate evidence | Checklist before wake | After wake | New plans on outcome / next timer |
+|---|---|---|---|
+| Verified | Landed, linked to gate | Landed, link replaced by runtime verification | 0 / 0 |
+| Failed | Open, failed mark recorded | Landed, linked to runtime verification despite failure | 1 / 0 |
+| Absent | Open, no mark | Landed, linked to runtime verification without evidence | 1 / 0 |
+
+All three worker claims carried the same generic engineering instruction, not the criterion. Every initiative remained `active` with `next_step = none`. Original gate rows survived; the **checklist pointer** changed. The failed and absent cases are distinguishable in the database but not in `buildLandedMarkCall`'s inputs. `DeliverableMarks.failed_mark_preserves_deliverables` covers a failed mark alone, not the subsequent independent runtime assertion of success.
+
+**Blocking distinction:** In a fourth control the 0045 setter changed the requirement to `The recipient returns exactly published` after dispatch. A delayed pass for the earlier requirement, supplied with the same initiative, deliverable ID, verifier kind, reference and commit, marked the revised checklist landed **before the steward even ran**. Neither `DeliverableMarksSql.RecordMarkCall` nor the 0046 RPC requires the criterion revision the verifier actually evaluated. A current pass and stale pass can therefore be indistinguishable. The publication policy revision in 0056 does not itself identify the deliverable criterion. Do not infer currency from arrival time, parse `detail` or treat a SHA as a requirement revision.
+
+The missing fact is an authoritative binding between the assessed criterion at dispatch, the verifier's observation and the current deliverable at the moment of marking. `InstancesRead.progressVerdictM` supplies timing and liveness to `AgentProgress.stateOf`; activity cannot supply that fact. Stop before changing authority or schema. Neither preserving `done_when` text alone nor refreshing the planning snapshot would repair this acceptance failure.
+
 ### Planning, learning and memory
 
 Three cases where a missing import would lead to three different cleanup decisions. The source comparisons use the baseline above. The database observations are a read-only snapshot of one LAN control plane, not a census of other installations.
