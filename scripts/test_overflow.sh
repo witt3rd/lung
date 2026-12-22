@@ -12,8 +12,10 @@ bwrap --ro-bind / / true 2>/dev/null && ran_case || { echo "tier1: overflow reco
 # hermetic: --no-orient --no-skills so the AGENTS.md and skills on the path above TMPDIR are not an input of the prompt this test counts (the same pin as scripts/fgate.sh)
 log=$(mktemp); out=$(mktemp); T=$(mktemp -d)
 call='{"tool_calls":[{"name":"python","arguments":{"code":"print(\"x\" * 1500)"}}]}'
+# Distinct adjacent observations must still grow the wire context.
+other='{"tool_calls":[{"name":"python","arguments":{"code":"print(\"y\" * 1500)"}}]}'
 FIN='{"tool_calls":[{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":["All done."]}}]}'
-MOCK_LOG=$log mock_serve "{\"overflow_over_chars\": 11000, \"replies\": [$call,$call,$call,$call,$call,$call,$call,$call,$call,$call,$FIN]}"
+MOCK_LOG=$log mock_serve "{\"overflow_over_chars\": 11000, \"replies\": [$call,$other,$call,$other,$call,$other,$call,$other,$call,$other,$FIN]}"
 trap 'kill $srv 2>/dev/null; rm -rf "$log" "$out" "$T"' EXIT
 LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" \
   LUNG_JOURNAL="$T/j" timeout 90 .lake/build/bin/lung-agent --no-orient --no-skills "Print some pages." > "$out" 2>&1 || true

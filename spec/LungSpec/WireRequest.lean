@@ -2,6 +2,7 @@ import VbmLlm.OpenAI.Request
 import LeanJson.Compat
 import LungSpec.Stored
 import LungSpec.Media
+import LungSpec.RepeatObservation
 /-! # The chat-completions request of a call: lung's context in, the pinned library's request out (lane R3)
 
 The **wire contract** of the request (which members, in which order, how an absent one is left out, how a message and a tool declaration are shaped, the bytes) is the pinned library `vbm-llm` (decision 0015):
@@ -109,7 +110,8 @@ def lastGenuineUserIdx (msgs : List Stored.Msg) : Option Nat :=
 
 /-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, `tool_choice: none` when tools are switched off, and optional `modalities` when opted in (`LUNG_MODALITIES`). -/
 def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) (modalities : Option (List String) := none) (resolveMedia : Media.ImageRef → Option String := fun _ => none) : Request :=
-  { model, messages := Media.expandLatestTurnWith resolveMedia (lastGenuineUserIdx msgs.toList) (msgs.toList.map message), tools := ts,
+  let expanded := Media.expandLatestTurnWith resolveMedia (lastGenuineUserIdx msgs.toList) (msgs.toList.map message)
+  { model, messages := RepeatObservation.project {} expanded, tools := ts,
     toolChoice := if toolsOff && !ts.isEmpty then some .never else none,
     stream := if stream then some true else none,
     includeUsage := if stream then some true else none,

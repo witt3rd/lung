@@ -270,5 +270,25 @@ assert len(img_urls) == 1 and img_urls[0].startswith("data:image/jpeg;base64,/9j
 PY
 kill "$srv" 2>/dev/null || true; srv=""
 
+# Repeated effects still execute. Only identical displayed output is referenced.
+mkdir -p "$T/b12"
+again=$(jq -cn --arg code "with open('$W/effects', 'a') as f: f.write('x')
+del f
+print('payload' * 100)" '{tool_calls:[{name:"python",arguments:{code:$code}}]}')
+MOCK_BODIES="$T/b12" mock_serve "{\"replies\":[$again,$again,$again,\"done\"]}"
+LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=k LUNG_MODEL=m LUNG_JOURNAL="$T/j12" \
+  "$AGENT" chat --no-orient --no-skills --image "$W/fixture.jpg" 'repeat' > "$T/o12" 2> "$T/err" || fail 'repeat run failed'
+python3 - "$T/b12/4.json" "$W/effects" <<'PY' && ran_case || fail 'repeat lost effects, evidence, pairing or image'
+import json, sys
+msgs = json.load(open(sys.argv[1]))['messages']
+assert open(sys.argv[2]).read() == 'xxx'
+tools = [m for m in msgs if m['role'] == 'tool']
+assert len(tools) == 3 and 'payload' * 100 in tools[0]['content']
+assert [m['tool_call_id'] for m in tools] == [c['id'] for m in msgs for c in m.get('tool_calls', [])]
+assert all(m['content'] == '[Same tool, arguments and displayed output as the preceding call. See the first result in this run of identical calls. Effects may differ.]' for m in tools[1:])
+assert any(p['type'] == 'image_url' for m in msgs if isinstance(m.get('content'), list) for p in m['content'])
+PY
+kill "$srv" 2>/dev/null || true; srv=""
+
 ran_done test_multimodal_image
 echo "multimodal_image: text-only invariance, --image, guest.py read_image, ACP ContentBlock.image, fail-closed limits, --message-file, escaped-result recall, and genuine-turn provenance: ok"
