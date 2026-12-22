@@ -171,6 +171,23 @@ def handlerClauses : IO (List String) := do
   let mut bad : List String := []
   let chk (n : String) (c : Bool) (acc : List String) : List String := if c then acc else acc ++ [n]
   let f ← Fake.new .good
+  -- Prospecta b97f099, compiled /lookup. The old mock's native lung-memory/1
+  -- envelope bypassed both REST translation and normalization.
+  let found := r#"{"outcome":"evidence","degraded":false,"results":[{"question":"AX77","outcome":"evidence","degraded":false,"results":[{"document_id":"d","source":"run:report","created_on":"2026-01-02","content":"Dry run only"}]}]}"#
+  let empty := r#"{"outcome":"empty","degraded":false,"results":[{"outcome":"empty","degraded":false,"results":[]}]}"#
+  for req in [Request.recallTask "AX77" ["b1"], Request.search "AX77" ["b1"]] do
+    let (op, bank, url, body) := nativeMemoryCall "base" req.toJson.compress
+    let sent := (LeanJson.Compat.Json.parse body).toOption
+    bad := chk "lookup-question" (url == "base/lookup" && bank == "b1" && sent.any fun j =>
+      j.getObjValD "questions" == .arr #[.str "AX77"] && !(j.getObjVal? "task").isOk) bad
+    let read := fun raw => settle false [bank] (decodeText (normalizeNativeResponse op bank raw))
+    bad := chk "lookup-evidence" (match read found with
+      | .found [r] => r.bank == "b1" && r.source == "run:report" && r.date == "2026-01-02" && r.text == "Dry run only"
+      | _ => false) bad
+    bad := chk "lookup-empty" (read empty == .empty) bad
+    for raw in ["{}", r#"{"task":{"results":[]}}"#, found.replace "content" "missing",
+        empty.replace "empty" "incomplete", empty.replace "false" "true"] do
+      bad := chk "lookup-unavailable" (match read raw with | .unavailable _ => true | _ => false) bad
   -- no bearer: nothing is sent, and the failure is a transport failure
   let o ← Lung.Memory.recallTask (callOf f none) (cfg) "t"
   bad := chk "no-bearer" (o == .unavailable .transport && (← f.bodies.get).isEmpty) bad

@@ -2821,14 +2821,10 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
         (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
         (match str j "path" with | some p => [("source", .str p)] | none => [])
       (op, bank, base ++ "/docs/history", (Json.mkObj fs).compress)
-    | "recall" =>
-      let t := (str j "task").getD ((str j "query").getD "")
-      let fs : List (String × Json) :=
-        (if bank != "" then [("bank", .str bank)] else []) ++
-        [("task", Json.mkObj [("title", .str t), ("ask", .str t)])]
-      (op, bank, base ++ "/lookup", (Json.mkObj fs).compress)
-    | "search" =>
-      let q := (str j "query").getD ((str j "task").getD "")
+    | "recall" | "search" =>
+      -- Both ports consume records. The task form instead returns a rendered
+      -- context and citation metadata, not the passages needed by Record.
+      let q := (str j (if op == "recall" then "task" else "query")).getD ""
       let fs : List (String × Json) :=
         (if bank != "" then [("bank", .str bank)] else []) ++
         [("questions", Json.arr #[.str q])] ++
@@ -2882,12 +2878,34 @@ private def lookupItemToRecord (bank : String) (idx : Nat) (item : Json) : Optio
     ("date", .str date)
   ])
 
-private def indexedFilterMap {α β : Type} (f : Nat → α → Option β) : List α → Nat → List β
-  | [], _ => []
-  | a :: rest, i =>
-    match f i a with
-    | some b => b :: indexedFilterMap f rest (i + 1)
-    | none => indexedFilterMap f rest (i + 1)
+/-- Prospecta `Engine.Search.group` and `results`: a single question has one
+    group. Only a confirmed empty search may become a clean miss. In particular
+    a missing group, a task envelope or a dropped record is not an empty bank. -/
+private def lookupOutcome (status : String) (degraded : Bool) (records : List Record) : Outcome :=
+  match records with
+  | [] => if status == "empty" && !degraded then .empty else .unavailable .provider
+  | r :: rs =>
+    if (status == "evidence" && !degraded) || (status == "partial" && degraded) then
+      .found (r :: rs)
+    else .unavailable .malformed
+
+theorem native_empty_iff (status : String) (degraded : Bool) (records : List Record) :
+    lookupOutcome status degraded records = .empty ↔
+      status = "empty" ∧ degraded = false ∧ records = [] := by
+  cases records <;> simp [lookupOutcome] <;> split <;> simp_all
+
+example : lookupOutcome "empty" false [] = .empty := by decide +kernel
+example : lookupOutcome "incomplete" true [] = .unavailable .provider := by decide +kernel
+
+private def nativeLookup (bank : String) (j : Json) : Option RecallReply := do
+  let .arr #[group] ← (j.getObjVal? "results").toOption | none
+  let .arr items ← (group.getObjVal? "results").toOption | none
+  let status ← str j "outcome"
+  let .bool degraded ← (j.getObjVal? "degraded").toOption | none
+  guard (str group "outcome" == some status && group.getObjValD "degraded" == .bool degraded)
+  let records ← items.toList.zipIdx.mapM fun (item, i) => do
+    Record.ofJson (← lookupItemToRecord bank i item)
+  return ⟨lookupOutcome status degraded records, .unattested⟩
 
 /-- Normalize a standalone REST response from `/lookup` or `/retain` into the `MemoryWire` envelope.
     Responses that already carry `"retention"` (including `/docs/*`) pass through unchanged. -/
@@ -2905,23 +2923,7 @@ def normalizeNativeResponse (op bank body : String) : String :=
           (Json.mkObj [("status", "retained"), ("id", .str id), ("retention", "unattested")]).compress
         | none => body
       | "search" | "recall" =>
-        let rawItems : List Json :=
-          match j.getObjVal? "results" with
-          | .ok (.arr qs) =>
-            qs.toList.flatMap fun qObj =>
-              match qObj.getObjVal? "results" with
-              | .ok (.arr rs) => rs.toList
-              | _ => []
-          | _ =>
-            match j.getObjVal? "items" with
-            | .ok (.arr rs) => rs.toList
-            | _ => []
-        let recs := indexedFilterMap (lookupItemToRecord bank) rawItems 0
-        (Json.mkObj [
-          ("status", "ok"),
-          ("retention", "unattested"),
-          ("records", Json.arr recs.toArray)
-        ]).compress
+        ((nativeLookup bank j).getD bad).toJson.compress
       | _ => body
 
 /-- Concrete kernel witnesses for `stripMemoryBaseUrl`. -/
