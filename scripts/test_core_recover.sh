@@ -128,7 +128,7 @@ grep -q "LUNG_MEMORY=" "$T/out1" && [ ! -e "$T/ji" ] && ran_case || fail "I: the
 [ "$(count '^memory ')" = "$before" ] && ran_case || fail "I: a refused run asked the provider"
 
 # J-P: automatic RETAIN of the run's typed outcome (`LUNG_MEMORY=1`, a write bank in the profile: slice 8). The notes are the brief, the outcome (its tag and kind) and the report, under `lung:<run id>:<brief|outcome|report>`; the journal says each intent
-# BEFORE the first post (`memory.retain`), then one terminal record per note (`memory.retained` or `memory.unretained`); `--recover` resends only the keys with no terminal record; a failure never fails the run.
+# BEFORE the first post (`memory.retain`); only retained or refused settles a key. Pending delivery never fails the run.
 FIN='{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"blocked","kind":"missingInput","reason":"no such theorem"}}]}],"memory":{"token":"mt","records":[]%s}}'
 wprofile() { printf '{"memory_url":"http://127.0.0.1:%s/memory","memory_token_env":"MEM_TEST_TOKEN","memory_banks":%s,"memory_write_bank":"%s","memory_zdr":%s}' "$1" "${4:-[\"b1\"]}" "${2:-b1}" "${3:-false}"; }
 wenv() { local id=$1 prof=$2; shift 2; env_ LUNG_MEMORY=1 LUNG_RUN_ID="$id" LUNG_MEMORY_PROFILE="$prof" MEM_TEST_TOKEN=mt "$@"; }
@@ -165,13 +165,26 @@ wenv run-k "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover
 wenv run-k "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jk2" > "$T/out2" 2>&1 || true; grep -q "already ended" "$T/out2" && ran_case || fail "L: the duplicate recovery did not run"
 [ "$(count '^memory retain')" = 6 ] && [ "$(heldn)" = 3 ] && [ "$(grep -c ' 2 "' "$T/held")" = 3 ] && ran_case || fail "L: the provider must hold three notes, each written twice and kept once: $(cat "$T/held")"
 
-# M: a provider that fails the retain (it served the recall): each note is `memory.unretained` with its typed reason, said on standard error, and the run ends as it would have; a provider that is down altogether is the same
-newmock ',"retain_mode":"status"'
+# M: explicit refusal stays terminal, even if a later connection would accept the note.
+newmock ',"retain_mode":"status","status":403'
 wenv run-m "$(wprofile "$port")" LUNG_JOURNAL="$T/jm" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "M: a provider that refused the retain failed the run"
-grep -q "report from agent: \[blocked(missingInput): no such theorem\]" "$T/out1" && grep -q "\[memory\] NOT retained lung:run-m:brief: transport" "$T/out1" && ran_case || fail "M: the unretained line, or the run's report, is missing"
-[ "$(recs "$T/jm" memory.retain)" = 3 ] && [ "$(recs "$T/jm" memory.unretained)" = 3 ] && [ "$(recs "$T/jm" memory.retained)" = 0 ] && grep -q 'reason\\":\\"transport' "$T/jm" && ran_case || fail "M: three typed unretained records (transport) expected"
-wenv run-m "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jm" > "$T/out2" 2>&1 || true; [ "$(count '^memory retain')" = 3 ] && ran_case || fail "M: a recovery resent a settled (unretained) key"
-wenv run-m2 "$(wprofile 1)" LUNG_JOURNAL="$T/jm2" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && [ "$(recs "$T/jm2" memory.unretained)" = 3 ] && ran_case || fail "M: a provider that is down stopped the run or left a note unsettled"
+grep -q "report from agent: \[blocked(missingInput): no such theorem\]" "$T/out1" && grep -q "\[memory\] NOT retained lung:run-m:brief: scope" "$T/out1" && ran_case || fail "M: the unretained line, or the run's report, is missing"
+[ "$(recs "$T/jm" memory.retain)" = 3 ] && [ "$(recs "$T/jm" memory.unretained)" = 3 ] && [ "$(recs "$T/jm" memory.retained)" = 0 ] && grep -q 'reason\\":\\"scope' "$T/jm" && ran_case || fail "M: three typed refusals expected"
+newmock ''
+wenv run-m "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jm" > "$T/out2" 2>&1 || true; [ "$(count '^memory retain')" = 0 ] && ran_case || fail "M: recovery bypassed refusal"
+wenv run-m2 "$(wprofile 1)" LUNG_JOURNAL="$T/jm2" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && [ "$(recs "$T/jm2" memory.pending)" = 3 ] && ran_case || fail "M: outage stopped the run or settled a pending note"
+# A different write bank cannot recover into the old bank even when it remains readable.
+cp "$T/jm2" "$T/moved"; for f in "$T"/jm2.*; do [ -e "$f" ] && cp "$f" "$T/moved.${f#"$T"/jm2.}"; done
+wenv run-m2 "$(wprofile "$port" b2 false '["b1","b2"]')" timeout 60 .lake/build/bin/lung-agent --recover "$T/moved" > "$T/out2" 2>&1 || true
+[ "$(count '^memory retain')" = 0 ] && [ "$(recs "$T/moved" memory.unretained)" = 3 ] && ran_case || fail "M: write scope changed"
+newmock ',"retain_mode":"status","status":503'
+wenv run-m2 "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jm2" > "$T/out2" 2>&1 || true
+[ "$(recs "$T/jm2" memory.pending)" = 6 ] && [ "$(count '^memory retain')" = 3 ] && ran_case || fail "M: transient failure was terminal or retried in a loop"
+newmock ''
+for attempt in 1 2; do
+  wenv run-m2 "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jm2" > "$T/out2" 2>&1 || true
+  [ "$(count '^memory retain')" = 3 ] && [ "$(heldn)" = 3 ] && [ "$(recs "$T/jm2" memory.retained)" = 3 ] && [ "$(count ' ok')" = 0 ] && ran_case || fail "M: recovery $attempt changed delivery count or ran the model"
+done
 
 # N: zero data retention is required and the provider does not attest it: the retain is `unretained retention` (the write must not be believed stored), the run goes on
 newmock ',"retention":"unattested"'

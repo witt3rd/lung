@@ -12,11 +12,10 @@ the journal says what was intended and what came of it, what a recovery resends,
   (`notesOf_scoped`): the brief, the outcome (its tag, and the kind of a blocked one) and the report, each text naming the run (slice 8b: the provider refuses a text it already holds under another key, so a text that read the same on every run could be retained once per bank), under the idempotent keys `lung:<run id>:brief`, `lung:<run id>:outcome`, `lung:<run id>:report` (`key`). The notes are built from the typed fields only: the brief as it was
   given, the outcome's tag and kind, the report as the run reported it; never a tool's output, a reasoning or an assumption's or a citation's text (`outcomeText_congr`). A brief or a report that is empty makes no note. No write bank, a switch off: no note (`notesOf_off`, `notesOf_no_bank`).
 * **The journal says it first** (`intentRec`, `settledRec`): for each note the text is STORED (a `put` record), then the write-ahead record `memory.retain {key, scope, text}` (the handle of the stored text) is appended, for ALL the notes, and only then the first POST;
-  after each POST ONE terminal record, `memory.retained {key, id}` or `memory.unretained {key, reason}`. A recovery reads those records (`pendingNotes`): the intents with no terminal record, with the text from the stored one. It resends exactly those
-  (`pendingNotes_pending`), once each, and a repeat is harmless (the key: `MemoryWire.retain_idempotent`, by source).
+  a confirmed retain or terminal refusal settles the key. `memory.pending` reports an uncertain attempt without settling it. Recovery resends only outstanding intentions (`pendingNotes_pending`), once each, to the original authorized write bank. The REST receiver must honor `expected_state`.
 * **When** (`planOf`): a finished run's record `outcome` is in its journal, no intent is yet (a run retains once: `planOf_after_intent`), and the profile names a write bank (`retainDue`). A journal that already holds intents only resends the pending ones, and a recovery of a finished
   run (no brief or report in hand) never makes a note (`planOf_resend_only`).
-* **What a failure is** (`send`, `sayRetain`): a retain that cannot be made (the provider is down, garbage, a refused bearer, a deployment that requires zero data retention and a provider that does not attest it, a bank that is not attached) is `memory.unretained` with its typed reason in the journal AND one line on
+* **What a failure is** (`send`, `sayRetain`): an uncertain transport attempt is pending; a permission, scope, conflict or retention refusal is terminal. Both leave a typed reason in the journal AND one line on
   standard error, never an exception and never a refusal of the run: the run has ended before the first note is stored and its report, exit code and outcome are unchanged (`retainEnd_off`: with nothing due no effect runs).
 * **Off is today** (`retainDue_off`): with the switch off, or no write bank, nothing is read, stored, journaled or sent.
 
@@ -324,13 +323,57 @@ def sayRetain (key : String) : RetainOutcome → String
   | .retained _ => s!"[memory] retained {key}"
   | .unavailable r => s!"[memory] NOT retained {key}: {r.say} (journaled as memory.unretained; the run is unaffected)"
 
-/-- **Send**: each note posted once (`MemoryRun.retain`: the scope and ZDR rules are the spec's) with `postText n` (`Policy.redactText n.text`), its ONE terminal record appended and said, in order. -/
+/-- Decision 0073, slice 8: “a recovery resends” the intents with no terminal
+record. A transport failure is not a receipt. Inspect the substrate tag before
+`reasonOfError` merges HTTP refusals and outages. Never classify by body text. -/
+def delivery (c : Config) (reply : Except String String) : Except Reason RetainOutcome :=
+  match reply with
+  | .error e => match e.splitOn ":" with
+    | "lung" :: tag :: _ :: _ => match tag with
+      | "http401" | "http403" => .ok (.unavailable .scope)
+      | "http409" => .ok (.unavailable .conflict)
+      | "transport" | "timeout" | "output" | "http408" | "http429"
+      | "http500" | "http502" | "http503" | "http504" => .error (reasonOfError e)
+      | _ => .ok (retainOutcome c reply)
+    | _ => .ok (retainOutcome c reply)
+  | .ok _ => .ok (retainOutcome c reply)
+
+def pendingRec (key : String) (r : Reason) : Entry :=
+  .record "memory.pending" (Json.mkObj [("key", .str key), ("reason", .str r.word)]).compress
+
+theorem pending_does_not_settle (key : String) (r : Reason) :
+    settledKey (pendingRec key r) = none := by simp [settledKey, pendingRec, retainedKind, unretainedKind]
+
+theorem refusal_terminal (c : Config) (e ra : String) (rest : List String)
+    (h : e.splitOn ":" = "lung" :: "http403" :: ra :: rest) :
+    delivery c (.error e) = .ok (.unavailable .scope) := by
+  simp [delivery, h]
+
+#guard "lung:http403:-1:timeout".splitOn ":" == ["lung", "http403", "-1", "timeout"]
+
+theorem outage_pending (c : Config) (e ra : String) (rest : List String)
+    (h : e.splitOn ":" = "lung" :: "transport" :: ra :: rest) :
+    delivery c (.error e) = .error (reasonOfError e) := by simp [delivery, h]
+
+#guard "lung:transport:-1:down".splitOn ":" == ["lung", "transport", "-1", "down"]
+
+/-- Do not retry into a read-only attachment if the profile changed. -/
+def deliver {m : Type → Type} [Monad m] (post : PostM m) (c : Config) (n : Note) : m (Except Reason RetainOutcome) := do
+  unless c.writeBank == some n.bank do return .ok (.unavailable .scope)
+  let some q := retainPlan c {n with text := postText n} | return .ok (.unavailable .scope)
+  return delivery c (← post q.toJson.compress)
+
+/-- One attempt per note. Only another explicit recovery can retry it. -/
 def send {m : Type → Type} [Monad m] (post : String → m (Except String String)) (append : Entry → m Unit) (say' : String → m Unit) (c : Config) : List Note → m Unit
   | [] => pure ()
   | n :: ns => do
-    let o ← MemoryRun.retain post c { n with text := postText n }
-    append (settledRec n.key o)
-    say' (sayRetain n.key o)
+    match ← deliver post c n with
+    | .error r =>
+      append (pendingRec n.key r)
+      say' s!"[memory] delivery pending {n.key}: {r.word} (journaled as memory.pending; the run is unaffected)"
+    | .ok o =>
+      append (settledRec n.key o)
+      say' (sayRetain n.key o)
     send post append say' c ns
 
 /-- **Write ahead**: each note's text stored (the store journals it first), then its intent appended, then the hook; the notes whose text was stored are the notes intended. -/

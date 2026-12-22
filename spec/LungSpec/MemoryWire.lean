@@ -2835,7 +2835,10 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
       let content := (str j "text").getD ""
       let fs : List (String × Json) :=
         (if bank != "" then [("bank", .str bank)] else []) ++
-        [("source", .str source), ("content", .str content), ("create", Json.bool true)] ++
+        -- A run key names an immutable observation, never a correction.
+        -- Prospecta allows matching replay but refuses a changed occupant.
+        [("source", .str source), ("content", .str content), ("create", Json.bool true),
+         ("expected_state", .str "absent")] ++
         (match j.getObjVal? "tags" with | .ok t@(.arr _) => [("tags", t)] | _ => [])
       (op, bank, base ++ "/retain", (Json.mkObj fs).compress)
     | "epoch_put" =>

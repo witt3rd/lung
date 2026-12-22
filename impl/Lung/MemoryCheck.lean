@@ -188,6 +188,16 @@ def handlerClauses : IO (List String) := do
     for raw in ["{}", r#"{"task":{"results":[]}}"#, found.replace "content" "missing",
         empty.replace "empty" "incomplete", empty.replace "false" "true"] do
       bad := chk "lookup-unavailable" (match read raw with | .unavailable _ => true | _ => false) bad
+  -- A lost receipt must not turn recovery into an unconditional correction.
+  let (_, _, target, payload) := nativeMemoryCall "base" (Request.retain "b1" "dry run" "run:brief").toJson.compress
+  bad := chk "retain-if-absent" (target == "base/retain" && (LeanJson.Compat.Json.parse payload).toOption.any fun j =>
+    str j "expected_state" == some "absent" && str j "source" == some "run:brief" && str j "bank" == some "b1") bad
+  for tag in ["timeout", "transport", "output", "http500", "http503"] do
+    bad := chk "pending-delivery" (match MemoryRetain.delivery (cfg) (.error s!"lung:{tag}:-1:fixture") with
+      | .error _ => true | _ => false) bad
+  for (tag, expected) in [("http401", Reason.scope), ("http403", Reason.scope), ("http409", Reason.conflict)] do
+    bad := chk "terminal-refusal" (match MemoryRetain.delivery (cfg) (.error s!"lung:{tag}:-1:timeout") with
+      | .ok (.unavailable r) => r == expected | _ => false) bad
   -- no bearer: nothing is sent, and the failure is a transport failure
   let o ← Lung.Memory.recallTask (callOf f none) (cfg) "t"
   bad := chk "no-bearer" (o == .unavailable .transport && (← f.bodies.get).isEmpty) bad

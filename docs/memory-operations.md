@@ -18,7 +18,20 @@ Words: **proved** = a theorem in `spec/`; **tested** = Tier 1 against a stand-in
 | Zero data retention | A typed per-deployment parameter, not a constant: the profile's `memory_zdr`. Where `true`, lung treats an `unattested` reply as `unavailable retention` (proved) and a retain as not stored. The service attests only when its operator asserts it for a zero-retention OpenRouter key; that is a **claim** (lung cannot check it, nor the model providers behind it). A deployment that needs ZDR (work for an employer or an org) must set both. |
 | Time | A recall takes about 5 s (the query-writer call; observed), a search 0.6-1.4 s, the first retain of a bank ~3 s. Lung's silence deadline is `memory_timeout_ms`, **default 30000 ms** when absent (`docs/limits.md`). A shorter one turns a healthy recall into `unavailable timeout`. |
 
-Failure never stops a run: a failed recall is one fixed line and the run goes on; a failed retain is `memory.unretained` plus a stderr line (tested; observed for bad token and closed port).
+Failure never stops a run. A failed recall is one fixed line. Completed-run delivery reports
+`memory.pending` on transport uncertainty (including timeout or incomplete HTTP) and HTTP
+408, 429, 500, 502, 503 or 504. This is not proof of rollback. Once service is restored,
+`lung-agent --recover JOURNAL` attempts outstanding keys once each, without rerunning the
+assignment. There is no background retry. Use the original authorized service and write bank.
+A changed write bank, permission refusal, conflict or retention refusal is terminal
+(`memory.unretained`); investigate rather than redirecting the write. A confirmed write is
+`memory.retained`. Old terminal records are not reopened. This does not change initial
+`memory_retain` tool failure handling or provide conversation-round archival.
+
+Prospecta must support conditional `/retain` (`af6db8c` or compatible). Lung sends
+`expected_state: "absent"` for immutable note keys: matching content can replay, but an
+intervening change produces a conflict rather than an overwrite. Do not rely on this
+against older servers that ignore unknown fields or after a purge (see below).
 
 ## 2. Configuration (names only)
 
