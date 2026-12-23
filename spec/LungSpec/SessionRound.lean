@@ -979,7 +979,7 @@ example : freshChatFailure .off = false ∧ freshChatFailure .interrupted = fals
 def providerRecord : Entry := .record "session.resumeProvider" "{}"
 
 def WakeState.canResumeProvider (s : WakeState) : Bool :=
-  s.failure.any ProviderClass.retryable && decide (s.turn.agent.phase = .failed) &&
+  s.failure.any freshChatFailure && decide (s.turn.agent.phase = .failed) &&
     s.turn.held.isNone && !s.turn.agent.cancelled && s.turn.agent.canCall
 
 def WakeState.resumeProvider (s : WakeState) : WakeState :=
@@ -1081,7 +1081,10 @@ private def failedWith (cls : ProviderClass) : WakeState :=
 example : (failedWith .interrupted).canWake = true := rfl
 example : (failedWith .output).canWake = false := rfl
 example : (failedWith .output).canResumeProvider = true := rfl
-example : (failedWith .auth).canResumeProvider = false := rfl
+example : (failedWith .auth).canResumeProvider = true := rfl
+example : (failedWith .quota).canResumeProvider = true := rfl
+example : (failedWith .config).canResumeProvider = true := rfl
+example : (failedWith .off).canResumeProvider = false := rfl
 example : (failedWith .timeout).canResumeProvider = true := rfl
 example : (failedWith .rateLimit).canResumeProvider = true := rfl
 example : (failedWith .transport).canResumeProvider = true := rfl

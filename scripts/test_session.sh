@@ -364,5 +364,20 @@ contents = [m.get('content') for m in messages]
 assert 'original question' in contents and 'first recovery answer' in contents
 assert 'rejected task delivery' not in contents
 PY
+# Non-retryable quota: one failed request, a refused delivery, then fresh chat.
+stopmock; mkdir -p "$T/work-quota" "$T/quota-bodies"
+MOCK_LOG="$T/mock-quota.log" mock_serve '{"refuse":{"status":402,"message":"quota"}}'
+quota_chat() { G_env quota timeout 60 .lake/build/bin/lung-agent "$@" > "$T/out" 2>&1; }
+quota_chat chat 'prior question' || fail 'quota: initial turn'
+[ "$(calls quota)" = 1 ] && jq -se 'any(.[]; .e.f.failed.cls? == "quota")' "$T/j-quota" >/dev/null && ran_case || fail 'quota: missing failure or automatic retry'
+stopmock
+MOCK_LOG="$T/mock-resumed.log" MOCK_BODIES="$T/quota-bodies" mock_serve '{"replies":["restored"]}'
+quota_chat --session --continue "$T/j-quota" --message 'not accepted' || fail 'quota: task control'
+[ "$(calls resumed)" = 0 ] && ran_case || fail 'quota: task resumed'
+cp "$T/j-quota" "$T/quota-prefix"
+quota_chat chat --continue "$T/j-quota" --message 'fresh question' || fail 'quota: fresh turn'
+[ "$(calls resumed)" = 1 ] && cmp -n "$(wc -c < "$T/quota-prefix")" "$T/quota-prefix" "$T/j-quota" &&
+  jq -e '[.messages[].content] | contains(["prior question", "fresh question"]) and (index("not accepted") == null)' "$T/quota-bodies/1.json" >/dev/null &&
+  env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-quota" | jq -e '.outcome == "done"' >/dev/null && ran_case || fail 'quota: lost history or failed continuation'
 ran_done test_session
 echo "session driver (--session): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; direct CLI without --session ends the run directly: ok"
