@@ -15,14 +15,15 @@ never spliced into SQL):
    - Reuses `LungSpec.DeliverableMarks` (`MarkActor`, `MarkRecorder`, `VerifierKind`, `MarkStatus`,
      `trimAsciiStr`, `normalizeCommitSha`).
    - Refuses `.model` actors (`SqlCallRefusal.forbiddenModel`), blank `initiativeId`
-     (`SqlCallRefusal.emptyInitiativeId`), and blank `deliverableId`
-     (`SqlCallRefusal.emptyDeliverableId`) — matching migration 0046's runtime/gate/owner-only
-     check and `btrim(deliverable_id) <> ''` constraint.
+     (`SqlCallRefusal.emptyInitiativeId`), blank `deliverableId`
+     (`SqlCallRefusal.emptyDeliverableId`), and blank `criterionRevision`
+     (`SqlCallRefusal.emptyCriterionRevision`) — matching migration 0046's runtime/gate/owner-only
+     check, `btrim(deliverable_id) <> ''`, and explicit criterion revision binding.
 2. **Parameterised SQL & `-v` bindings (`recordDeliverableMarkSql`, `recordDeliverableMarkVars`)**:
-   - Emits `select public.lung_record_deliverable_mark(:'initiative_id'::uuid, :'deliverable_id', ...)::text`
+   - Emits `select public.lung_record_deliverable_mark(:'initiative_id'::uuid, :'deliverable_id', ..., :'criterion_revision'::uuid)::text`
      with exact named `-v` bindings (`initiative_id`, `deliverable_id`, `verifier_kind`,
-     `verifier_ref`, `commit_sha`, `status`, `recorded_by`, `detail`).
-   - `recordDeliverableMarkVars_keys` proves the exact 8-key binding contract and `recorded_by` is
+     `verifier_ref`, `commit_sha`, `status`, `recorded_by`, `detail`, `criterion_revision`).
+   - `recordDeliverableMarkVars_keys` proves the exact 9-key binding contract and `recorded_by` is
      always an authorized `MarkRecorder.toWire` (`"runtime"`, `"gate"`, or `"owner"`, never `"model"`).
 3. **JSON response decoder (`RecordMarkResult`, `decodeRecordMarkResult`)**:
    - Decodes the JSONB return value of `public.lung_record_deliverable_mark` (`ok`, `mark_id`,
@@ -59,6 +60,7 @@ structure RecordMarkInput where
   status : MarkStatus := .verified
   actor : MarkActor
   detail : String := ""
+  criterionRevision : String
   deriving DecidableEq, Repr
 
 /-- Validated, authorization-checked arguments for `public.lung_record_deliverable_mark`.
@@ -72,6 +74,7 @@ structure RecordMarkCall where
   status : MarkStatus
   recordedBy : MarkRecorder
   detail : String
+  criterionRevision : String
   deriving DecidableEq, Repr
 
 /-- Typed refusals when constructing a `RecordMarkCall` or decoding its SQL JSON result. -/
@@ -79,6 +82,7 @@ inductive SqlCallRefusal where
   | forbiddenModel
   | emptyInitiativeId
   | emptyDeliverableId
+  | emptyCriterionRevision
   | invalidJson (detail : String)
   | notOk
   | missingField (field : String)
@@ -91,6 +95,7 @@ def SqlCallRefusal.message : SqlCallRefusal → String
   | .forbiddenModel => "forbidden: only runtime, gate, or owner may stamp deliverable marks (never models)"
   | .emptyInitiativeId => "initiative_id must be non-empty"
   | .emptyDeliverableId => "deliverable_id must be non-empty"
+  | .emptyCriterionRevision => "criterion_revision must be non-empty"
   | .invalidJson d => s!"invalid JSON from lung_record_deliverable_mark: {d}"
   | .notOk => "lung_record_deliverable_mark returned ok = false"
   | .missingField f => s!"missing or empty field '{f}' in lung_record_deliverable_mark result"
@@ -101,7 +106,8 @@ def SqlCallRefusal.message : SqlCallRefusal → String
     1. Refuses `.model` with `.forbiddenModel`.
     2. Refuses blank `initiativeId` with `.emptyInitiativeId`.
     3. Refuses blank `deliverableId` with `.emptyDeliverableId`.
-    4. Trims `initiativeId` / `deliverableId` and normalizes optional `commitSha`. -/
+    4. Refuses blank `criterionRevision` with `.emptyCriterionRevision` (forwarding valid text unchanged).
+    5. Trims `initiativeId` / `deliverableId` and normalizes optional `commitSha`. -/
 def buildRecordMarkCall (inp : RecordMarkInput) : Except SqlCallRefusal RecordMarkCall :=
   match inp.actor.toRecorder? with
   | none => .error .forbiddenModel
@@ -113,6 +119,8 @@ def buildRecordMarkCall (inp : RecordMarkInput) : Except SqlCallRefusal RecordMa
       let delivId := trimAsciiStr inp.deliverableId
       if delivId.isEmpty then
         .error .emptyDeliverableId
+      else if (trimAsciiStr inp.criterionRevision).isEmpty then
+        .error .emptyCriterionRevision
       else
         .ok {
           initiativeId := initId
@@ -123,6 +131,7 @@ def buildRecordMarkCall (inp : RecordMarkInput) : Except SqlCallRefusal RecordMa
           status := inp.status
           recordedBy := rec
           detail := inp.detail
+          criterionRevision := inp.criterionRevision
         }
 
 /-! ## Parameterised SQL & `-v` Bindings -/
@@ -138,7 +147,8 @@ def recordDeliverableMarkSql : String :=
   "nullif(:'commit_sha', ''), " ++
   ":'status', " ++
   ":'recorded_by', " ++
-  ":'detail'" ++
+  ":'detail', " ++
+  ":'criterion_revision'::uuid" ++
   ")::text"
 
 /-- Named `psql -v` bindings for `recordDeliverableMarkSql`. -/
@@ -151,7 +161,8 @@ def recordDeliverableMarkVars (c : RecordMarkCall) : List (String × String) :=
     ("commit_sha", c.commitSha.getD ""),
     ("status", c.status.toWire),
     ("recorded_by", c.recordedBy.toWire),
-    ("detail", c.detail)
+    ("detail", c.detail),
+    ("criterion_revision", c.criterionRevision)
   ]
 
 /-! ## JSON Result Decoder -/
@@ -214,24 +225,32 @@ example :
       deliverableId := "del-1"
       verifierKind := .tier1Script
       actor := .model
+      criterionRevision := "22222222-2222-2222-2222-222222222222"
     } = .error .forbiddenModel := rfl
 
-/-- `recordDeliverableMarkVars` always binds the exact 8 named `psql -v` parameters expected by
+/-- `recordDeliverableMarkVars` always binds the exact 9 named `psql -v` parameters expected by
     `recordDeliverableMarkSql`, and `recorded_by` is never `"model"`. -/
 theorem recordDeliverableMarkVars_keys (c : RecordMarkCall) :
     (recordDeliverableMarkVars c).map Prod.fst =
       ["initiative_id", "deliverable_id", "verifier_kind", "verifier_ref",
-       "commit_sha", "status", "recorded_by", "detail"] ∧
+       "commit_sha", "status", "recorded_by", "detail", "criterion_revision"] ∧
     c.recordedBy.toWire ≠ "model" := by
   refine ⟨rfl, ?_⟩
   cases c.recordedBy <;> decide
 
-/-- A validated `RecordMarkCall` always carries a non-empty `initiativeId` and `deliverableId`,
-    and `recordedBy` is strictly one of `.runtime`, `.gate`, or `.owner`. -/
+/-- `recordDeliverableMarkVars` forwards `criterionRevision` unchanged as the final `"criterion_revision"` binding,
+    and `recordDeliverableMarkSql` casts `:'criterion_revision'::uuid` as the ninth argument. -/
+theorem recordDeliverableMarkVars_criterionRevision (c : RecordMarkCall) :
+    (recordDeliverableMarkVars c).getLast? = some ("criterion_revision", c.criterionRevision) := rfl
+
+/-- A validated `RecordMarkCall` always carries non-empty `initiativeId`, `deliverableId`, and
+    `criterionRevision` (forwarded unchanged), and `recordedBy` is strictly `.runtime`, `.gate`, or `.owner`. -/
 theorem buildRecordMarkCall_sound (inp : RecordMarkInput) (c : RecordMarkCall)
     (hok : buildRecordMarkCall inp = .ok c) :
     c.initiativeId ≠ "" ∧
     c.deliverableId ≠ "" ∧
+    c.criterionRevision = inp.criterionRevision ∧
+    trimAsciiStr c.criterionRevision ≠ "" ∧
     (c.recordedBy = .runtime ∨ c.recordedBy = .gate ∨ c.recordedBy = .owner) := by
   unfold buildRecordMarkCall at hok
   cases hrec : inp.actor.toRecorder? with
@@ -242,12 +261,15 @@ theorem buildRecordMarkCall_sound (inp : RecordMarkInput) (c : RecordMarkCall)
     · simp at hok
     · split at hok
       · simp at hok
-      · simp only [Except.ok.injEq] at hok
-        subst hok
-        refine ⟨?_, ?_, ?_⟩
-        · simp_all [String.isEmpty]
-        · simp_all [String.isEmpty]
-        · cases rec <;> simp
+      · split at hok
+        · simp at hok
+        · simp only [Except.ok.injEq] at hok
+          subst hok
+          refine ⟨?_, ?_, rfl, ?_, ?_⟩
+          · simp_all [String.isEmpty]
+          · simp_all [String.isEmpty]
+          · simp_all [String.isEmpty]
+          · cases rec <;> simp
 
 example :
     ∃ c, buildRecordMarkCall {
@@ -259,11 +281,24 @@ example :
       status := .verified
       actor := .gate
       detail := "tier1 green"
+      criterionRevision := " 22222222-2222-2222-2222-222222222222 "
     } = .ok c ∧
     c.initiativeId = "11111111-1111-1111-1111-111111111111" ∧
     c.deliverableId = "del-1" ∧
-    c.commitSha = some "deadbeef" :=
-  ⟨_, rfl, rfl, rfl, rfl⟩
+    c.commitSha = some "deadbeef" ∧
+    c.criterionRevision = " 22222222-2222-2222-2222-222222222222 " ∧
+    (recordDeliverableMarkVars c).getLast? =
+      some ("criterion_revision", " 22222222-2222-2222-2222-222222222222 ") :=
+  ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+example :
+    buildRecordMarkCall {
+      initiativeId := "11111111-1111-1111-1111-111111111111"
+      deliverableId := "del-1"
+      verifierKind := .tier1Script
+      actor := .gate
+      criterionRevision := "   "
+    } = .error .emptyCriterionRevision := rfl
 
 /-- `decodeRecordMarkResultJson` fails closed if `recorded_by` is `"model"` or any unknown actor. -/
 theorem decodeRecordMarkResultJson_refuses_model :
