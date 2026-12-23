@@ -104,6 +104,19 @@ Repeated the three `978b67ae` trials with the compiled steward wired to `recordL
 
 `landing_only_records_delivery` checks the exact two-effect trace for a concrete verified landing. The steward no longer has a mark-writing port. `scripts/test_steward_plan_submit.sh` checks the stored Git delivery, absence of marks and open checklist, then a separate gate mark, its link and the stop-planning trigger. This does not validate gate authority, repair old marks, bind criterion revisions, change the generic instructions or establish whether further planning is justified. No deployment.
 
+#### Which deliverable does the item serve?
+
+At `dfcd7059` the one-item example happened to share its slug with the only deliverable. To test whether that identifies the intended target, held the item (`publish-state`, `Handle state`, file `result`) and two open deliverables constant in two disposable databases. Submitted one plan per database through 0054, supplying extra item fields `deliverable_id` and `done_when` from a different checklist entry each time. These fields are probes, **not** part of the supported plan contract.
+
+| Intended target | Supplied criterion (JSON string) | Compiled steward → queue claim |
+|---|---|---|
+| `publish-state` | `"Return \"ready\".\n  Keep punctuation!"` | `implemented cleanly, zero warnings, Tier 1 green` |
+| `audit-state` | `"Retain receipt."` | Same generic instruction |
+
+Both calls inserted one item. Apart from generated IDs and timestamps the stored item rows were identical. `StewardRun/PlanWaveTypes.lean:79–86,108–118` carries neither field; 0054's item insert stores `initiative_id` but neither the target nor its criterion. `decodeItemRow` initializes `Backlog.Entry.doneWhen` to empty and `encodePoolBody` supplies a constant. `WorkItem.decodeFields` can read a criterion, but the loss precedes that boundary. No worker was started.
+
+The missing fact is which checklist entry the planner assigned to this item. Slug equality would select the wrong criterion in the second case. A single open entry also need not describe every supporting task. `FeatureDagPlan` already distinguishes item slug from `deliverableId`, but is not the running plan contract. Stop before inventing an association or changing the database. Binding the target would not by itself establish which revision a verifier assessed.
+
 ### Planning, learning and memory
 
 Three cases where a missing import would lead to three different cleanup decisions. The source comparisons use the baseline above. The database observations are a read-only snapshot of one LAN control plane, not a census of other installations.
