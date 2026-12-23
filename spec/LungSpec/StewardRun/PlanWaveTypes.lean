@@ -170,6 +170,24 @@ def decodePlanWaveJson (j : Json) : Except String PlanWaveDoc := do
     throw "plan wave contains duplicate item slugs"
   pure { initiativeId, initiativeSlug, assessment, narrativeMd, recommendedStatus, reason, items }
 
+/-- Decision 0080 §2, incident 7867: only an explicit inline plan in the
+    database outcome requests import. A direct submission already wrote the
+    items. Absence is neither an empty plan nor permission to consult Git. -/
+def inlinePlan (rows : List Json) (msgId : Nat) : Option Json := do
+  let row ← rows.find? fun j => (j.getObjValAs? Nat "msg_id").toOption == some msgId
+  let body ← (row.getObjVal? "body").toOption
+  (body.getObjVal? "plan").toOption
+
+/-- No synthetic submission, even when the outcome reports a landing. -/
+theorem inlinePlan_import_iff (rows : List Json) (msgId : Nat) :
+    ((inlinePlan rows msgId).map decodePlanWaveJson).isSome = (inlinePlan rows msgId).isSome := by
+  cases inlinePlan rows msgId <;> rfl
+
+example : (inlinePlan [Json.mkObj [("msg_id", toJson 1), ("body", Json.mkObj
+    [("landedSha", .str "abc1234")])]] 1).isSome = false := by decide +kernel
+example : (inlinePlan [Json.mkObj [("msg_id", toJson 1), ("body", Json.mkObj
+    [("plan", Json.mkObj [("items", .arr #[])])])]] 1).isSome = true := by decide +kernel
+
 /-- Decode a `PlanWaveDoc` from raw JSON text. -/
 def decodePlanWave (raw : String) : Except String PlanWaveDoc :=
   Json.parse raw >>= decodePlanWaveJson
