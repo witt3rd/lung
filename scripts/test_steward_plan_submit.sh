@@ -92,7 +92,8 @@ for m in \
   pool/migrations/0043_initiative_deliverables.json \
   pool/migrations/0046_deliverable_marks_and_triggers.json \
   pool/migrations/0048_reject_item_deps_cycles.json \
-  pool/migrations/0054_direct_db_plan_submit.json
+  pool/migrations/0054_direct_db_plan_submit.json \
+  pool/migrations/0078_item_deliverable.json
 do
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | \
     docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "$m failed"
@@ -140,7 +141,7 @@ values ('$GOAL', '$PROJ', 'g-cov', 'Coverage', 'cover', 90, 1);
 insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, next_step, priority, deliverables)
 values
   ('$INIT1', '$PROJ', '$GOAL', 'init-rpc', 'Direct RPC Init', 'active', 'none', 1, '[]'::jsonb),
-  ('$INIT2', '$PROJ', '$GOAL', 'init-inline', 'Inline Plan Init', 'active', 'plan_items', 2, '[{"id":"deliv-a","title":"Deliverable A","status":"open"}]'::jsonb),
+  ('$INIT2', '$PROJ', '$GOAL', 'init-inline', 'Inline Plan Init', 'active', 'plan_items', 2, '[{"id":"deliv-a","title":"Deliverable A","status":"open","done_when":"Return \\"ready\\".\\n  Keep punctuation!"},{"id":"another","status":"waived","done_when":"Other"}]'::jsonb),
   ('$INIT3', '$PROJ', '$GOAL', 'init-park', 'Park Plan Init', 'active', 'plan_items', 3, '[]'::jsonb),
   ('$INIT4', '$PROJ', '$GOAL', 'init-done', 'Legacy Empty Init', 'active', 'plan_items', 4, '[]'::jsonb);
 insert into lung.scopes (scope_id, kind, slug, title, project_id)
@@ -167,7 +168,7 @@ docker exec "$ID" psql -U postgres -d postgres -qtAc "update lung.items set stat
 enq_plan=$(runq send pool plan-init-inline-0 '{"project":"lung","project_id":"'"$PROJ"'","initiative":"init-inline","task_kind":"plan_wave","class":"impl","priority":0,"retries":1,"deps":[],"keys":[],"needs":[]}')
 cl_p=$(runq claim pool "plan-init-inline-0" 30)
 mp=$(jq -r '.msg_id' <<<"$cl_p"); gp=$(jq -r '.gen' <<<"$cl_p")
-runq finish pool "$mp" "$gp" '{"outcome":"landed","kind":"verified","plan":{"initiative_id":"'"$INIT2"'","initiative_slug":"init-inline","items":[{"slug":"deliv-a","title":"Deliver Deliverable A","files":["deliv_a.lean"],"deps":[],"priority":1},{"slug":"deliv-b","title":"Deliver Deliverable B","files":["deliv_b.lean"],"deps":["deliv-a"],"priority":2}]}}' >/dev/null
+runq finish pool "$mp" "$gp" '{"outcome":"landed","kind":"verified","plan":{"initiative_id":"'"$INIT2"'","initiative_slug":"init-inline","items":[{"slug":"deliv-a","title":"Deliver Deliverable A","deliverable_id":"deliv-a","files":["deliv_a.lean"],"deps":[],"priority":1},{"slug":"deliv-b","title":"Deliver Deliverable B","files":["deliv_b.lean"],"deps":["deliv-a"],"priority":2}]}}' >/dev/null
 
 cat > "$T/wake_plan.json" <<EOF
 {"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"plan-init-inline-0","gen":1,"outcome_kind":"landed","at_us":1000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
@@ -218,6 +219,15 @@ git -C "$T/repo" commit -q -m "feat: ship deliv-a"
 da_sha=$(git -C "$T/repo" rev-parse --short=7 HEAD)
 
 cl_da=$(runq claim pool "deliv-a" 30)
+jq -e '.body.done_when == "Return \"ready\".\n  Keep punctuation!"' <<<"$cl_da" >/dev/null || fail 'same-wake dispatch lost criterion'
+for target in deliv-a missing another; do
+  rc=0; docker exec "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "select public.lung_steward_submit_plan(jsonb_build_object('initiative_id','$INIT2','project_id','$PROJ','items',jsonb_build_array(jsonb_build_object('slug','deliv-a','title','Deliver Deliverable A','deliverable_id','$target'))));" >"$T/conflict" 2>&1 || rc=$?
+  if [ "$target" = deliv-a ]; then
+    [ "$rc" = 0 ] && jq -e '.items_inserted == 0' "$T/conflict" >/dev/null || fail 'same target replay failed'
+  else
+    [ "$rc" != 0 ] || fail 'invalid target accepted'
+  fi
+done
 mda=$(jq -r '.msg_id' <<<"$cl_da"); gda=$(jq -r '.gen' <<<"$cl_da")
 runq finish pool "$mda" "$gda" '{"outcome":"landed","kind":"verified","landedSha":"'"$da_sha"'"}' >/dev/null
 

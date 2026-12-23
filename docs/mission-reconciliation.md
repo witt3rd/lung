@@ -117,6 +117,12 @@ Both calls inserted one item. Apart from generated IDs and timestamps the stored
 
 The missing fact is which checklist entry the planner assigned to this item. Slug equality would select the wrong criterion in the second case. A single open entry also need not describe every supporting task. `FeatureDagPlan` already distinguishes item slug from `deliverableId`, but is not the running plan contract. Stop before inventing an association or changing the database. Binding the target would not by itself establish which revision a verifier assessed.
 
+#### Bound assignment replay
+
+With migration 0078 in disposable databases, repeated both assignments above using the same slug `publish-state`. The plan now stores the explicit `deliverable_id` under the item's initiative. The steward looks up the checklist, not the planner's supplied criterion text. Both queue claims and `lung-work`'s saved orchestrator prompts carried the respective criteria above, including the quotes, internal newline and indentation. The orchestrator was a fixture, not a live model. A missing ID and a conflicting resubmission were refused. No live migration, historical backfill or acceptance change.
+
+`StewardPlanSubmit.bound_criterion_exact` (`5268b756`) proves the rule over the projected candidates, not the database join. `StewardRun.decode_encodePoolBody` covers arbitrary criterion strings at the worker decoder. The existing `WorkPrompt.strip` convention still removes trailing newlines when rendering the prompt. `test_db_only_plan_wave.sh` checks worker submission of bound and unbound items; `test_steward_plan_submit.sh` checks same-wake import, claim, replay and conflict. This does not show a planner chose the right target or that a verifier checked the same revision.
+
 ### Planning, learning and memory
 
 Three cases where a missing import would lead to three different cleanup decisions. The source comparisons use the baseline above. The database observations are a read-only snapshot of one LAN control plane, not a census of other installations.

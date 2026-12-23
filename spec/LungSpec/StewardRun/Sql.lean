@@ -81,7 +81,7 @@ def selectGoalsSql : String :=
 /-- Parameterised SQL query for active `lung.initiatives` joined with `lung.goals`. -/
 def selectInitiativesSql : String :=
   "select json_build_object('initiative_id', i.initiative_id::text, 'slug', i.slug, 'title', i.title, " ++
-  "'summary', i.summary, 'status', i.status, 'next_step', i.next_step, 'next_step_note', i.next_step_note, " ++
+  "'summary', i.summary, 'deliverables', to_jsonb(i)->'deliverables', 'status', i.status, 'next_step', i.next_step, 'next_step_note', i.next_step_note, " ++
   "'priority', i.priority, 'goal_slug', coalesce(g.slug, ''), 'goal_title', coalesce(g.title, ''), " ++
   "'goal_priority', coalesce(g.priority, 0))::text " ++
   "from lung.initiatives i left join lung.goals g on g.goal_id = i.goal_id " ++
@@ -91,6 +91,9 @@ def selectInitiativesSql : String :=
 def selectItemsSql : String :=
   "select json_build_object('item_id', i.item_id::text, 'slug', i.slug, 'title', i.title, " ++
   "'files', coalesce(to_json(i.files), '[]'::json), " ++
+  "'criteria', case when to_jsonb(i)->>'deliverable_id' is not null then array(" ++
+  "select d->'done_when' from jsonb_array_elements(to_jsonb(ini)->'deliverables') d " ++
+  "where d->'id' = to_jsonb(i)->'deliverable_id') end, " ++
   "'deps', coalesce((select json_agg(d_it.slug order by d_it.slug) from lung.item_deps d join lung.items d_it on d_it.item_id = d.depends_on_item_id where d.item_id = i.item_id), '[]'::json), " ++
   "'priority', i.priority, 'status', i.status, 'initiative_active', coalesce(ini.status = 'active', true), " ++
   "'initiative_id', coalesce(i.initiative_id::text, ''), 'initiative_slug', coalesce(ini.slug, ''), " ++

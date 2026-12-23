@@ -5,7 +5,7 @@ public import LungSpec.DeliverableMarks
 
 /-! # LungSpec.StewardPlanSubmit: SQL & JSON boundary contract for `public.lung_steward_submit_plan` (I-24, migration 0054)
 
-STATUS: unwired (branch by abstraction, decision 0081; `StewardRun` and `impl/Lung/Steward.lean` wire it in a follow-up change).
+Shared by the worker and steward. Migration 0078 preserves optional item targets.
 
 Pure, total SQL & JSON boundary specification for calling `public.lung_steward_submit_plan`
 (`pool/migrations/0054_direct_db_plan_submit.json`) via parameterised `psql` (`-v` bindings,
@@ -102,6 +102,7 @@ structure PlanItemInput where
   deps : List String := []
   priority : Nat := 0
   initiativeSlug : String := ""
+  deliverableId : Option String := none
   deriving DecidableEq, Repr
 
 /-- Caller-supplied plan payload and actor for `public.lung_steward_submit_plan`. -/
@@ -124,6 +125,7 @@ structure ValidPlanItem where
   deps : List String
   priority : Nat
   initiativeSlug : String
+  deliverableId : Option String := none
   deriving DecidableEq, Repr
 
 /-- Validated arguments for `public.lung_steward_submit_plan`. -/
@@ -200,6 +202,7 @@ def validateItems (seen : List String) : List PlanItemInput → Except SubmitRef
           deps := deps
           priority := it.priority
           initiativeSlug := itemInitSlug
+          deliverableId := it.deliverableId
         }
         let tail ← validateItems (slug :: seen) rest
         .ok (validIt :: tail)
@@ -237,7 +240,8 @@ def ValidPlanItem.toJson (it : ValidPlanItem) : Json :=
     ("deps", Json.arr (it.deps.map Json.str).toArray)
   ]
   let extra := if it.initiativeSlug.isEmpty then [] else [("initiative_slug", .str it.initiativeSlug)]
-  Json.mkObj (base ++ extra)
+  let target := it.deliverableId.toList.map fun id => ("deliverable_id", Json.str id)
+  Json.mkObj (base ++ extra ++ target)
 
 /-- Encode a `PlanSubmitCall` as the `p_plan` JSONB object for `public.lung_steward_submit_plan`. -/
 def PlanSubmitCall.toPlanJson (c : PlanSubmitCall) : Json :=
@@ -260,7 +264,9 @@ def PlanSubmitCall.toPlanJson (c : PlanSubmitCall) : Json :=
 /-- Parameterised `psql` query calling `public.lung_steward_submit_plan` from migration 0054.
     All values are passed via `-v` bindings (never spliced into SQL text). -/
 def submitPlanSql : String :=
-  "select public.lung_steward_submit_plan(:'plan_json'::jsonb, :'actor')::text"
+  "select public.lung_steward_submit_plan(:'plan_json'::jsonb, :'actor')::text " ++
+  "where not jsonb_path_exists(:'plan_json'::jsonb, '$.items[*].deliverable_id') " ++
+  "or exists (select from pg_attribute where attrelid='lung.items'::regclass and attname='deliverable_id' and not attisdropped)"
 
 /-- Named `psql -v` bindings for `submitPlanSql`. -/
 def submitPlanVars (c : PlanSubmitCall) : List (String × String) :=

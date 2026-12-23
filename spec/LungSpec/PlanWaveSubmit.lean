@@ -156,7 +156,8 @@ def decodePlanItem (idx : Nat) (j : Json) : Except PlanWaveRefusal PlanItemInput
   let deps ← decodeStringListField j "deps" idx
   let priority := match j.getObjValAs? Nat "priority" with | .ok n => n | .error _ => 0
   let initiativeSlug := optTrimStr j "initiative_slug"
-  pure { slug, title, files, deps, priority, initiativeSlug }
+  let deliverableId ← (itemTarget j).mapError (.invalidItem idx)
+  pure { slug, title, files, deps, priority, initiativeSlug, deliverableId }
 
 def decodePlanItems (idx : Nat) : List Json → Except PlanWaveRefusal (List PlanItemInput)
   | [] => .ok []

@@ -1,5 +1,11 @@
 # pool/: the fleet work queue and agent inbox (Postgres + pgmq)
 
+## Targeting a checklist entry
+
+Apply [0078](migrations/0078_item_deliverable.json) and upgrade the plan worker and steward before submitting bound plans. Set `deliverable_id` on the planned item to the exact `id` of a checklist entry in its initiative. An item slug is not a deliverable ID. Omit the field for unbound work. Existing rows are not inferred or backfilled. A replay cannot change an existing item's target.
+
+Dispatch uses the checklist's current `done_when`, not planner-supplied text. A missing, ambiguous or blank criterion cannot dispatch as generic work. This association does not authorize acceptance or pin a requirement revision.
+
 ## Restricted worker permission inventory (K, design only)
 
 **Canary progress, not deployment authorization:** The [cleanroom exercise](../scripts/test_cleanroom_db_bootstrap.sh) now runs the steward under a distinct non-admin login. Project row policies permit an existing ready item to dispatch and a report and cursor to persist, while a second project's goal is invisible and its item remains unchanged. The initiative update also needs `EXECUTE` on `lung.deliverables_valid(jsonb)` (CHECK constraint); the wake writes an ask. The worker renews, rejects a wrong generation and records one **blocked** outcome across two finish requests. This does not execute a model or create a plan. The fixture grants are not a production role: queue functions still require cross-project isolation, budget and capacity queries still reference host limits, and the worker launches from a file profile for this claim. Do not deploy these test grants.

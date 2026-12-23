@@ -466,6 +466,10 @@ def decodeInitiativeRow (line : String) : Option InitiativeMeta := do
   let slug ← (j.getObjValAs? String "slug").toOption
   let title := strOr j "title" slug
   let summary := strOr j "summary" ""
+  let summary := match j.getObjVal? "deliverables" with
+    | .ok (.arr ds) => if ds.isEmpty then summary else
+        summary ++ "\nFor each targeted item include deliverable_id from this checklist; omit for unbound work. Checklist: " ++ (Json.arr ds).compress
+    | _ => summary
   let status := strOr j "status" "proposed"
   let nextStep := strOr j "next_step" "plan_items"
   let nextStepNote := strOr j "next_step_note" ""
@@ -489,7 +493,12 @@ def decodeItemRow (line : String) : Option ItemMeta := do
   let initiativeId := strOr j "initiative_id" ""
   let initiativeSlug := strOr j "initiative_slug" ""
   let goalSlug := strOr j "goal_slug" ""
-  pure { entry := ⟨id, title, files, deps, priority, "", "", ""⟩, itemId, status, initiativeActive := initActive,
+  let criteria := match j.getObjVal? "criteria" with
+    | .ok (.arr xs) => some xs.toList
+    | .ok .null | .error _ => none
+    | _ => some []
+  let criterion := (StewardPlanSubmit.dispatchCriterion criteria).getD ""
+  pure { entry := ⟨id, title, files, deps, priority, "", criterion, ""⟩, itemId, status, initiativeActive := initActive,
          initiativeId, initiativeSlug, goalSlug }
 
 /-- Whether `ini` already has an unlanded/un-cancelled (`ready`, `queued`, `claimed`, or `draft`) item or a non-landed item dependency that is blocked/cancelled/missing (an unresolved stranded dep chain). -/
@@ -644,7 +653,8 @@ def stripLandedDeps (deps landed : List String) : List String :=
 /-- Encode a pool work-item body tagging `goal`, `initiative`, `item_id`, `title`, and `reply_to`. -/
 def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (files deps : List String)
     (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none)
-    (landed : List String := []) (excludedHosts : List String := []) (priorFailure : Option String := none) : Json :=
+    (landed : List String := []) (excludedHosts : List String := []) (priorFailure : Option String := none)
+    (criterion : String := "implemented cleanly, zero warnings, Tier 1 green") : Json :=
   let projSlug := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
   let filesJson : Json := if files.isEmpty then .str "discover" else .str (",".intercalate files)
   let activeDeps := stripLandedDeps deps landed
@@ -657,7 +667,7 @@ def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (
     ("item_id", .str itemUuid),
     ("title", .str title),
     ("intent", .str intentText),
-    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("done_when", .str criterion),
     ("files", filesJson),
     ("keys", Json.arr (files.map fun f => Json.str s!"file:{f}").toArray),
     ("deps", Json.arr (activeDeps.map Json.str).toArray),
@@ -756,7 +766,7 @@ def mergePlannedItems (existing : List ItemMeta) (defaultInitId : String) (initi
       let initSlug := iniOpt.map (·.slug) |>.getD (if it.initiativeSlug != "" then it.initiativeSlug else "")
       let goalSlug := iniOpt.map (·.goalSlug) |>.getD ""
       some {
-        entry := ⟨it.slug, it.title, it.files, it.deps, it.priority, "", "", ""⟩
+        entry := ⟨it.slug, it.title, it.files, it.deps, it.priority, "", (StewardPlanSubmit.dispatchCriterion none).getD "", ""⟩
         itemId := uuidFromTag s!"item:{projectId}:{it.slug}"
         status := "ready"
         initiativeActive := initActive
@@ -1459,8 +1469,11 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
   | .sendToPool entry files addr :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds, allDecodedRows => do
     let replyTo := addr.replyTo.getD wi.wake.steward
-    let body := match items.find? (·.entry.id == entry) with
-      | some m => encodePoolBody wi m.itemId entry m.entry.title files m.entry.deps m.entry.priority m.goalSlug m.initiativeSlug replyTo none landed
+    let item := items.find? (·.entry.id == entry)
+    if item.any (·.entry.doneWhen.isEmpty) then
+      return .error (s!"lung-steward: {entry}: no unique deliverable criterion", QueueCli.exitRefused)
+    let body := match item with
+      | some m => encodePoolBody wi m.itemId entry m.entry.title files m.entry.deps m.entry.priority m.goalSlug m.initiativeSlug replyTo none landed (criterion := m.entry.doneWhen)
       | none => encodePoolBody wi entry entry entry files [] 0 "" "" replyTo
     match ← p.sendPool wi.poolQueue entry body.compress 0 with
     | .error e => pure (.error (e.message, e.exit))
@@ -1538,6 +1551,8 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
             let retrySlug := Requeue.retryId r.id
             let alreadyRetried := Requeue.isRetry r.id || items.any (·.entry.id == retrySlug)
             if isMechanicalBlock r.kind && !alreadyRetried then
+              if itm.entry.doneWhen.isEmpty then
+                return .error (s!"lung-steward: {r.id}: no unique deliverable criterion", QueueCli.exitRefused)
               let newItemId := uuidFromTag s!"retry:{wi.projectId}:{itm.itemId}:{r.msgId}"
               let note := s!"auto-retry after mechanical block ({r.kind})"
               match ← p.createRetryItem wi.projectId newItemId itm.initiativeId retrySlug itm.entry.title itm.entry.files itm.entry.priority itm.itemId note with
@@ -1547,7 +1562,7 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
                   (allLanded.map (·.id))
                 let excludedHosts := if r.host.isEmpty then [] else [r.host]
                 let priorFail := if r.what.isEmpty then r.kind else s!"{r.kind}: {r.what}"
-                let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts (some priorFail)
+                let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts (some priorFail) itm.entry.doneWhen
                 match ← p.sendPool wi.poolQueue retrySlug body.compress (mechanicalRetryDelaySec r.kind) with
                 | .error e => pure (.error (e.message, e.exit))
                 | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest (healed ++ [retrySlug])
@@ -1672,7 +1687,11 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
         | .error err => pure (.error err)
         | .ok (some subRes) =>
           let effInitId := if defaultInitId.isEmpty then subRes.initiativeId else defaultInitId
-          let items' := mergePlannedItems items effInitId initiatives wi.projectId doc.items
+          let items' ← if doc.items.any (·.deliverableId.isSome) then do
+              match ← p.queryItems wi.projectId with
+              | .error e => return .error (e.message, e.exit)
+              | .ok rows => pure (rows.filterMap decodeItemRow)
+            else pure (mergePlannedItems items effInitId initiatives wi.projectId doc.items)
           let disp := StewardPlan.decidePlannerOutcome (PlanWaveDoc.toOutcome doc)
           let (initiatives', recAsks') := match disp with
             | .parkAndAsk st reason =>
@@ -1695,6 +1714,8 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
           let assessments' := if md.isEmpty then assessments else assessments ++ [md]
           importLandedPlans p wi initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
         | .ok none =>
+          if doc.items.any (·.deliverableId.isSome) then
+            return .error ("lung-steward: bound plan requires migration 0078", QueueCli.exitRefused)
           match ← insertPlannedItems p wi.projectId defaultInitId initiatives doc.items with
           | .error err => pure (.error err)
           | .ok () =>
@@ -2682,8 +2703,8 @@ theorem incidentRowsToRecord_newer_than_cursor (cursor : Nat × Nat) (allBlocked
 
 /-- Witness: `syncOutcomesAndHeal` auto-retries mechanical blocks (`runFailed`, `readOnlyPath`) with `item_lineage`, groups repeated patterns in `incidents`, and only records incidents for outcomes newer than `cursor`. -/
 theorem witness_sync_outcomes_self_heal :
-    let m1 : ItemMeta := ⟨⟨"it1", "Item 1", ["a.lean"], [], 1, "", "", ""⟩, "u1", "queued", true, "", "", ""⟩
-    let m2 : ItemMeta := ⟨⟨"it2", "Item 2", ["b.lean"], [], 2, "", "", ""⟩, "u2", "queued", true, "", "", ""⟩
+    let m1 : ItemMeta := ⟨⟨"it1", "Item 1", ["a.lean"], [], 1, "", "A compiles", ""⟩, "u1", "queued", true, "", "", ""⟩
+    let m2 : ItemMeta := ⟨⟨"it2", "Item 2", ["b.lean"], [], 2, "", "B compiles", ""⟩, "u2", "queued", true, "", "", ""⟩
     let metas := [m1, m2]
     let b1 : BlockDigest.Row := ⟨1, "it1", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 1000⟩
     let b2 : BlockDigest.Row := ⟨2, "it2", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 2000⟩
@@ -2771,14 +2792,16 @@ theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (f
     (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none)
     (landed : List String := []) (excludedHosts : List String := [])
     (hproj : WorkItem.validProject (if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung") = true) :
-    WorkItem.decode (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf landed excludedHosts) =
+    ∀ criterion : String,
+    WorkItem.decode (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf landed excludedHosts none criterion) =
       .ok { intent := title
-          , doneWhen := "implemented cleanly, zero warnings, Tier 1 green"
+          , doneWhen := criterion
           , files := some (if files.isEmpty then "discover" else ",".intercalate files)
           , project := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
           , mock := none
           , routeClass := none
           , routeReasoning := none } := by
+  intro criterion
   unfold encodePoolBody
   dsimp only
   let projSlug := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
@@ -2794,7 +2817,7 @@ theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (f
     ("item_id", .str itemUuid),
     ("title", .str title),
     ("intent", .str title),
-    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("done_when", .str criterion),
     ("files", filesJson),
     ("keys", Json.arr (files.map fun f => Json.str s!"file:{f}").toArray),
     ("deps", Json.arr (activeDeps.map Json.str).toArray),
@@ -2823,7 +2846,7 @@ theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (f
       simp [hg, hi, he] <;> decide
   have h_intent : WorkItem.raw (Json.mkObj members) "intent" = some (Json.str title) :=
     pool_raw_mem members hnd "intent" (Json.str title) (by simp [members, base])
-  have h_done : WorkItem.raw (Json.mkObj members) "done_when" = some (Json.str "implemented cleanly, zero warnings, Tier 1 green") :=
+  have h_done : WorkItem.raw (Json.mkObj members) "done_when" = some (Json.str criterion) :=
     pool_raw_mem members hnd "done_when" _ (by simp [members, base])
   have h_proj : WorkItem.raw (Json.mkObj members) "project" = some (Json.str projSlug) :=
     pool_raw_mem members hnd "project" (Json.str projSlug) (by simp [members, base])

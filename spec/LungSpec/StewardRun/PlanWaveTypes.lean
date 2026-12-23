@@ -83,6 +83,7 @@ structure PlannedItem where
   deps : List String := []
   priority : Nat := 0
   initiativeSlug : String := ""
+  deliverableId : Option String := none
   deriving DecidableEq, Repr
 
 /-- Concise human-readable verbal assessment included in a plan wave document. -/
@@ -115,7 +116,8 @@ def decodePlannedItem (j : Json) : Except String PlannedItem := do
   if deps.contains slug then throw s!"planned item '{slug}' cannot depend on itself"
   let priority := natOr j "priority" 0
   let initiativeSlug := strOr j "initiative_slug" ""
-  pure { slug, title, files, deps, priority, initiativeSlug }
+  let deliverableId ← StewardPlanSubmit.itemTarget j
+  pure { slug, title, files, deps, priority, initiativeSlug, deliverableId }
 
 /-- Decode an optional `PlanAssessment` from `assessment` object. -/
 def decodePlanAssessment (j : Json) : Option PlanAssessment :=
@@ -248,7 +250,8 @@ def planWaveToSubmitCall (projectId steward defaultInitId : String) (doc : PlanW
       files := it.files
       deps := it.deps
       priority := it.priority
-      initiativeSlug := it.initiativeSlug }
+      initiativeSlug := it.initiativeSlug
+      deliverableId := it.deliverableId }
   StewardPlanSubmit.buildPlanSubmitCall {
     initiativeId := initId
     initiativeSlug := doc.initiativeSlug

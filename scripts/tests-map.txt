@@ -6,18 +6,18 @@ scripts/test_breaker.sh: .land/tool/lib/ran.sh bin:lung-agent
 scripts/test_broadcast_register.sh: .land/tool/lib/ran.sh bin:lung-onboard
 scripts/test_cache_mark.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_call_progress.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
-scripts/test_cleanroom_db_bootstrap.sh: .land/tool/lib/ran.sh bin:lung-dispatch bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/db-bootstrap spec/LungSpec/StewardRun.lean
+scripts/test_cleanroom_db_bootstrap.sh: .land/tool/lib/ran.sh bin:lung-dispatch bin:lung-queue bin:lung-serve bin:lung-steward bin:lung-work lean:* pool/PGIMAGE pool/PGIMAGE.plain pool/db-bootstrap pool/inbox pool/repo-cache pool/task scripts/land-direct scripts/mock-serve.sh scripts/task scripts/validate spec/LungSpec/StewardRun.lean
 scripts/test_cli.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_cli_golden.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/cli_golden.sh scripts/golden/ scripts/golden/cli.txt
 scripts/test_cloud_broker.sh: .land/tool/lib/ran.sh cloud/broker/ cloud/broker/src/index.ts cloud/broker/test/broker.test.ts cloud/broker/wrangler.jsonc
-scripts/test_cloud_lander.sh: .land/tool/lib/ran.sh README.md bin:lung-agent bin:lung-orchestrate scripts/mock-serve.sh scripts/validate
+scripts/test_cloud_lander.sh: .land/land.conf .land/tool/bin/land-direct .land/tool/lib/ran.sh README.md bin:lung-agent bin:lung-orchestrate scripts/mock-serve.sh scripts/validate
 scripts/test_cloud_probe.sh: .land/tool/lib/ran.sh bin:lung-onboard
-scripts/test_cloud_worker.sh: .land/tool/lib/ran.sh README.md bin:lung-serve bin:lung-steward bin:lung-work cloud/worker/ cloud/worker/Dockerfile cloud/worker/entrypoint.sh cloud/worker/src/index.ts cloud/worker/test/worker.test.ts cloud/worker/wrangler.jsonc lean:*
+scripts/test_cloud_worker.sh: .land/tool/lib/ran.sh README.md bin:lung-serve bin:lung-steward bin:lung-work cloud/worker/ cloud/worker/Dockerfile cloud/worker/entrypoint.sh cloud/worker/src/index.ts cloud/worker/test/worker.test.ts cloud/worker/wrangler.jsonc lean-toolchain lean:*
 scripts/test_core.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_gate.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_recover.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
-scripts/test_db_only_plan_wave.sh: .land/tool/lib/ran.sh README.md bin:lung-agent bin:lung-orchestrate bin:lung-work docs/plans/ pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/migrations/0005_projects.json pool/migrations/0006_fractal_scopes.json pool/migrations/0010_work_deliverables_unique_sha.json pool/migrations/0043_initiative_deliverables.json pool/migrations/0046_deliverable_marks_and_triggers.json pool/migrations/0048_reject_item_deps_cycles.json pool/migrations/0054_direct_db_plan_submit.json pool/sql/ pool/sql/pgmq.sql scripts/land-direct scripts/mock-serve.sh scripts/task
+scripts/test_db_only_plan_wave.sh: .land/tool/lib/ran.sh README.md bin:lung-agent bin:lung-orchestrate bin:lung-work docs/plans/ pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/migrations/0005_projects.json pool/migrations/0006_fractal_scopes.json pool/migrations/0010_work_deliverables_unique_sha.json pool/migrations/0043_initiative_deliverables.json pool/migrations/0046_deliverable_marks_and_triggers.json pool/migrations/0048_reject_item_deps_cycles.json pool/migrations/0054_direct_db_plan_submit.json pool/migrations/0056_task_acceptance.json pool/migrations/0058_acceptance_dispatch.json pool/migrations/0078_item_deliverable.json pool/sql/ pool/sql/pgmq.sql scripts/land-direct scripts/mock-serve.sh scripts/task
 scripts/test_decisions.sh: .land/tool/lib/ran.sh bin:lung-queue docs/decisions/ pool/PGIMAGE.plain pool/sql/decisions.sql
 scripts/test_doctor.sh: .land/tool/lib/ran.sh bin:lung-queue pool/PGIMAGE pool/PGIMAGE.plain
 scripts/test_edge_gateway.sh: .land/tool/lib/ran.sh ui/src/lib/gateway.ts ui/src/lib/server/edge-gateway.ts
@@ -35,12 +35,14 @@ scripts/test_journal_sig.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-s
 scripts/test_judge.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py
 scripts/test_judge_report.sh: .land/tool/lib/ran.sh bin:lung-judge-report scripts/task
 scripts/test_lean_free.sh: .land/tool/lib/ran.sh lean:* scripts/ClosureGate.lean
-scripts/test_limits.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
-scripts/test_mcp.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-check scripts/mock-serve.sh
+scripts/test_limits.sh: .land/tool/lib/ran.sh bin:lung-agent impl/Lung/guest.py scripts/mock-serve.sh
+scripts/test_mcp.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-check lean:* scripts/mock-serve.sh
 scripts/test_mesh_boot.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_models.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
+scripts/test_multimodal_image.sh: .land/tool/lib/ran.sh bin:lung-agent lean:* scripts/mock-serve.sh
 scripts/test_off_switch.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock_llm.py
 scripts/test_onboard.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-onboard scripts/tier1.sh
+scripts/test_openresponses.sh: .land/tool/lib/ran.sh bin:lung-agent
 scripts/test_outcome.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_overflow.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_percall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
@@ -56,18 +58,18 @@ scripts/test_roll_host.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-check b
 scripts/test_route.sh: .land/tool/lib/ran.sh bin:lung-agent pool/enqueue pool/task scripts/mock-decisions.py scripts/task
 scripts/test_select_tests.sh: .gitignore .land/tool/lean/ .land/tool/lean/lakefile.toml .land/tool/lib/ran.sh AGENTS.md README.md bin:lung-check docs/decisions/0011-delta-selection.md impl/Lung/ impl/Lung/Check.lean impl/Lung/ProtectedExe.lean lakefile.lean scripts/git-hermetic.sh scripts/list-tests.sh scripts/select-tests.py scripts/tests-map.txt scripts/tier1.sh spec/LungSpec/ spec/LungSpec/Ledger.lean
 scripts/test_serve.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-serve bin:lung-steward bin:lung-work
-scripts/test_session.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
+scripts/test_session.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh scripts/task
 scripts/test_spend.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py scripts/mock-serve.sh scripts/task
 scripts/test_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_steward_allowance.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0011_limits_allowances.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql
 scripts/test_steward_asks.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql
 scripts/test_steward_autonomy.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward docs/plans/ pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/migrations/0006_fractal_scopes.json pool/migrations/0009_scope_rollup_contains.json pool/migrations/0010_work_deliverables_unique_sha.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql scripts/task
 scripts/test_steward_host_roll.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql
-scripts/test_steward_plan_submit.sh: .land/tool/lib/ran.sh README.md bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/migrations/0005_projects.json pool/migrations/0006_fractal_scopes.json pool/migrations/0010_work_deliverables_unique_sha.json pool/migrations/0043_initiative_deliverables.json pool/migrations/0046_deliverable_marks_and_triggers.json pool/migrations/0048_reject_item_deps_cycles.json pool/migrations/0054_direct_db_plan_submit.json pool/sql/ pool/sql/pgmq.sql
+scripts/test_steward_plan_submit.sh: .land/tool/lib/ran.sh README.md bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/migrations/0005_projects.json pool/migrations/0006_fractal_scopes.json pool/migrations/0010_work_deliverables_unique_sha.json pool/migrations/0043_initiative_deliverables.json pool/migrations/0046_deliverable_marks_and_triggers.json pool/migrations/0048_reject_item_deps_cycles.json pool/migrations/0054_direct_db_plan_submit.json pool/migrations/0078_item_deliverable.json pool/sql/ pool/sql/pgmq.sql
 scripts/test_steward_red_main.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0014_impact_tables.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql scripts/git-hermetic.sh
 scripts/test_steward_report.sh: .land/tool/lib/ran.sh bin:lung-queue
 scripts/test_steward_shadow.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql scripts/scoreboard/
-scripts/test_steward_wakes_wire.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql
+scripts/test_steward_wakes_wire.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql pool/task scripts/wt
 scripts/test_stream.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_task.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-protected bin:lung-work scripts/git-hermetic.sh scripts/mock_llm.py scripts/task
 scripts/test_telemetry_backup.sh: .land/tool/lib/ran.sh bin:lung-telemetry
@@ -77,5 +79,5 @@ scripts/test_telemetry_otlp.sh: .land/tool/lib/ran.sh bin:lung-telemetry bin:lun
 scripts/test_telemetry_ship.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_telemetry_trace.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_ui_fixtures.sh: .land/tool/lib/ran.sh ui/STYLEGUIDE.md ui/UX_REVIEW_RUBRIC.md ui/package.json ui/scripts/fixture-shots.mjs ui/src/ ui/src/app.css ui/src/lib/agent-elements/index.ts ui/src/lib/index.ts
-scripts/test_work.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task scripts/validate
+scripts/test_work.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task scripts/validate scripts/wt
 scripts/test_write_stop.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh

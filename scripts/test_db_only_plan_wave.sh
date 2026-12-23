@@ -100,7 +100,8 @@ for m in \
   pool/migrations/0048_reject_item_deps_cycles.json \
   pool/migrations/0054_direct_db_plan_submit.json \
   pool/migrations/0056_task_acceptance.json \
-  pool/migrations/0058_acceptance_dispatch.json
+  pool/migrations/0058_acceptance_dispatch.json \
+  pool/migrations/0078_item_deliverable.json
 do
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | \
     docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "$m failed"
@@ -314,8 +315,9 @@ run_work() {
 }
 
 # 2a. Happy path: submits to public.lung_steward_submit_plan, attaches body.plan, inserts items+deps, advances next_step
+docker exec "$ID" psql -U postgres -d postgres -qtAc "update lung.initiatives set deliverables='[{\"id\":\"output\",\"status\":\"open\",\"done_when\":\"Return ready.\"}]' where initiative_id='$INIT_PW';"
 PLAN_OK=$(jq -cn --arg iid "$INIT_PW" --arg pid "$PROJ" \
-  '{initiative_id:$iid, initiative_slug:"init-pw", project_id:$pid, items:[{slug:"pw-a",title:"PW A",files:["a.lean"],deps:[],priority:1},{slug:"pw-b",title:"PW B",files:["b.lean"],deps:["pw-a"],priority:2}]}')
+  '{initiative_id:$iid, initiative_slug:"init-pw", project_id:$pid, items:[{slug:"pw-a",title:"PW A",deliverable_id:"output",files:["a.lean"],deps:[],priority:1},{slug:"pw-b",title:"PW B",files:["b.lean"],deps:["pw-a"],priority:2}]}')
 claim_pw "plan-pw-0" "$INIT_PW" "init-pw"
 run_work "plan-pw-0" PLAN_JSON="$PLAN_OK" && ran_case || fail "lung-work plan_wave happy path failed: $(cat "$T/out.plan-pw-0")"
 
@@ -326,6 +328,8 @@ run_work "plan-pw-0" PLAN_JSON="$PLAN_OK" && ran_case || fail "lung-work plan_wa
 
 pw_items=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.items where initiative_id = '$INIT_PW' and status = 'ready';")
 pw_deps=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.item_deps d join lung.items i on i.item_id = d.item_id join lung.items dep on dep.item_id = d.depends_on_item_id where d.project_id = '$PROJ' and i.slug = 'pw-b' and dep.slug = 'pw-a';")
+targets=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select slug,deliverable_id from lung.items where initiative_id = '$INIT_PW' order by slug;")
+[ "$targets" = $'pw-a|output\npw-b|' ] || fail "worker changed assignment targets: $targets"
 pw_step=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select next_step from lung.initiatives where initiative_id = '$INIT_PW';")
 [ "$pw_items" = "2" ] && [ "$pw_deps" = "1" ] && [ "$pw_step" = "dispatch_ready" ] && ran_case || \
   fail "DB state mismatch after plan_wave: items=$pw_items deps=$pw_deps step=$pw_step"
