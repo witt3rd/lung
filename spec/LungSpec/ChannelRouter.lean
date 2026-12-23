@@ -208,6 +208,37 @@ example :
       [ { surface := .telegram, channelRef := "tg-1", isMirror := false }
       , { surface := .webUi, channelRef := "ui-1", isMirror := true } ] := by decide +kernel
 
+/-- A channel transport supplies one ordered burst per sender and topic. A
+    command boundary is a separate burst. Never promote quoted text to a command. -/
+structure Incoming where
+  chat : Int
+  topic : Nat
+  sender : Nat
+  forwarded : Bool
+  media : Bool
+  command : Bool
+  deriving DecidableEq, Repr
+
+def Incoming.control (p : Incoming) := p.command && !p.forwarded && !p.media
+
+/-- Within a transport burst, a forward or image and its surrounding comments
+    form one turn. Plain conversation keeps its original turn boundaries. -/
+def incomingTurns (ps : List Incoming) : List (List Incoming) :=
+  if ps.any (fun p => p.forwarded || p.media) then [ps] else ps.map (fun p => [p])
+
+theorem incoming_preserves_order (ps : List Incoming) : (incomingTurns ps).flatten = ps := by
+  unfold incomingTurns
+  split
+  · simp
+  · induction ps <;> simp_all
+
+theorem forwarded_not_control (p : Incoming) (h : p.forwarded = true) : p.control = false := by
+  simp [Incoming.control, h]
+
+example : (Incoming.mk 1 0 2 true false true).control = false := rfl
+example : incomingTurns [⟨1,0,2,false,false,false⟩,⟨1,0,2,true,true,false⟩] =
+    [[⟨1,0,2,false,false,false⟩,⟨1,0,2,true,true,false⟩]] := by decide
+
 end LungSpec.ChannelRouter
 
 end
