@@ -647,7 +647,27 @@ await test('direct_rpc_commands_and_404', async () => {
 
 // 11. Steward Chat views (chat.v1 includes after_seq) & streaming send_chat via broker /v1/openrouter/mint
 await test('steward_chat_views_and_streaming_send_chat', async () => {
-  const fetchUrls = [];
+  const { turns, scope, imagesFor } = await import(pathToFileURL(path.resolve('cloud/channels/telegram/src/turn.ts')).href);
+  const msg = (message_id, fields) => ({chat:{id:42},from:{id:7},message_id,...fields});
+  const forwarded = {forward_origin:{type:'user'},media_group_id:'a'};
+  const parts = [msg(1,{text:'compare'}),msg(2,{...forwarded,caption:'first',photo:[{file_id:'tiny',width:1,height:1},{file_id:'big',width:2,height:2}]}),msg(3,{...forwarded,document:{file_id:'doc',mime_type:'image/png'}}),msg(4,{...forwarded,text:'/new'}),msg(5,{text:'which?'})];
+  const textOf = m=>m.text ?? m.caption ?? '';
+  const batch = turns([...parts].reverse(),textOf);
+  assert.equal(batch.length,1);
+  assert.deepEqual(batch[0].files,['big','doc']);
+  assert.match(batch[0].text,/compare.*first.*image 2.*\/new.*which\?/s);
+  assert.notEqual(scope(parts[0]),scope(msg(1,{message_thread_id:1})));
+  assert.notEqual(scope(parts[0]),scope(msg(1,{from:{id:8}})));
+  assert.equal(turns([parts[1],msg(6,{text:'/new'})],textOf).length,2);
+  assert.equal(turns([parts[0],parts[4]],textOf).length,2);
+  const media = {big:[255,216,255,1],doc:[137,80,78,71,13,10,26,10,1]};
+  const originalFetch = globalThis.fetch;
+  let images;
+  try {
+    globalThis.fetch = async (url,opts) => opts?.body ? Response.json({result:{file_path:'photos/'+JSON.parse(opts.body).file_id}}) : new Response(new Uint8Array(media[url.split('/').at(-1)]));
+    images = await imagesFor(batch[0].files,'https://telegram.invalid','fixture');
+  } finally { globalThis.fetch=originalFetch; }
+  const fetchUrls = [], vision = [];
   const cfg = baseCfg({
     authenticate: async () => ({
       auth_required: true,
@@ -685,7 +705,7 @@ await test('steward_chat_views_and_streaming_send_chat', async () => {
       }
       return { ok: true, data: {} };
     },
-    fetch: async (url) => {
+    fetch: async (url, init) => {
       fetchUrls.push(String(url));
       if (String(url).endsWith('/v1/openrouter/mint')) {
         return new Response(JSON.stringify({ key: 'or-ephemeral', hash: 'h-1' }), { status: 200 });
@@ -694,6 +714,8 @@ await test('steward_chat_views_and_streaming_send_chat', async () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
       if (String(url).endsWith('/chat/completions')) {
+        const content=JSON.parse(init.body).messages.at(-1).content;
+        if (Array.isArray(content)) vision.push(content);
         return new Response(
           JSON.stringify({
             choices: [{ message: { content: 'Checking fleet status…' } }],
@@ -719,13 +741,16 @@ await test('steward_chat_views_and_streaming_send_chat', async () => {
     req('/v1/commands/send_chat', {
       method: 'POST',
       headers: { accept: 'text/event-stream', 'content-type': 'application/json' },
-      body: JSON.stringify({ session_id: 'chat-1', steward: 'steward:fleet', project: 'demo', text: 'hello' })
+      body: JSON.stringify({ session_id: 'chat-1', steward: 'steward:fleet', project: 'demo', text: batch[0].text, images })
     }),
     cfg
   );
   assert.equal(sendRes.status, 200);
   assert.ok((sendRes.headers.get('content-type') || '').includes('text/event-stream'));
   const sseText = await sendRes.text();
+  assert.deepEqual(vision.map(parts=>parts.slice(1).map(x=>x.image_url.url)),[['data:image/jpeg;base64,/9j/AQ==','data:image/png;base64,iVBORw0KGgoB']]);
+  assert.ok(vision[0][0].text.includes(batch[0].text));
+  assert.ok(!sseText.includes('base64,'));
   assert.ok(sseText.includes('"kind":"status"'), 'expected status event in SSE');
   assert.ok(sseText.includes('"kind":"assistant"'), 'expected assistant event in SSE');
   assert.ok(sseText.includes('"kind":"turnEnd"'), 'expected turnEnd event in SSE');

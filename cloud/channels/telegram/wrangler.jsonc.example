@@ -1,7 +1,9 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "lung-telegram-channel",
-  "main": "src/index.ts",
+  "main": "src/worker.ts",
+  "durable_objects": { "bindings": [{ "name": "TELEGRAM_TURNS", "class_name": "TelegramTurns" }] },
+  "migrations": [{ "tag": "telegram-turns-v1", "new_sqlite_classes": ["TelegramTurns"] }],
   "compatibility_date": "2026-11-23",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {

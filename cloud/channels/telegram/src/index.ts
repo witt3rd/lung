@@ -14,11 +14,14 @@
  *      inline keyboard buttons + deep link to `${APP_BASE_URL}/asks/<id>` for file attachments or write-only secrets.
  */
 
+import { accepts, imagesFor, scope, turns, type Part, type Turn } from './turn.ts';
+
 export interface SecretsStoreSecret {
 	get(): Promise<string>;
 }
 
 export interface TelegramAdapterEnv {
+	TELEGRAM_TURNS: { getByName(key: string): { fetch(request: Request): Promise<Response> } };
 	TELEGRAM_BOT_TOKEN?: string | SecretsStoreSecret;
 	TELEGRAM_WEBHOOK_SECRET?: string | SecretsStoreSecret;
 	SUPABASE_URL?: string;
@@ -192,15 +195,7 @@ function messageTextOf(msg: { text?: string; caption?: string; rich_message?: un
 }
 
 interface TelegramUpdate {
-	message?: {
-		message_id: number;
-		message_thread_id?: number;
-		from?: { id: number; username?: string; first_name?: string };
-		chat: { id: number; type: string };
-		text?: string;
-		caption?: string;
-		rich_message?: unknown;
-	};
+	message?: Part;
 	callback_query?: {
 		id: string;
 		from: { id: number; username?: string };
@@ -225,6 +220,7 @@ function isFleetOperator(p: LinkedPrincipal): boolean {
 
 async function handleStewardCommand(
 	question: string,
+	images: string[],
 	msg: NonNullable<TelegramUpdate['message']>,
 	p: LinkedPrincipal,
 	env: TelegramAdapterEnv,
@@ -372,13 +368,13 @@ async function handleStewardCommand(
 				body: JSON.stringify({
 					session_id: sessionId,
 					steward: 'steward:fleet',
-					text: question
+					text: question, images
 				})
 			})
 		: await fetch(`${appBase}/api/ask/sessions/${sessionId}/messages`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ text: groundedPrompt })
+				body: JSON.stringify({ text: groundedPrompt, images })
 			});
 	if (!askRes.ok || !askRes.body) {
 		await tgApi(apiBase, botToken, 'sendMessage', {
@@ -550,7 +546,7 @@ async function handleCallbackQuery(
 }
 
 async function handleTextMessage(
-	msg: NonNullable<TelegramUpdate['message']>,
+	{first: msg, text, files}: Turn,
 	env: TelegramAdapterEnv,
 	botToken: string,
 	supaUrl: string,
@@ -558,7 +554,6 @@ async function handleTextMessage(
 	apiBase: string
 ): Promise<void> {
 	const fromId = msg.from?.id;
-	const text = messageTextOf(msg);
 	if (!fromId || !text) return;
 	const threadOpt = msg.message_thread_id ? { message_thread_id: msg.message_thread_id } : {};
 
@@ -598,10 +593,11 @@ async function handleTextMessage(
 
 	const appBase = (env.APP_BASE_URL ?? '').trim().replace(/\/+$/, '');
 
+	const images = await imagesFor(files, apiBase, botToken);
 	// Role-gated `/steward [question]` for owner/admin/operator fleet oversight
 	if (text === '/steward' || text.startsWith('/steward ') || text.startsWith('/steward@')) {
 		const q = text.replace(/^\/steward(?:@\S+)?\s*/, '').trim();
-		await handleStewardCommand(q, msg, p, env, supaUrl, supaKey, botToken, apiBase, appBase, threadOpt);
+		await handleStewardCommand(q, images, msg, p, env, supaUrl, supaKey, botToken, apiBase, appBase, threadOpt);
 		return;
 	}
 	if (text === '/help') {
@@ -674,7 +670,7 @@ async function handleTextMessage(
 	const askRes = await fetch(`${appBase}/api/ask/sessions/${sessionId}/messages`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ text })
+		body: JSON.stringify({ text, ...(images.length ? {images} : {}) })
 	});
 	if (!askRes.ok || !askRes.body) {
 		if (editId) {
@@ -835,6 +831,22 @@ export async function dispatchPendingAskNotices(env: TelegramAdapterEnv): Promis
 	return { sent, failed };
 }
 
+export async function deliverBatch(messages: Part[], env: TelegramAdapterEnv) {
+	const token = await readSecret(env.TELEGRAM_BOT_TOKEN);
+	const key = await readSecret(env.SUPABASE_SECRET_KEY);
+	const base = (env.TELEGRAM_API_BASE ?? 'https://api.telegram.org').trim();
+	const url = (env.SUPABASE_URL ?? '').trim();
+	if (!token || !key || !url) throw new Error('channel_unconfigured');
+	for (const turn of turns(messages, messageTextOf)) {
+		try { await handleTextMessage(turn, env, token, url, key, base); }
+		catch {
+			await tgApi(base, token, 'sendMessage', {chat_id: turn.first.chat.id,
+				message_thread_id: turn.first.message_thread_id,
+				text: 'I could not process this message or its attachments.'}).catch(() => {});
+		}
+	}
+}
+
 export default {
 	async fetch(request: Request, env: TelegramAdapterEnv): Promise<Response> {
 		const url = new URL(request.url);
@@ -870,8 +882,11 @@ export default {
 			if (!update) return Response.json({ ok: true });
 			if (update.callback_query) {
 				await handleCallbackQuery(update.callback_query, env, botToken, supaUrl, supaKey, apiBase);
-			} else if (messageTextOf(update.message)) {
-				await handleTextMessage(update.message, env, botToken, supaUrl, supaKey, apiBase);
+			} else if (update.message && accepts(update.message)) {
+				if (!env.TELEGRAM_TURNS) return Response.json({error:'batch_store_unconfigured'}, {status:503});
+				return env.TELEGRAM_TURNS.getByName(scope(update.message)).fetch(new Request('https://turn.local/message', {
+					method:'POST', body:JSON.stringify(update.message)
+				}));
 			}
 			return Response.json({ ok: true });
 		}

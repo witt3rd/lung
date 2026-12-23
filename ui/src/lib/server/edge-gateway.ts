@@ -1,5 +1,6 @@
 import { mintLiveKitToken } from './livekit-token.ts';
 import {
+	chatImages,
 	generateChatTitle,
 	runChatTurn,
 	type BlackboardKind,
@@ -1260,6 +1261,9 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			return jsonResp(400, { error: 'bad_request', detail: 'session_id and text are required' });
 		}
 
+		const images = chatImages(body?.images);
+		if (!images) return jsonResp(400, {error:'bad_request', detail:'invalid inline images'});
+
 		// Acquire OpenRouter API key (prefer ephemeral broker key; fallback to direct key)
 		const fx = cfg.fetch ?? globalThis.fetch;
 		let apiKey = (cfg.openrouterApiKey ?? '').trim();
@@ -1355,6 +1359,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 						model,
 						fastModel,
 						priorMessages,
+						images,
 						startSeq,
 						turn,
 						fetch: fx,

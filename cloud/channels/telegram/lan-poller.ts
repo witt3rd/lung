@@ -17,6 +17,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { accepts, imagesFor, quietMs, scope, turns, type Part, type Turn } from './src/turn.ts';
 
 const BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
 const API_BASE = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").trim().replace(/\/+$/, "");
@@ -225,15 +226,7 @@ function messageTextOf(msg: { text?: string; caption?: string; rich_message?: un
 
 interface TgUpdate {
   update_id: number;
-  message?: {
-    message_id: number;
-    message_thread_id?: number;
-    from?: { id: number; username?: string; first_name?: string };
-    chat: { id: number; type: string };
-    text?: string;
-    caption?: string;
-    rich_message?: unknown;
-  };
+  message?: Part;
   callback_query?: {
     id: string;
     from: { id: number };
@@ -292,9 +285,8 @@ async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>): Prom
   }
 }
 
-async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<void> {
+async function handleMessage({first: msg, text: rawText, files}: Turn): Promise<void> {
   const fromId = msg.from?.id;
-  const rawText = messageTextOf(msg);
   if (!fromId || !rawText) return;
   const threadOpt = msg.message_thread_id ? { message_thread_id: msg.message_thread_id } : {};
   const k = keyOf(msg.chat.id, msg.message_thread_id);
@@ -393,6 +385,7 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
     }
   }
 
+  const images = await imagesFor(files, API_BASE, BOT_TOKEN);
   const steward = `steward:${targetProject}`;
   const sessionId = sessionIdOf(msg.chat.id, msg.message_thread_id, targetProject);
 
@@ -440,6 +433,7 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
       steward,
       project: targetProject === "fleet" ? null : targetProject,
       text: prompt,
+      ...(images.length ? {images} : {}),
     }),
   });
   if (!sendRes.ok) {
@@ -575,6 +569,31 @@ async function pollOutboundAsks(): Promise<void> {
   }
 }
 
+const bursts = new Map<string, {parts: Part[]; timer: ReturnType<typeof setTimeout>}>();
+const sending = new Map<string, Promise<void>>();
+function enqueue(msg: Part) {
+  const key = scope(msg);
+  const previous = bursts.get(key);
+  if (previous) clearTimeout(previous.timer);
+  const parts = previous?.parts ?? [];
+  parts.push(msg);
+  const timer = setTimeout(() => {
+    bursts.delete(key);
+    const dialog = keyOf(msg.chat.id, msg.message_thread_id);
+    const job = (sending.get(dialog) ?? Promise.resolve()).then(async () => {
+      for (const turn of turns(parts, messageTextOf)) {
+        try { await handleMessage(turn); }
+        catch {
+          await tg('sendMessage', {chat_id: msg.chat.id, message_thread_id: msg.message_thread_id,
+            text: 'I could not process this message or its attachments.'}).catch(() => {});
+        }
+      }
+    }).finally(() => { if (sending.get(dialog) === job) sending.delete(dialog); });
+    sending.set(dialog, job);
+  }, quietMs);
+  bursts.set(key, {parts, timer});
+}
+
 async function main(): Promise<void> {
   console.log(`telegram-lan-poller starting (gateway=${GATEWAY_URL}, default_project=${DEFAULT_PROJECT})`);
   // Clear any leftover webhook so getUpdates works cleanly
@@ -590,11 +609,12 @@ async function main(): Promise<void> {
     const res = await tg("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "callback_query"] }, 35_000);
     if (res.ok && Array.isArray(res.result)) {
       for (const u of res.result as TgUpdate[]) {
-        offset = Math.max(offset, u.update_id + 1);
+        if (u.update_id < offset) continue;
+        offset = u.update_id + 1;
         if (u.callback_query) {
           void handleCallback(u.callback_query);
-        } else if (messageTextOf(u.message)) {
-          void handleMessage(u.message);
+        } else if (u.message && accepts(u.message)) {
+          enqueue(u.message);
         }
       }
     } else {

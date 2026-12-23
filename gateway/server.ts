@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { generateChatTitle, runChatTurn, type ChatRuntimeEvent } from "../ui/src/lib/server/chat-runtime.ts";
+import { chatImages, generateChatTitle, runChatTurn, type ChatRuntimeEvent } from "../ui/src/lib/server/chat-runtime.ts";
 import { handleLungGateway, type EdgeGatewayConfig } from "../ui/src/lib/server/edge-gateway.ts";
 import crypto from "node:crypto";
 import http from "node:http";
@@ -5749,6 +5749,8 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       }
       const sessionId = b.session_id;
       const steward = b.steward;
+      const images = chatImages(b.images);
+      if (!images) return sendJson(res, 400, headers, { error: 'bad_request', detail: 'invalid inline images' });
 
       if (ik.key) {
         const dup = await checkIdempotency("send_chat", ik.key);
@@ -5859,6 +5861,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
             model,
             fastModel,
             priorMessages,
+            images,
             startSeq,
             turn,
             runReadOnlySql: (sql) => runReadOnlySqlForChat(cfg.lungQueueBin, sql),
@@ -5993,6 +5996,21 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       }
 
       const args = isContinue ? ["chat", "--continue", journalPath, "--message", text] : ["chat", text];
+      const mediaDir = images.length ? await mkdtemp(path.join(os.tmpdir(), 'lung-images-')) : null;
+      if (mediaDir) {
+        try {
+          const flags: string[] = [];
+          for (const [index, url] of images.entries()) {
+            const file = path.join(mediaDir, `image-${index + 1}`);
+            await writeFile(file, Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'), {mode:0o600});
+            flags.push('--image', file);
+          }
+          args.unshift(...flags);
+        } catch (err) {
+          await rm(mediaDir, {recursive:true, force:true});
+          throw err;
+        }
+      }
       const existingOrient = process.env.LUNG_ORIENT_FILES?.trim();
       const childEnv: NodeJS.ProcessEnv = {
         ...process.env,
@@ -6019,6 +6037,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
 
       const doneTurn = async (): Promise<void> => {
         inFlightTurns.delete(sessionId);
+        if (mediaDir) await rm(mediaDir, {recursive:true, force:true}).catch(() => {});
         logStream.end();
         const curMeta = await readSessionMeta(metaPath);
         if (curMeta) {

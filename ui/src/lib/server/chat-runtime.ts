@@ -73,7 +73,19 @@ export interface ChatRuntimeEvent {
 	reason?: string | null;
 }
 
+/** Inline media only. A client cannot ask the gateway to fetch a caller-supplied URL or path. */
+export function chatImages(input: unknown): string[] | null {
+	if (input === undefined) return [];
+	if (!Array.isArray(input)) return null;
+	for (const value of input) {
+		if (typeof value !== 'string' || !/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
+		try { atob(value.slice(value.indexOf(',') + 1)); } catch { return null; }
+	}
+	return input;
+}
+
 export interface ChatRuntimePorts {
+	images?: string[];
 	/** OpenRouter (or OpenAI-compatible) API base URL (default: https://openrouter.ai/api/v1). */
 	apiBase?: string;
 	/** API key for the turn (ephemeral broker-minted key in cloud, or host key on LAN). */
@@ -430,7 +442,10 @@ export async function runChatTurn(
 	const messages: Array<Record<string, unknown>> = [
 		{ role: 'system', content: buildSystemPrompt(profile) },
 		...(ports.priorMessages ?? []).map((m) => ({ role: m.role, content: m.content })),
-		{ role: 'user', content: userText }
+		{ role: 'user', content: ports.images?.length ? [
+			{ type: 'text', text: userText },
+			...ports.images.map(url => ({ type: 'image_url', image_url: {url} }))
+		] : userText }
 	];
 
 	let finalReply = '';
