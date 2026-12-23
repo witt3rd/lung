@@ -87,7 +87,9 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   sendInbox q id body delay := send c q id body delay
   sendPool q id body delay := send c q id body delay
   updateItemStatus pid slug status := execSql c updateItemStatusSql [("project_id", pid), ("slug", slug), ("status", status)]
-  completeInitiative pid initId := execSql c completeInitiativeSql [("project_id", pid), ("initiative_id", initId)]
+  completeInitiative pid initId := do
+    let result ← queryHead c completeInitiativeSql [("project_id", pid), ("initiative_id", initId)]
+    pure (result.map (· == some "t"))
   parkInitiativeNextStep pid initId note := execSql c parkInitiativeNextStepSql [("project_id", pid), ("initiative_id", initId), ("note", note)]
   createRetryItem pid newId initId slug title files priority oldId note :=
     execSql c createRetryItemSql (createRetryItemVars pid newId initId slug title files priority oldId note)

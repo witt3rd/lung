@@ -12,6 +12,7 @@ import LungSpec.StewardRun.Hygiene
 import LungSpec.StewardOnboardWake
 import LungSpec.StewardHygieneWake
 import LungSpec.PlanState
+import LungSpec.PlanningOntology
 import LungSpec.RegisterView
 import LungSpec.StewardWakes
 import LungSpec.ScheduleScore
@@ -460,7 +461,7 @@ def decodeGoalRow (line : String) : Option Health.Goal := do
   pure ⟨id, metric, priority, target⟩
 
 /-- Decode one initiative row from `lung.initiatives` joined with `lung.goals`. -/
-def decodeInitiativeRow (line : String) : Option InitiativeMeta := do
+def decodeInitiativeRow (line : String) : Option (InitiativeMeta × Bool) := do
   let j ← (Json.parse line).toOption
   let initiativeId ← (j.getObjValAs? String "initiative_id").toOption
   let slug ← (j.getObjValAs? String "slug").toOption
@@ -477,7 +478,12 @@ def decodeInitiativeRow (line : String) : Option InitiativeMeta := do
   let goalSlug := strOr j "goal_slug" ""
   let goalTitle := strOr j "goal_title" ""
   let goalPriority := natOr j "goal_priority" 0
-  pure { initiativeId, slug, title, summary, status, nextStep, nextStepNote, priority, goalSlug, goalTitle, goalPriority }
+  -- An explicit empty array is the legacy case. Unknown facts never grant completion.
+  let allows := match j.getObjVal? "deliverables" with
+    | .ok (.arr ds) => ds.all fun d =>
+        ((PlanningOntology.DeliverableStatus.ofWire (strOr d "status" "")).toOption).any (·.isClosed)
+    | _ => false
+  pure ({ initiativeId, slug, title, summary, status, nextStep, nextStepNote, priority, goalSlug, goalTitle, goalPriority }, allows)
 
 /-- Decode one item row from `lung.items` (joined with `item_deps`, `initiatives`, and `goals`). -/
 def decodeItemRow (line : String) : Option ItemMeta := do
@@ -581,11 +587,10 @@ def selectPlanningInitiativesWithRecovery (inis : List InitiativeMeta) (items : 
 def selectPlanningInitiative (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := []) : Option InitiativeMeta :=
   (selectPlanningInitiatives inis items landed [] 1).head?
 
-/-- Whether an initiative has any remaining `ready`, `queued`, or `claimed` items. -/
-def initiativeHasOpenItems (items : List ItemMeta) (initId : String) : Bool :=
-  items.any fun m =>
-    m.initiativeId == initId &&
-    (m.status == "ready" || m.status == "queued" || m.status == "claimed")
+/-- Story 2.2.2: only a known clear checklist and no remaining work permit legacy completion. -/
+def legacyEligible (clearIds : List String) (items : List ItemMeta) (initId : String) : Bool :=
+  StewardPlan.legacyMayComplete (!initId.isEmpty && clearIds.contains initId)
+    (items.filterMap fun m => if m.initiativeId == initId then some m.status else none)
 
 /-- Transient/mechanical block kinds that the steward automatically self-heals with a fresh attempt. -/
 def isMechanicalBlock (kind : String) : Bool :=
@@ -1117,7 +1122,7 @@ structure Ports (m : Type → Type) where
   sendInbox : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
   sendPool : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
   updateItemStatus : String → String → String → m (Except QueueCli.Err Unit)
-  completeInitiative : String → String → m (Except QueueCli.Err Unit)
+  completeInitiative : String → String → m (Except QueueCli.Err Bool)
   parkInitiativeNextStep : String → String → String → m (Except QueueCli.Err Unit)
   createRetryItem : String → String → String → String → String → List String → Nat → String → String → m (Except QueueCli.Err Unit)
   createPlannedItem : String → String → String → String → String → List String → Nat → m (Except QueueCli.Err Unit)
@@ -1656,8 +1661,8 @@ def plannerOutcomeAskToRow (ctx : StewardAskPersist.AskContext) (iniSlug initId 
     threadKey := tkey }
 
 /-- Import typed JSON plans for any freshly landed `plan-*` tasks from `body.plan` or committed git plan file (`docs/plans/<taskId>.json`), returning updated items, updated initiatives, imported task ids, rendered verbal assessments, and any planner-outcome owner asks.
-    When `PlanWaveDoc.toOutcome` is `.emptyWithStatus st reason` (empty `items` with `recommended_status`), sets `next_step = 'none'` and emits one concise Owner Ask instead of re-planning. When `.emptyLegacy` and 0 open items remain, completes the initiative. -/
-def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
+    When `PlanWaveDoc.toOutcome` is `.emptyWithStatus st reason` (empty `items` with `recommended_status`), sets `next_step = 'none'` and emits one concise Owner Ask instead of re-planning. Legacy completion requires an eligible snapshot and storage confirmation. -/
+def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (clearIds : List String)
     (initiatives : List InitiativeMeta) (items : List ItemMeta) (outcomeJsons : List Json) :
     List BlockDigest.Row → List String → List String → List (String × StewardPlan.RecommendedStatus × String) →
     m (Except (String × Nat) (List ItemMeta × List InitiativeMeta × List String × List String × List (String × StewardPlan.RecommendedStatus × String)))
@@ -1703,7 +1708,7 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
               let iniSlug := (initiatives.find? (·.initiativeId == effInitId)).map (·.slug) |>.getD subRes.initiativeSlug
               (inis', recAsks ++ [(if iniSlug.isEmpty then effInitId else iniSlug, st, reason)])
             | .legacyEmpty =>
-              let shouldComplete := effInitId != "" && !initiativeHasOpenItems items' effInitId
+              let shouldComplete := subRes.completed && effInitId == subRes.initiativeId && legacyEligible clearIds items' effInitId
               let inis' := if shouldComplete then
                   initiatives.map fun ini =>
                     if ini.initiativeId == effInitId then { ini with status := "completed", nextStep := "none" } else ini
@@ -1712,7 +1717,7 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
             | .importItems => (initiatives, recAsks)
           let md := renderPlanAssessmentMd doc
           let assessments' := if md.isEmpty then assessments else assessments ++ [md]
-          importLandedPlans p wi initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
+          importLandedPlans p wi clearIds initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
         | .ok none =>
           if doc.items.any (·.deliverableId.isSome) then
             return .error ("lung-steward: bound plan requires migration 0078", QueueCli.exitRefused)
@@ -1735,22 +1740,22 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
                   let iniSlug := (initiatives.find? (·.initiativeId == defaultInitId)).map (·.slug) |>.getD doc.initiativeSlug
                   pure (parkRes, inis', recAsks ++ [(if iniSlug.isEmpty then defaultInitId else iniSlug, st, reason)])
                 | .legacyEmpty =>
-                  let shouldComplete := defaultInitId != "" && !initiativeHasOpenItems items' defaultInitId
-                  let compRes ← if shouldComplete then p.completeInitiative wi.projectId defaultInitId else pure (.ok ())
-                  let inis' := if shouldComplete then
+                  let compRes ← if legacyEligible clearIds items' defaultInitId then
+                      p.completeInitiative wi.projectId defaultInitId else pure (.ok false)
+                  let inis' := if compRes.toOption == some true then
                       initiatives.map fun ini =>
                         if ini.initiativeId == defaultInitId then { ini with status := "completed", nextStep := "none" } else ini
                     else initiatives
-                  pure (compRes, inis', recAsks)
+                  pure (compRes.map (fun _ => ()), inis', recAsks)
                 | .importItems => pure (.ok (), initiatives, recAsks)
               match stepRes with
               | .error e => pure (.error (e.message, e.exit))
               | .ok () =>
                 let md := renderPlanAssessmentMd doc
                 let assessments' := if md.isEmpty then assessments else assessments ++ [md]
-                importLandedPlans p wi initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
+                importLandedPlans p wi clearIds initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
     else
-      importLandedPlans p wi initiatives items outcomeJsons rest imported assessments recAsks
+      importLandedPlans p wi clearIds initiatives items outcomeJsons rest imported assessments recAsks
 
 /-- Persist deduplicated 7-part `lung.asks` rows sequentially, failing closed on any store error. -/
 def persistAsks {m : Type → Type} [Monad m] (p : Ports m) :
@@ -2036,7 +2041,9 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let nowIso := isoNow nowSec
 
   let goals := goalLines.filterMap decodeGoalRow
-  let initiatives := initLines.filterMap decodeInitiativeRow
+  let decodedInits := initLines.filterMap decodeInitiativeRow
+  let initiatives := decodedInits.map Prod.fst
+  let clearIds := decodedInits.filterMap fun (ini, clear) => if clear then some ini.initiativeId else none
   let itemMetas := itemLines.filterMap decodeItemRow
   let askPairs := askLines.filterMap decodeAskRowWithThread
   let asks := askPairs.map (·.1)
@@ -2099,7 +2106,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
         | .error (msg, code) => do p.errLine msg; return code
       let syncedMetas := syncedMetas0.map fun m =>
         if cancelledSlugs.contains m.entry.id then { m with status := "cancelled" } else m
-      let (metas', inits', imps, asms, recAsks) ← match ← importLandedPlans p wi initiatives syncedMetas outcomeJsons freshRows [] [] [] with
+      let (metas', inits', imps, asms, recAsks) ← match ← importLandedPlans p wi clearIds initiatives syncedMetas outcomeJsons freshRows [] [] [] with
         | .ok res => pure res
         | .error (msg, code) => do p.errLine msg; return code
       let delivCount ← match ← recordLandedDeliverables p wi metas' allLanded outcomeJsons freshRows 0 with
@@ -2528,7 +2535,7 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   sendInbox q id _ delay := do modify (· ++ [.sendInbox q id delay]); pure (.ok (some 1))
   sendPool q id _ _ := do modify (· ++ [.sendPool q id]); pure (.ok (some 1))
   updateItemStatus _ slug st := do modify (· ++ [.updateItemStatus slug st]); pure (.ok ())
-  completeInitiative _ initId := do modify (· ++ [.completeInitiative initId]); pure (.ok ())
+  completeInitiative _ initId := do modify (· ++ [.completeInitiative initId]); pure (.ok true)
   parkInitiativeNextStep _ initId note := do modify (· ++ [.parkInitiativeNextStep initId note]); pure (.ok ())
   createRetryItem _ _ _ slug _ _ _ oldId _ := do modify (· ++ [.createRetryItem slug oldId]); pure (.ok ())
   createPlannedItem _ _ initId slug _ _ _ := do modify (· ++ [.createPlannedItem slug initId]); pure (.ok ())
@@ -3205,8 +3212,8 @@ theorem witness_importLandedPlans :
     ]
     let outReport := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", planObj)])]
     let outGitRetry := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
-    let rRep := (importLandedPlans (tracePorts) sampleWakeInput [ini, ini2] [] [outReport] [planRow] [] [] []).run []
-    let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [ini, ini2] [] [outGitRetry] [retryPlanRow] [] [] []).run []
+    let rRep := (importLandedPlans (tracePorts) sampleWakeInput [] [ini, ini2] [] [outReport] [planRow] [] [] []).run []
+    let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [] [ini, ini2] [] [outGitRetry] [retryPlanRow] [] [] []).run []
     (rRep.1.toOption.map (fun (ms, _, imps, asms, _) => (ms.map (fun m => (m.entry.id, m.initiativeId)), imps, asms.length)) = some ([("it-a", "u1"), ("it-b", "u2")], ["plan-init-1-0"], 1)) ∧
     Seen.createPlannedItem "it-a" "u1" ∈ rRep.2 ∧
     Seen.createPlannedItem "it-b" "u2" ∈ rRep.2 ∧
@@ -3215,7 +3222,7 @@ theorem witness_importLandedPlans :
     rMiss.1.toOption.isNone = true := by
   decide +kernel
 
-/-- Witness: `importLandedPlans` automatically completes an initiative (`status = completed`, `next_step = none`) when a landed `plan-*` has `items = []` and 0 remaining `ready`/`queued`/`claimed` items, and does NOT complete it when an open item remains. -/
+/-- Witness: `importLandedPlans` automatically completes an initiative (`status = completed`, `next_step = none`) for a clear checklist without open work, never for an unmet checklist or a queued item. -/
 theorem witness_importLandedPlans_empty_completes :
     let ini1 : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
     let ini2 : InitiativeMeta := ⟨"u2", "init-2", "Init Two", "Build 2", "active", "plan_items", "", 2, "g-1", "Goal One", 0⟩
@@ -3226,8 +3233,10 @@ theorem witness_importLandedPlans_empty_completes :
     let row2 : BlockDigest.Row := ⟨11, "plan-init-2-0", "h1", "landed", "verified", "", 1, 1, 0, 5100⟩
     let out1 := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", emptyPlanObj "init-1")])]
     let out2 := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", emptyPlanObj "init-2")])]
-    let rDone := (importLandedPlans (tracePorts) sampleWakeInput [ini1] [landedItem] [out1] [row1] [] [] []).run []
-    let rOpen := (importLandedPlans (tracePorts) sampleWakeInput [ini2] [openItem] [out2] [row2] [] [] []).run []
+    let rDone := (importLandedPlans (tracePorts) sampleWakeInput ["u1"] [ini1] [landedItem] [out1] [row1] [] [] []).run []
+    let rOpen := (importLandedPlans (tracePorts) sampleWakeInput ["u2"] [ini2] [openItem] [out2] [row2] [] [] []).run []
+    let unmet := (importLandedPlans (tracePorts) sampleWakeInput [] [ini1] [landedItem] [out1] [row1] [] [] []).run []
+    Seen.completeInitiative "u1" ∉ unmet.2 ∧
     Seen.completeInitiative "u1" ∈ rDone.2 ∧
     (rDone.1.toOption.map (fun (_, inis, _, _, _) => inis.map (fun i => (i.status, i.nextStep))) = some [("completed", "none")]) ∧
     Seen.completeInitiative "u2" ∉ rOpen.2 ∧
@@ -3991,7 +4000,7 @@ theorem plannerOutcomeAskToRow_wellFormed (ctx : StewardAskPersist.AskContext)
   let row2 : BlockDigest.Row := ⟨11, "plan-init-2-0", "h1", "landed", "verified", "", 1, 1, 0, 5100⟩
   let out1 := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", planCompletedJ)])]
   let out2 := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", planWaitJ)])]
-  let rImp := (importLandedPlans (tracePorts) sampleWakeInput [ini1, ini2] [] [out1, out2] [row1, row2] [] [] []).run []
+  let rImp := (importLandedPlans (tracePorts) sampleWakeInput ["u1", "u2"] [ini1, ini2] [] [out1, out2] [row1, row2] [] [] []).run []
   let parkedInis := rImp.1.toOption.map (fun (_, inis, _, _, _) => inis) |>.getD []
   let askCtx : StewardAskPersist.AskContext := ⟨"t1", "p1", "s1", "w1"⟩
   let ask1 := plannerOutcomeAskToRow askCtx "init-1" "u1" .completed "All deliverables landed"
@@ -4210,7 +4219,7 @@ theorem witness_importLandedPlans_direct_submit :
       depsInserted := 1
       recommendedStatus := none
     }
-    let res := (importLandedPlans (tracePorts (submitPlanRes := .ok (some subRes))) sampleWakeInput [ini] [] [outReport] [planRow] [] [] []).run []
+    let res := (importLandedPlans (tracePorts (submitPlanRes := .ok (some subRes))) sampleWakeInput [] [ini] [] [outReport] [planRow] [] [] []).run []
     (res.1.toOption.map (fun (ms, _, imps, asms, _) => (ms.map (·.entry.id), imps, asms.length)) = some (["it-a", "it-b"], ["plan-init-1-0"], 1)) ∧
     Seen.submitPlan "u1" 2 ∈ res.2 ∧
     Seen.createPlannedItem "it-a" "u1" ∉ res.2 ∧

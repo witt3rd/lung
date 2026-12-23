@@ -93,7 +93,8 @@ for m in \
   pool/migrations/0046_deliverable_marks_and_triggers.json \
   pool/migrations/0048_reject_item_deps_cycles.json \
   pool/migrations/0054_direct_db_plan_submit.json \
-  pool/migrations/0078_item_deliverable.json
+  pool/migrations/0078_item_deliverable.json \
+  pool/migrations/0079_legacy_completion.json
 do
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | \
     docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "$m failed"
@@ -248,6 +249,38 @@ jq -e --arg sha "$da_sha" '.deliverable_id == "deliv-a" and .verifier_kind == "t
 # 6. Model actor is forbidden from stamping deliverable marks (fails closed at DB boundary)
 rc=0; docker exec "$ID" psql -U postgres -d postgres -qtAc "select public.lung_record_deliverable_mark('$INIT2'::uuid, 'deliv-a', 'tier1_script', 'deliv-a', null, 'verified', 'model', 'bad');" > "$T/mod.out" 2> "$T/mod.err" || rc=$?
 [ "$rc" != 0 ] && grep -q 'never models' "$T/mod.err" && ran_case || fail "model actor was not refused: rc=$rc err=$(cat "$T/mod.err")"
+
+# Legacy empty plan: same compiled wake with and without the submit RPC.
+# No checklist is covered above. A draft independently prevents completion.
+probe_sql() { docker exec -i "$ID" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
+for path in rpc fallback; do
+  if [ "$path" = fallback ]; then
+    probe_sql -c 'alter function public.lung_steward_submit_plan(jsonb,text) rename to held_submit_plan'
+  fi
+  for fixture in unmet draft closed; do
+    slug="probe-$path-$fixture"
+    iid=$(probe_sql <<SQL
+insert into lung.initiatives(initiative_id,project_id,goal_id,slug,title,status,next_step,priority,deliverables)
+values(gen_random_uuid(),'$PROJ','$GOAL','$slug','Completion','active','none',1,
+ jsonb_build_array(jsonb_build_object('id','first','status','landed'),
+                    jsonb_build_object('id','last','status',case when '$fixture'='unmet' then 'open' else 'waived' end)))
+returning initiative_id;
+SQL
+)
+    if [ "$fixture" = draft ]; then
+      probe_sql -c "insert into lung.items(item_id,project_id,initiative_id,slug,title,status) values(gen_random_uuid(),'$PROJ','$iid','$slug','Draft','draft')"
+    fi
+    task="plan-$slug-0"
+    runq send pool "$task" "$(jq -nc --arg pid "$PROJ" --arg init "$slug" '{project:"lung",project_id:$pid,initiative:$init,task_kind:"plan_wave",deps:[],keys:[],needs:[],retries:1}')" >/dev/null
+    claim=$(runq claim pool "$task" 30)
+    runq finish pool "$(jq -er .msg_id <<<"$claim")" "$(jq -er .gen <<<"$claim")" "$(jq -nc --arg id "$iid" '{outcome:"landed",kind:"verified",plan:{initiative_id:$id,items:[]}}')" >/dev/null
+    jq --arg task "$task" '.item_id=$task | .free_slots=0' "$T/wake_done.json" >"$T/probe.json"
+    runs --wake-file "$T/probe.json" || fail "$slug failed"
+    expected=active; if [ "$fixture" = closed ]; then expected=completed; fi
+    actual=$(probe_sql -c "select status from lung.initiatives where initiative_id='$iid'")
+    jq -e '.plans_imported==1' "$T/out" >/dev/null && [ "$actual" = "$expected" ] && ran_case || fail "$slug: expected $expected got $actual"
+  done
+done
 
 # 7. Unreachable Postgres fails closed with exit 3 and empty stdout
 printf '#!/bin/sh\ncat > /dev/null; exit 2\n' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"

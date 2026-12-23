@@ -81,7 +81,7 @@ def selectGoalsSql : String :=
 /-- Parameterised SQL query for active `lung.initiatives` joined with `lung.goals`. -/
 def selectInitiativesSql : String :=
   "select json_build_object('initiative_id', i.initiative_id::text, 'slug', i.slug, 'title', i.title, " ++
-  "'summary', i.summary, 'deliverables', to_jsonb(i)->'deliverables', 'status', i.status, 'next_step', i.next_step, 'next_step_note', i.next_step_note, " ++
+  "'summary', i.summary, 'deliverables', coalesce(to_jsonb(i)->'deliverables','[]'::jsonb), 'status', i.status, 'next_step', i.next_step, 'next_step_note', i.next_step_note, " ++
   "'priority', i.priority, 'goal_slug', coalesce(g.slug, ''), 'goal_title', coalesce(g.title, ''), " ++
   "'goal_priority', coalesce(g.priority, 0))::text " ++
   "from lung.initiatives i left join lung.goals g on g.goal_id = i.goal_id " ++
@@ -171,9 +171,15 @@ def askPersistVars (a : StewardAskPersist.AskPersistRow) : List (String × Strin
 def updateItemStatusSql : String :=
   "with upd as (update lung.items set status = :'status', updated_at = now(), version = version + 1 where project_id = :'project_id'::uuid and slug = :'slug' returning initiative_id) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from upd where initiative_id is not null)"
 
-/-- Parameterised SQL statement for marking an initiative completed. -/
+/-- Recheck the legacy guard at the write and acknowledge only an actual transition.
+    On schemas predating 0043 there is no checklist column. -/
 def completeInitiativeSql : String :=
-  "update lung.initiatives set status = 'completed', next_step = 'none', updated_at = now(), version = version + 1 where project_id = :'project_id'::uuid and initiative_id = :'initiative_id'::uuid and status <> 'completed'"
+  "update lung.initiatives i set status = 'completed', next_step = 'none', updated_at = now(), version = version + 1 " ++
+  "where project_id = :'project_id'::uuid and initiative_id = :'initiative_id'::uuid and status = 'active' " ++
+  "and not exists (select from jsonb_array_elements(to_jsonb(i)->'deliverables') d " ++
+  "where coalesce(d->>'status','open') not in ('landed','waived')) " ++
+  "and not exists (select from lung.items w where w.initiative_id=i.initiative_id " ++
+  "and w.status in ('draft','ready','queued','claimed')) returning true"
 
 /-- Parameterised SQL statement for parking an initiative (`next_step = 'none'`) when a planner returns `items = []` with `recommended_status`. -/
 def parkInitiativeNextStepSql : String :=

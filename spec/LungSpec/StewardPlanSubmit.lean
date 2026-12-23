@@ -287,6 +287,7 @@ structure PlanSubmitResult where
   itemsInserted : Nat
   depsInserted : Nat
   recommendedStatus : Option RecommendedStatus
+  completed : Bool := false
   deriving DecidableEq, Repr
 
 def reqNonEmptyStr (j : Json) (field : String) : Except SubmitRefusal String :=
@@ -332,6 +333,7 @@ def decodePlanSubmitResultJson (j : Json) : Except SubmitRefusal PlanSubmitResul
   pure {
     actor, projectId, initiativeId, initiativeSlug,
     itemsSubmitted, itemsInserted, depsInserted, recommendedStatus
+    completed := (j.getObjValAs? Bool "completed").toOption.getD false
   }
 
 /-- Parse raw `psql` stdout text and decode the `PlanSubmitResult`. -/
