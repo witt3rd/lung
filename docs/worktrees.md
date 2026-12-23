@@ -9,18 +9,18 @@ house rule).
 
 ## The loop
 ```
-scripts/wt switch -c agent/<task>   # new branch + worktree; the post-start hook copies the .lake build cache
+scripts/wt switch -c agent/<task>   # new branch + worktree; pre-start seeds traced build artifacts
 cd ~/src/witt3rd/lung.wt/agent-<task>
 ...edit, build, commit small...
 scripts/land-direct                 # commits land direct to main (docs/decisions/0012-land-direct.md); no branch is pushed, no PR is opened
 scripts/wt list                     # every worktree with its status
 scripts/wt remove                   # abandon one (never destructive without consent)
 ```
-`.config/wt.toml` holds the hooks, `.worktreeinclude` the cache to copy.
+`.config/wt.toml` runs the existing `.land/land.d/prepare` hook synchronously. A second call by the worker skips populated directories. A missing warm snapshot leaves a cold build; Lake still validates dependencies.
 
 | Hook | What lung runs | Why |
 |---|---|---|
-| `post-start` | `wt step copy-ignored` | `.lake/` is copied (reflinked where the filesystem allows): a new worktree builds in seconds, not minutes |
+| `pre-start` | `.land/land.d/prepare` | Seed root and vendored build directories from one host snapshot. Never race a background copy of the primary checkout or copy its path-dependent Lake configuration. |
 | `pre-merge` | `scripts/tier1.sh` | on the `scripts/wt merge` path nothing reaches main without Tier 1; a failure aborts the merge (`scripts/land-direct` runs Tier 1 itself) |
 | `post-merge` | `scripts/tier2.sh` (background, on main) | the slow independent re-check; a failure on main means revert, then fix in a worktree: `scripts/tier2-revert.sh <sha>` re-runs the failing step on that commit in a scratch worktree, then on main's tip (a later commit fixed it: nothing is reverted), bisects the first bad commit and, only for a commit that is still the cause, pushes `revert/tier2-<sha>` and opens a revert pull request that a person (or the CI `watchdog` job, `scripts/tier2-watchdog.sh`) merges on GitHub: no lung lander takes part, and no work lands through it (`--dry-run` stops before the push); runs are serial (one at a time: overlapping runs hide which merge broke main) and a later commit is not judged while the halt ref is set. The halt is opt-in and is not a gate: with `TIER2_HALT=1` a failure also pushes the ref `halt/tier2`, `scripts/tier2-revert.sh --halted` reports it (exit 1 = halted) and `--clear` deletes it once main is green. The halt ref and the watchdog's `tier2-freeze` marker are read by no lander (decision 0020: the owner's `--hold` is the only stop) |
 
