@@ -130,7 +130,7 @@ def checkBudget (allowance fuse : String) : Except Refusal Unit :=
   | some a, some f => if 0 < a ∧ a ≤ f then .ok () else .error (.badBudget allowance fuse)
   | _, _ => .error (.badBudget allowance fuse)
 
-/-- **Resolve per-task + class + host budgets**, enforcing `0 < allowance ≤ fuse` in picodollars.
+/-- **Candidate, not spending authority.** Resolve per-task + class + host budgets, enforcing `0 < allowance ≤ fuse` in picodollars.
 Precedence: item `allowance_usd` / `fuse_usd` > class `allowance_usd` / `fuse_usd` > host `orchestrate_allowance_usd` / `orchestrate_fuse_usd`.
 When no soft allowance is configured anywhere, it falls back to the resolved fuse (preserving legacy profiles). -/
 def budgetOf (item prof : Json) (cls : Option String) : Except Refusal (String × String) := do
@@ -774,5 +774,57 @@ theorem budgetOf_witness :
       simp [checkBudget, h1, h2])
   · rfl
   · rfl
+
+/-- Pool deliveries 7836/7837: a task names a smaller fuse, never a grant to
+    raise the routed operator ceiling. Budgeted tasks use the supplied class or
+    project default rather than paying a separate classifier before admission. -/
+def hasTaskBudget (item : Json) : Bool :=
+  (item.getObjVal? "allowance_usd").isOk || (item.getObjVal? "fuse_usd").isOk
+
+/-- The same authorized profile supplies the orchestrator, broker and agent.
+    A present null is not permission to fall back to a larger default. -/
+def profileForTask (item prof : Json) (cls : Option String) : Except Refusal WorkEnv.Profile := do
+  let p ← profileOfClass prof cls
+  if (item.getObjVal? "fuse_usd").toOption == some .null || (item.getObjVal? "allowance_usd").toOption == some .null then
+    throw (.wrongType "task budget")
+  let (a, f) ← budgetOf item prof cls
+  let _ ← checkBudget f p.fuseUsd
+  return { p with allowanceUsd := a, fuseUsd := f }
+
+/-- An accepted launch uses the resolved pair verbatim, and even explicit
+    item values cannot authorize exposure above the operator's routed fuse. -/
+theorem profileForTask_bound (item prof : Json) (cls : Option String) (p : WorkEnv.Profile)
+    (h : profileForTask item prof cls = .ok p) :
+    budgetOf item prof cls = .ok (p.allowanceUsd, p.fuseUsd) ∧
+    ∃ op f cap, profileOfClass prof cls = .ok op ∧ WorkPrompt.picoOfUsd p.fuseUsd = some f ∧
+      WorkPrompt.picoOfUsd op.fuseUsd = some cap ∧ 0 < f ∧ f ≤ cap := by
+  unfold profileForTask at h
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
+  split at h
+  · cases h
+  · rename_i op hop
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i pair hp
+        cases pair with
+        | mk a f =>
+          split at h
+          · cases h
+          · rename_i _ hc
+            cases h
+            obtain ⟨x,y,hx,hy,pos,le⟩ := checkBudget_ok _ _ hc
+            exact ⟨hp, op, x, y, hop, hx, hy, pos, le⟩
+
+private def taskBudgetSample (f : String) := Json.mkObj
+  [("allowance_usd", .str "0.40"), ("fuse_usd", .str f)]
+
+private def operatorSample := Json.mkObj [("model", .str "m"), ("calls_per_hour", (60 : Nat)),
+  ("verify_rounds", (6 : Nat)), ("orchestrate_fuse_usd", .str "25")]
+
+example : (profileForTask (taskBudgetSample "0.75") operatorSample none).toOption.map
+    (fun p => (p.allowanceUsd, p.fuseUsd)) = some ("0.40", "0.75") := by decide +kernel
+example : (profileForTask (taskBudgetSample "25.01") operatorSample none).isOk = false := by decide +kernel
 
 end LungSpec.WorkProfile
