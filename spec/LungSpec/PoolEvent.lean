@@ -222,6 +222,21 @@ theorem stagedReport_has_stages (m : SMap Json) (a b c : Nat) (t : Option String
 
 example : Stages.ofBody (stagedReport (.obj ∅) 1000 0 2000 none) = some (Stages.ofRun 1000 0 2000 (spansOfText "")) := stagedReport_has_stages _ _ _ _ _
 
+/-- Story 2.4.1, message 7864: a direct report runs the agent without an
+    orchestrator trace. Its process interval is the single agent span. -/
+def directReport (report : Json) (setupMs agentMs cleanupMs : Nat) : Json :=
+  Stages.into report (Stages.ofRun setupMs 0 cleanupMs [("runAgent", agentMs)])
+
+theorem directReport_stages (m : SMap Json) (setup agent cleanup : Nat) :
+    Stages.ofBody (directReport (.obj m) setup agent cleanup) =
+      some (Stages.ofMs setup 0 agent 0 0 cleanup) := by
+  unfold directReport
+  rw [Stages.into_get]
+  simp [Stages.ofRun, spanMs]
+
+example : Stages.ofBody (directReport (.obj ∅) 1200 29000 0) =
+    some ⟨1, 0, 29, 0, 0, 0, none⟩ := by decide +kernel
+
 /-- The members the stages add to an event: the one `stagesS`, or nothing when the worker reported none. -/
 def stageFields : Option Stages → List (String × Json)
   | some s => [("stagesS", s.toJson)]
