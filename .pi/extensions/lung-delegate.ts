@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -13,7 +13,7 @@ interface PendingTask {
   itemId: string;
   project: string;
   question: string;
-  poolTask: string;
+  sessionId: string;
 }
 
 function shellEnvSnippet(): string {
@@ -53,7 +53,10 @@ async function pollResult(poolTask: string, itemId: string): Promise<string | nu
 }
 
 export default function (pi: ExtensionAPI) {
+  const lungRoot = process.env.LUNG_REPO || resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "..");
+  const poolTask = join(lungRoot, "pool", "task");
   const pending = new Map<string, PendingTask>();
+  let generation = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
   let checking = false;
 
@@ -71,10 +74,9 @@ export default function (pi: ExtensionAPI) {
       checking = true;
       try {
         for (const [itemId, task] of Array.from(pending.entries())) {
-          const raw = await pollResult(task.poolTask, itemId);
-          if (raw === null) continue;
-          pending.delete(itemId);
-          if (pending.size === 0) stopTimer();
+          if (pending.get(itemId) !== task) continue;
+          const raw = await pollResult(poolTask, itemId);
+          if (raw === null || pending.get(itemId) !== task) continue;
           pi.sendMessage(
             {
               customType: "lung-worker-result",
@@ -84,10 +86,12 @@ export default function (pi: ExtensionAPI) {
                 `Outcome JSON:\n\`\`\`json\n${raw}\n\`\`\`\n\n` +
                 `Summarize the worker's findings (including source revision/citations or explicit failure reason) for the user.`,
               display: true,
-              details: { itemId, project: task.project, raw },
+              details: { itemId, project: task.project, sessionId: task.sessionId, raw },
             },
             { triggerTurn: true, deliverAs: "followUp" },
           );
+          pending.delete(itemId);
+          if (pending.size === 0) stopTimer();
         }
       } catch {
         // Keep pending on transient DB error; next tick will retry.
@@ -97,10 +101,35 @@ export default function (pi: ExtensionAPI) {
     }, 5_000);
   };
 
-  pi.on("session_shutdown", async () => {
+  function reset() {
+    generation++;
     stopTimer();
     pending.clear();
-  });
+  }
+
+  // Pi's active branch owns the submission receipts and delivered messages.
+  // A fork can inherit entries, but must not inherit another session's work.
+  function restore(ctx: ExtensionContext) {
+    reset();
+    const sessionId = ctx.sessionManager.getSessionId();
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type === "custom_message" && entry.customType === "lung-worker-result") {
+        const receipt = entry.details as Partial<PendingTask> | undefined;
+        if (receipt?.sessionId === sessionId && typeof receipt.itemId === "string") pending.delete(receipt.itemId);
+      } else if (entry.type === "message" && entry.message.role === "toolResult" && !entry.message.isError) {
+        const { toolName, details } = entry.message;
+        if (toolName !== "lung_ask_worker" && toolName !== "lung_delegate_task") continue;
+        const task = details as Partial<PendingTask> | undefined;
+        if (task?.sessionId !== sessionId || typeof task.itemId !== "string" || !task.itemId ||
+            typeof task.project !== "string" || typeof task.question !== "string") continue;
+        pending.set(task.itemId, { itemId: task.itemId, project: task.project, question: task.question, sessionId });
+      }
+    }
+    if (pending.size) ensureTimer();
+  }
+  pi.on("session_start", (_event, ctx) => restore(ctx));
+  pi.on("session_tree", (_event, ctx) => restore(ctx));
+  pi.on("session_shutdown", reset);
 
   pi.registerTool({
     name: "lung_ask_worker",
@@ -116,16 +145,18 @@ export default function (pi: ExtensionAPI) {
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const project = (params.project?.trim() || basename(ctx.cwd)).replace(/[^A-Za-z0-9._-]/g, "");
       if (!project) throw new Error("Could not determine project slug.");
-      const lungRoot =
-        process.env.LUNG_REPO || resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "..");
-      const poolTask = join(lungRoot, "pool", "task");
+      const start = generation;
+      const sessionId = ctx.sessionManager.getSessionId();
       const projectId = await resolveProjectId(project);
       const hex = randomBytes(3).toString("hex");
       const itemId = `ask-${project}-${hex}`;
 
       await submitReport(poolTask, project, projectId, itemId, params.question);
-      pending.set(itemId, { itemId, project, question: params.question, poolTask });
-      ensureTimer();
+      const task = { itemId, project, question: params.question, sessionId };
+      if (generation === start) {
+        pending.set(itemId, task);
+        ensureTimer();
+      }
 
       return {
         content: [
@@ -134,7 +165,7 @@ export default function (pi: ExtensionAPI) {
             text: `Delegated \`${itemId}\` to the Lung pool for project \`${project}\`. You can continue talking; the worker's result will be delivered automatically when ready.`,
           },
         ],
-        details: { itemId, project, projectId },
+        details: { ...task, projectId },
       };
     },
   });
@@ -157,9 +188,8 @@ export default function (pi: ExtensionAPI) {
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const project = (params.project?.trim() || basename(ctx.cwd)).replace(/[^A-Za-z0-9._-]/g, "");
       if (!project) throw new Error("Could not determine project slug.");
-      const lungRoot =
-        process.env.LUNG_REPO || resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "..");
-      const poolTask = join(lungRoot, "pool", "task");
+      const start = generation;
+      const sessionId = ctx.sessionManager.getSessionId();
       const args = [project, params.intent, "--done-when", params.done_when];
       if (params.files?.trim()) args.push("--files", params.files.trim());
 
@@ -167,8 +197,11 @@ export default function (pi: ExtensionAPI) {
       const itemId = stdout.trim();
       if (!itemId) throw new Error("pool/task returned no item id");
 
-      pending.set(itemId, { itemId, project, question: params.intent, poolTask });
-      ensureTimer();
+      const task = { itemId, project, question: params.intent, sessionId };
+      if (generation === start) {
+        pending.set(itemId, task);
+        ensureTimer();
+      }
 
       return {
         content: [
@@ -177,7 +210,7 @@ export default function (pi: ExtensionAPI) {
             text: `Delegated task \`${itemId}\` to the Lung pool for project \`${project}\`. You can continue talking; the landed result or failure will be delivered automatically when ready.`,
           },
         ],
-        details: { itemId, project },
+        details: task,
       };
     },
   });
