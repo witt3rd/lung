@@ -26,10 +26,6 @@ open LungSpec.StewardRun.PlanWave (CommitMeta parseCommitMeta)
 private def queryRows (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err (List String)) := do
   pure ((← run c sql vars).map LungSpec.QueueCli.rows)
 
-private def gitShowAt (repo rev relPath : String) : IO (Option String) := do
-  let out ← IO.Process.output { cmd := "git", args := #["-C", repo, "show", s!"{rev}:{relPath}"] }
-  pure (if out.exitCode == 0 then some out.stdout else none)
-
 private def gitFetch (repo : String) : IO Unit :=
   discard <| IO.Process.output { cmd := "git", args := #["-C", repo, "fetch", "origin", "main"] }
 
@@ -98,8 +94,6 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   addPlannedItemDep pid itemSlug depSlug := execSql c addPlannedItemDepSql [("project_id", pid), ("item_slug", itemSlug), ("dep_slug", depSlug)]
   submitPlan call :=
     decodePlanSubmitHead <$> queryHeadIfProc c submitPlanProcSig LungSpec.StewardPlanSubmit.submitPlanSql (LungSpec.StewardPlanSubmit.submitPlanVars call)
-  readPlanFile projSlug shaOpt relPath :=
-    readPlanFromReposM (fun p => System.FilePath.pathExists p) gitShowAt gitFetch relPath (gitRevCandidates shaOpt) (repoCandidates profJson home projSlug)
   readCommitMeta projSlug sha :=
     readCommitMetaFromReposM (fun p => System.FilePath.pathExists p) readCommitMetaFromRepo gitFetch sha (repoCandidates profJson home projSlug)
   recordDeliverable wd := execSql c recordDeliverableSql (recordDeliverableVars wd)

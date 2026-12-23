@@ -3,7 +3,7 @@ module
 public import LeanJson.Compat
 public import LungSpec.StewardPlanSubmit
 
-/-! # LungSpec.PlanWaveSubmit: direct-DB `plan_wave` submission & outcome `body.plan` contract (I-25)
+/-! # LungSpec.PlanWaveSubmit: direct-DB `plan_wave` submission & worker report contract (I-25)
 
 STATUS: unwired (branch by abstraction, decision 0081; `impl/Lung/WorkMain.lean` wires it in a follow-up change).
 
@@ -19,14 +19,14 @@ a git commit or `land-direct` round-trip:
      with `actor := "plan_wave"`.
    - Fails closed on non-object JSON, missing/non-array `items`, invalid `recommended_status`,
      empty/duplicate item slugs, empty item titles, or empty/self dependencies.
-3. **Outcome `body.plan` attachment (`attachPlan`, `planOfReport`, `attachPlanOpt`)**:
-   - Attaches the submitted plan JSON object at `"plan"` on the worker's report object (which
-     `StewardRun.extractOutcomePlanInfo` reads from `body.plan`), preserving all other keys.
+3. **Worker report attachment (`attachPlan`, `planOfReport`, `attachPlanOpt`)**:
+   - The report includes the submitted plan for diagnostics. The dispatcher need not
+     copy it to the queue outcome: the steward reads committed items and dependencies.
 4. **Direct-DB submission disposition (`planWaveFailReport`, `decidePlanWaveEnd`)**:
    - When the orchestrator did not land, never submits and passes the report through unchanged.
    - When the orchestrator landed in `directPlanSubmit` mode, requires both a valid plan and
      a successful `public.lung_steward_submit_plan` result; on any error, fails closed with a
-     `blocked` (`runFailed`) report and `landed = null`; on success, attaches `body.plan`.
+     `blocked` (`runFailed`) report and `landed = null`; on success, attaches the plan to the report.
 
 Generic: no host, project, person, or vendor is named; everything is data.
 Every conditional theorem has a concrete non-vacuity `example` witness beside it. -/
@@ -216,7 +216,7 @@ def buildSubmitCall (defaultInitId defaultInitSlug defaultProjectId defaultProje
     | .error r => .error (.submitValidation r)
 
 /-- Parse raw JSON text and build a validated `PlanSubmitCall`, returning both the parsed `Json`
-    (for `body.plan`) and the validated call (for `public.lung_steward_submit_plan`). -/
+    (for the worker report) and the validated call (for `public.lung_steward_submit_plan`). -/
 def parseAndBuildSubmitCall (defaultInitId defaultInitSlug defaultProjectId defaultProjectSlug raw : String) :
     Except PlanWaveRefusal (Json × PlanSubmitCall) :=
   match Json.parse raw with
@@ -296,16 +296,16 @@ example :
     | .ok call => call.actor == "plan_wave" && call.items.length == 1
     | .error _ => false) = true := rfl
 
-/-! ## Outcome `body.plan` Attachment -/
+/-! ## Worker report attachment -/
 
-/-- Attach `"plan"` to a report JSON object (for `body.plan` in `lung.outcomes`).
+/-- Attach `"plan"` to the worker report JSON object.
     Non-object reports are returned unchanged. -/
 def attachPlan (report : Json) (plan : Json) : Json :=
   match report with
   | .obj m => .obj (m.insert "plan" plan)
   | other => other
 
-/-- Read `"plan"` from a report JSON object when it is a JSON object (matching `StewardRun.extractOutcomePlanInfo`). -/
+/-- Read `"plan"` from a report JSON object when it is a JSON object. -/
 def planOfReport (report : Json) : Option Json :=
   match report.getObjVal? "plan" with
   | .ok pj@(.obj _) => some pj
@@ -354,7 +354,7 @@ def planWaveFailReport (report : Json) (reason : String) : Json :=
 inductive PlanWaveDisposition where
   /-- Orchestrator did not land; report passed through unchanged without DB submission. -/
   | notLanded (report : Json)
-  /-- Plan validated and submitted to `public.lung_steward_submit_plan`; `body.plan` attached. -/
+  /-- Plan validated and submitted to `public.lung_steward_submit_plan`; plan attached to the report. -/
   | submitted (report : Json) (result : PlanSubmitResult)
   /-- Plan missing/invalid or DB RPC failed; failed closed with `blocked(runFailed)` and `landed = null`. -/
   | failedClosed (report : Json) (refusal : PlanWaveRefusal)
@@ -367,7 +367,7 @@ def PlanWaveDisposition.report : PlanWaveDisposition → Json
 
 /-- Pure decision for `plan_wave` post-orchestration in `lung-work`:
     - If `landed = false`, never submits and keeps `report` unchanged.
-    - If `landed = true`, requires `submitRes = .ok (planJson, res)` and attaches `planJson` as `body.plan`;
+    - If `landed = true`, requires `submitRes = .ok (planJson, res)` and attaches `planJson` to the report;
       any `.error refusal` fails closed with `planWaveFailReport`. -/
 def decidePlanWaveEnd (landed : Bool) (report : Json)
     (submitRes : Except PlanWaveRefusal (Json × PlanSubmitResult)) : PlanWaveDisposition :=

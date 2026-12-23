@@ -795,39 +795,6 @@ def repoCandidates (prof : Json) (home projSlug : String) : List String :=
   let fromHome := if home.isEmpty then [] else [s!"{home}/repos/{projSlug}"]
   fromProf ++ fromHome ++ ["."]
 
-/-- Candidate git revisions to inspect for a landed planning commit. -/
-def gitRevCandidates (shaOpt : Option String) : List String :=
-  match shaOpt with
-  | some s => if s.isEmpty then ["origin/main", "HEAD"] else [s, "origin/main", "HEAD"]
-  | none => ["origin/main", "HEAD"]
-
-/-- Return the first `some` result from applying `f` to `xs` in order. -/
-def findFirstSomeM {m : Type → Type} [Monad m] {α β : Type} (f : α → m (Option β)) : List α → m (Option β)
-  | [] => pure none
-  | x :: xs => do
-    match ← f x with
-    | some b => pure (some b)
-    | none => findFirstSomeM f xs
-
-/-- Read a committed plan file from the first existing repository in `repos`, fetching once on a miss. -/
-def readPlanFromReposM {m : Type → Type} [Monad m]
-    (pathExists : String → m Bool)
-    (gitShowAt : String → String → String → m (Option String))
-    (gitFetch : String → m Unit)
-    (relPath : String) (revs : List String) : List String → m (Except String (Option String))
-  | [] => pure (.ok none)
-  | repo :: rest => do
-    if !(← pathExists repo) then
-      readPlanFromReposM pathExists gitShowAt gitFetch relPath revs rest
-    else
-      match ← findFirstSomeM (fun rev => gitShowAt repo rev relPath) revs with
-      | some txt => pure (.ok (some txt))
-      | none => do
-        gitFetch repo
-        match ← findFirstSomeM (fun rev => gitShowAt repo rev relPath) revs with
-        | some txt => pure (.ok (some txt))
-        | none => readPlanFromReposM pathExists gitShowAt gitFetch relPath revs rest
-
 /-- Read commit metadata for `sha` from the first existing repository in `repos`, fetching once on a miss. -/
 def readCommitMetaFromReposM {m : Type → Type} [Monad m]
     (pathExists : String → m Bool)
@@ -905,8 +872,7 @@ def initiativeWaveDecision (items : List ItemMeta) (allOutcomeIds : List String)
 
 /-- Encode a planning task pool body for `ini` for DB-only plan submission (`task_kind = "plan_wave"`):
     instructs the worker to write the typed JSON plan at `docs/plans/<taskId>.json` in the worktree without
-    committing or landing to git (the harness submits it directly to `public.lung_steward_submit_plan` and
-    attaches `body.plan` to the outcome, skipping `git commit` and `land-direct`).
+    committing or landing to git. The harness submits it directly to `public.lung_steward_submit_plan`.
     When `wiringOnly = true` (auto-recovery from spec-only spin), prepends an explicit runtime/product wiring directive. -/
 def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo : String)
     (wiringOnly : Bool := false) (deadlockedPairs : List DeadlockedPair := []) : Json :=
@@ -926,7 +892,7 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Act as a tech lead: see the big picture (Goal, Key Results, open deliverables, and repo/external constraints), then slice, dice, and schedule the work into whatever parallel DAG shape (top-down, bottom-up, horizontal, vertical, or hybrid) maximizes swarm development velocity across disjoint files with minimal blocking deps. " ++
-    s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
+    s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan {planPath} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
@@ -977,7 +943,7 @@ def encodeDecomposePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (item : 
     s!"AUTO-DECOMPOSE OVERSIZED BLOCKED ITEM '{item.entry.id}' (block_kind={blockKind}, files=[{filesStr}], deps=[{depsStr}]): " ++
     splitGuidance ++
     s!"Preserve initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}'). " ++
-    "DB-only plan wave: leave the JSON file in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome."
+    "DB-only plan wave: leave the JSON file in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan for dispatch from the database."
   let doneWhen := s!"Typed JSON decomposition plan {planPath} written for DB-only submission for {item.entry.id} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
@@ -1125,7 +1091,6 @@ structure Ports (m : Type → Type) where
   createPlannedItem : String → String → String → String → String → List String → Nat → m (Except QueueCli.Err Unit)
   addPlannedItemDep : String → String → String → m (Except QueueCli.Err Unit)
   submitPlan : StewardPlanSubmit.PlanSubmitCall → m (Except QueueCli.Err (Option StewardPlanSubmit.PlanSubmitResult))
-  readPlanFile : String → Option String → String → m (Except String (Option String))
   readCommitMeta : String → String → m (Except String (Option CommitMeta))
   recordDeliverable : WorkDeliverable → m (Except QueueCli.Err Unit)
   recordIncident : String → String → String → String → Nat → String → m (Except QueueCli.Err Unit)
@@ -1657,7 +1622,8 @@ def plannerOutcomeAskToRow (ctx : StewardAskPersist.AskContext) (iniSlug initId 
     priorityRank := 1
     threadKey := tkey }
 
-/-- Import typed JSON plans for any freshly landed `plan-*` tasks from `body.plan` or committed git plan file (`docs/plans/<taskId>.json`), returning updated items, updated initiatives, imported task ids, rendered verbal assessments, and any planner-outcome owner asks.
+/-- Import explicit inline DB plans only. A direct submission already populated
+    the initiative and item rows; its receipt must not resubmit or complete anything.
     When `PlanWaveDoc.toOutcome` is `.emptyWithStatus st reason` (empty `items` with `recommended_status`), sets `next_step = 'none'` and emits one concise Owner Ask instead of re-planning. Legacy completion requires an eligible snapshot and storage confirmation. -/
 def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (clearIds : List String)
     (initiatives : List InitiativeMeta) (items : List ItemMeta) (outcomeJsons : List Json) :
@@ -1666,15 +1632,8 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
   | [], imported, assessments, recAsks => pure (.ok (items, initiatives, imported, assessments, recAsks))
   | r :: rest, imported, assessments, recAsks => do
     if BlockDigest.isLanded r && isPlanTaskId r.id then
-      let (planJsonOpt, shaOpt) := extractOutcomePlanInfo outcomeJsons r.msgId
-      let docRes ← match planJsonOpt with
-        | some pj => pure (decodePlanWaveJson pj)
-        | none => do
-          let projSlug := stewardProjectSlug wi.wake.steward
-          match ← p.readPlanFile projSlug shaOpt (planFilePath r.id) with
-          | .error msg => pure (.error s!"readPlanFile {r.id}: {msg}")
-          | .ok none => pure (.error s!"missing plan file {planFilePath r.id} for landed {r.id}")
-          | .ok (some raw) => pure (decodePlanWave raw)
+      let some docRes := (inlinePlan outcomeJsons r.msgId).map decodePlanWaveJson
+        | return ← importLandedPlans p wi clearIds initiatives items outcomeJsons rest imported assessments recAsks
       match docRes with
       | .error msg => pure (.error (s!"lung-steward: plan import {r.id}: {msg}", QueueCli.exitRefused))
       | .ok doc =>
@@ -2016,6 +1975,11 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let goalLines ← match ← p.queryGoals wi.projectId with
     | .ok ls => pure ls
     | .error e => do p.errLine e.message; return e.exit
+  -- A plan submission commits before its receipt. Read receipts first so a
+  -- concurrent submission cannot advance the cursor past unseen item rows.
+  let outcomeLines ← match ← p.outcomes wi.poolQueue with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
   let initLines ← match ← p.queryInitiatives wi.projectId with
     | .ok ls => pure ls
     | .error e => do p.errLine e.message; return e.exit
@@ -2032,9 +1996,6 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     | .ok ls => pure ls
     | .error e => do p.errLine e.message; return e.exit
   let snapLines ← match ← p.snapshot wi.poolQueue with
-    | .ok ls => pure ls
-    | .error e => do p.errLine e.message; return e.exit
-  let outcomeLines ← match ← p.outcomes wi.poolQueue with
     | .ok ls => pure ls
     | .error e => do p.errLine e.message; return e.exit
   -- A wake may supply window accounting but never authorizes a per-job fuse.
@@ -2506,7 +2467,6 @@ inductive Seen where
   | createPlannedItem (slug initId : String)
   | addPlannedItemDep (slug depSlug : String)
   | submitPlan (initiativeId : String) (itemCount : Nat)
-  | readPlanFile (proj : String) (sha : Option String) (path : String)
   | readCommitMeta (proj sha : String)
   | recordDeliverable (sha : String) (unlocked : List String)
   | recordIncident (patternKey itemId : String)
@@ -2542,7 +2502,6 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
     (outRes : Except QueueCli.Err (List String) := .ok [])
     (budgetRes : Except QueueCli.Err (Option String) := .ok none)
     (freeSlotsRes : Except QueueCli.Err (Option String) := .ok none)
-    (planFileRes : Except String (Option String) := .ok none)
     (commitMetaRes : Except String (Option CommitMeta) := .ok none)
     (comparedRes : Except QueueCli.Err (List String) := .ok [])
     (shadowGateArgsRes : Except String (Option StewardShadowGateArgs) := .ok none)
@@ -2579,7 +2538,6 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   createPlannedItem _ _ initId slug _ _ _ := do modify (· ++ [.createPlannedItem slug initId]); pure (.ok ())
   addPlannedItemDep _ slug depSlug := do modify (· ++ [.addPlannedItemDep slug depSlug]); pure (.ok ())
   submitPlan call := do modify (· ++ [.submitPlan call.initiativeId call.items.length]); pure submitPlanRes
-  readPlanFile proj sha path := do modify (· ++ [.readPlanFile proj sha path]); pure planFileRes
   readCommitMeta proj sha := do modify (· ++ [.readCommitMeta proj sha]); pure commitMetaRes
   recordDeliverable wd := do modify (· ++ [.recordDeliverable wd.commitSha wd.unlockedItems]); pure (.ok ())
   recordIncident _ pat _ _ _ itemId := do modify (· ++ [.recordIncident pat itemId]); pure (.ok ())
@@ -3125,7 +3083,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
               s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
               s!"Act as a tech lead: see the big picture (Goal, Key Results, open deliverables, and repo/external constraints), then slice, dice, and schedule the work into whatever parallel DAG shape (top-down, bottom-up, horizontal, vertical, or hybrid) maximizes swarm development velocity across disjoint files with minimal blocking deps. " ++
-              s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planFilePath taskId}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
+              s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planFilePath taskId}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan) with schema " ++
               "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
           , doneWhen := s!"Typed JSON plan {planFilePath taskId} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
           , files := some (planFilePath taskId)
@@ -3142,7 +3100,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Act as a tech lead: see the big picture (Goal, Key Results, open deliverables, and repo/external constraints), then slice, dice, and schedule the work into whatever parallel DAG shape (top-down, bottom-up, horizontal, vertical, or hybrid) maximizes swarm development velocity across disjoint files with minimal blocking deps. " ++
-    s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
+    s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan {planPath} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
@@ -3237,7 +3195,7 @@ theorem resolvePlannedItemInitiativeId_overrides_or_defaults :
     resolvePlannedItemInitiativeId itUnknown "u1" [ini1, ini2] = "u1" := by
   decide +kernel
 
-/-- Witness: `importLandedPlans` imports planned items and deps from inline `body.plan` (respecting per-item `initiative_slug`), strips `-retry` when calling `readPlanFile` at `landedSha`, and fails closed when the plan file is missing. -/
+/-- Witness: `importLandedPlans` imports planned items and deps from inline `body.plan` (respecting per-item `initiative_slug`), and a receipt without an inline plan produces no import effects even with a SHA. -/
 theorem witness_importLandedPlans :
     let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
     let ini2 : InitiativeMeta := ⟨"u2", "I-02", "Binary diet", "Shrink", "active", "plan_items", "", 2, "g-2", "Goal Two", 0⟩
@@ -3254,13 +3212,13 @@ theorem witness_importLandedPlans :
     let outReport := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", planObj)])]
     let outGitRetry := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
     let rRep := (importLandedPlans (tracePorts) sampleWakeInput [] [ini, ini2] [] [outReport] [planRow] [] [] []).run []
-    let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [] [ini, ini2] [] [outGitRetry] [retryPlanRow] [] [] []).run []
+    let rMiss := (importLandedPlans tracePorts sampleWakeInput [] [ini, ini2] [] [outGitRetry] [retryPlanRow] [] [] []).run []
     (rRep.1.toOption.map (fun (ms, _, imps, asms, _) => (ms.map (fun m => (m.entry.id, m.initiativeId)), imps, asms.length)) = some ([("it-a", "u1"), ("it-b", "u2")], ["plan-init-1-0"], 1)) ∧
     Seen.createPlannedItem "it-a" "u1" ∈ rRep.2 ∧
     Seen.createPlannedItem "it-b" "u2" ∈ rRep.2 ∧
     Seen.addPlannedItemDep "it-b" "it-a" ∈ rRep.2 ∧
-    Seen.readPlanFile "lung" (some "abc1234") "docs/plans/plan-init-1-0.json" ∈ rMiss.2 ∧
-    rMiss.1.toOption.isNone = true := by
+    rMiss.2.isEmpty = true ∧
+    (rMiss.1.toOption.map fun (_, _, imps, _, _) => imps) = some [] := by
   decide +kernel
 
 /-- Witness: `importLandedPlans` automatically completes an initiative (`status = completed`, `next_step = none`) for a clear checklist without open work, never for an unmet checklist or a queued item. -/
@@ -3482,30 +3440,6 @@ theorem parseStewardShadowGateArgs_refuses_zero_floors :
 
 /-! ## Repo, shadow-gate env, blocked-digest, and main orchestration theorems -/
 
-/-- `findFirstSomeM` on `[]` returns `none`. -/
-theorem findFirstSomeM_nil {m : Type → Type} [Monad m] {α β : Type} (f : α → m (Option β)) :
-    findFirstSomeM f [] = pure none := rfl
-
-/-- `readPlanFromReposM` on `[]` returns `pure (.ok none)` without consulting any port. -/
-theorem readPlanFromReposM_nil {m : Type → Type} [Monad m]
-    (pathExists : String → m Bool)
-    (gitShowAt : String → String → String → m (Option String))
-    (gitFetch : String → m Unit)
-    (relPath : String) (revs : List String) :
-    readPlanFromReposM pathExists gitShowAt gitFetch relPath revs [] = pure (.ok none) := rfl
-
-/-- `readPlanFromReposM` skips a missing repo without calling `gitShowAt` or `gitFetch`. -/
-theorem readPlanFromReposM_skips_missing
-    (repo : String) (rest : List String) (relPath : String) (revs : List String)
-    (pathExists : String → Id Bool)
-    (gitShowAt : String → String → String → Id (Option String))
-    (gitFetch : String → Id Unit)
-    (hmiss : pathExists repo = false) :
-    readPlanFromReposM pathExists gitShowAt gitFetch relPath revs (repo :: rest) =
-      readPlanFromReposM pathExists gitShowAt gitFetch relPath revs rest := by
-  rw [readPlanFromReposM]
-  simp [hmiss, bind]
-
 /-- `readCommitMetaFromReposM` on `[]` returns `pure (.ok none)`. -/
 theorem readCommitMetaFromReposM_nil {m : Type → Type} [Monad m]
     (pathExists : String → m Bool)
@@ -3609,20 +3543,8 @@ theorem runMainWithConnM_conn_error
   cases (loadProfileM getEnv readFileOpt).run []
   rfl
 
-/- Non-vacuity witness: `readPlanFromReposM` skips missing repos, fetches once on a miss, and finds the plan on the second attempt; `readCommitMetaFromReposM` fetches once on a miss; `gitRevertRepoM` aborts on non-zero exit; `gitRevertInReposM` skips missing repos. -/
+/- Non-vacuity witness for commit metadata and revert ports. -/
 #guard
-  let planMissThenHit : StateM (List String) (Except String (Option String)) :=
-    readPlanFromReposM
-      (fun r => pure (r == "/repo/ok"))
-      (fun r rev p => do
-        let log ← get
-        let fetched := log.contains s!"fetch:{r}"
-        modify (· ++ [s!"show:{r}:{rev}:{p}"])
-        if r == "/repo/ok" && rev == "origin/main" && fetched then pure (some "{\"items\":[]}")
-        else pure none)
-      (fun r => modify (· ++ [s!"fetch:{r}"]))
-      "docs/plans/p.json" ["abc", "origin/main"] ["/repo/missing", "/repo/ok"]
-  let rPlan := planMissThenHit.run []
   let metaMissThenHit : StateM (List String) (Except String (Option CommitMeta)) :=
     readCommitMetaFromReposM
       (fun r => pure (r == "/repo/ok"))
@@ -3640,8 +3562,6 @@ theorem runMainWithConnM_conn_error
   let rBdQuiet := (runBlockedDigestCmdM (m := StateM (List String)) (pure (.quiet 10 2)) (fun l => modify (· ++ [s!"out:{l}"])) (fun l => modify (· ++ [s!"err:{l}"]))).run []
   let rBdWoken := (runBlockedDigestCmdM (m := StateM (List String)) (pure (.woken BlockedDigestSteward.sampleWake 20 3 (some 9))) (fun l => modify (· ++ [s!"out:{l}"])) (fun l => modify (· ++ [s!"err:{l}"]))).run []
   let rEnvNone := (readShadowGateEnvM (m := Id) (fun _ => none) "steward:lung").run
-  rPlan.1 == .ok (some "{\"items\":[]}") &&
-  rPlan.2.contains "fetch:/repo/ok" &&
   rMeta.1 == .ok (some { summary := "Ship", filesChanged := ["a.lean"] }) &&
   rMeta.2.contains "fetch:/repo/ok" &&
   rRevErr.1 == .error "git revert deadbeef failed in /repo/ok: conflict" &&

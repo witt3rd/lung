@@ -205,14 +205,20 @@ EOF
 rc=0; runs --wake-file "$T/wake6.json" || rc=$?
 [ "$rc" = 0 ] && jq -e '.plan_dispatched == 0' "$T/out" >/dev/null && ran_case || fail "duplicate plan task dispatched while in-flight: rc=$rc out=$(cat "$T/out")"
 
-# 6. Offline planning worker commits docs/plans/plan-init-0-0.json to git and lands; lung-steward imports items + deps and dispatches ready wave-1
+# 6. A DB-only planner already persisted the DAG. Even a matching Git path
+# with a conflicting plan must not be read. Keep the commit metadata control.
 mkdir -p "$T/repo/docs/plans"
 git -C "$T/repo" init -q -b main
 git -C "$T/repo" config user.name "Test"
 git -C "$T/repo" config user.email "test@example.com"
-cat > "$T/repo/docs/plans/plan-init-0-0.json" <<EOF
-{"initiative_id":"$INIT2","initiative_slug":"init-0","items":[{"slug":"wave-1","title":"Wave One","files":["w1.lean"],"deps":[],"priority":1},{"slug":"wave-2","title":"Wave Two","files":["w2.lean"],"deps":["wave-1"],"priority":2}]}
-EOF
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
+insert into lung.items(item_id,project_id,initiative_id,slug,title,files,priority,status) values
+(gen_random_uuid(),'$PROJ','$INIT2','wave-1','Wave One',array['w1.lean'],1,'ready'),
+(gen_random_uuid(),'$PROJ','$INIT2','wave-2','Wave Two',array['w2.lean'],2,'ready');
+insert into lung.item_deps(project_id,item_id,depends_on_item_id)
+select '$PROJ',b.item_id,a.item_id from lung.items a,lung.items b where a.slug='wave-1' and b.slug='wave-2';
+SQL
+printf '%s\n' '{"items":[{"slug":"wrong","title":"Stale work"}]}' > "$T/repo/docs/plans/plan-init-0-0.json"
 git -C "$T/repo" add docs/plans/plan-init-0-0.json
 git -C "$T/repo" commit -q -m "plan: init-0 wave"
 plan_sha=$(git -C "$T/repo" rev-parse --short=7 HEAD)
@@ -229,7 +235,7 @@ rc=0; runs --wake-file "$T/wake7.json" || rc=$?
 w1_st=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where project_id = '$PROJ' and slug = 'wave-1';")
 w2_st=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where project_id = '$PROJ' and slug = 'wave-2';")
 w_dep=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.item_deps d join lung.items i on i.item_id = d.item_id join lung.items dep on dep.item_id = d.depends_on_item_id where d.project_id = '$PROJ' and i.slug = 'wave-2' and dep.slug = 'wave-1';")
-[ "$rc" = 0 ] && jq -e '.plans_imported == 1 and .dispatched == 1 and .deliverables_recorded == 1' "$T/out" >/dev/null && [ "$w1_st" = "queued" ] && [ "$w2_st" = "ready" ] && [ "$w_dep" = "1" ] && ran_case || fail "plan import failed: rc=$rc w1=$w1_st w2=$w2_st dep=$w_dep out=$(cat "$T/out")"
+[ "$rc" = 0 ] && jq -e '.plans_imported == 0 and .dispatched == 1 and .deliverables_recorded == 1' "$T/out" >/dev/null && [ "$w1_st" = "queued" ] && [ "$w2_st" = "ready" ] && [ "$w_dep" = "1" ] && ran_case || fail "plan import failed: rc=$rc w1=$w1_st w2=$w2_st dep=$w_dep out=$(cat "$T/out")"
 
 # 7. Landing wave-1 (with landedSha) inspects git commit metadata (summary, files_changed, docs_updated) and unlocked downstream items (wave-2),
 #    records a row in lung.work_deliverables (idempotent on commit_sha), and updates lung.scope_projection() live.
@@ -307,16 +313,11 @@ plan_init1=$(runq snapshot pool | jq -s '[.[] | select(.body.initiative == "init
 
 # 9. Empty plan completion: landing plan-init-2-0 with items=[] and 0 remaining ready/queued/claimed items
 #    automatically transitions init-2 to status='completed', next_step='none'.
-cat > "$T/repo/docs/plans/plan-init-2-0.json" <<EOF
-{"initiative_id":"$INIT3","initiative_slug":"init-2","items":[]}
-EOF
-git -C "$T/repo" add docs/plans/plan-init-2-0.json
-git -C "$T/repo" commit -q -m "plan: init-2 empty wave"
-plan2_sha=$(git -C "$T/repo" rev-parse --short=7 HEAD)
+empty=$(jq -cn --arg i "$INIT3" '{outcome:"landed",kind:"verified",plan:{initiative_id:$i,initiative_slug:"init-2",items:[]}}')
 
 clp2=$(runq claim pool "plan-init-2-0" 30)
 mp2=$(jq -r '.msg_id' <<<"$clp2"); gp2=$(jq -r '.gen' <<<"$clp2")
-runq finish pool "$mp2" "$gp2" '{"outcome":"landed","kind":"verified","landedSha":"'"$plan2_sha"'"}' >/dev/null
+runq finish pool "$mp2" "$gp2" "$empty" >/dev/null
 
 cat > "$T/wake11.json" <<EOF
 {"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"plan-init-2-0","gen":1,"outcome_kind":"landed","at_us":11000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}

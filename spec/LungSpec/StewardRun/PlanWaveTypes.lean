@@ -8,8 +8,8 @@ public import LungSpec.StewardPlanSubmit
 Pure, total data types and decoders extracted from `LungSpec.StewardRun` (I-27, part 1 of `PlanWave` split):
 - Types: `PlannedItem`, `PlanAssessment`, `PlanWaveDoc`, `CommitMeta`.
 - Plan JSON decoders & renderers: `decodePlannedItem`, `decodePlanAssessment`,
-  `renderPlanAssessmentMd`, `decodePlanWaveJson`, `decodePlanWave`,
-  `extractOutcomePlanInfo`, `extractLandedSha`, `stewardProjectSlug`, `planWaveToSubmitCall`.
+  `renderPlanAssessmentMd`, `decodePlanWaveJson`,
+  `inlinePlan`, `extractLandedSha`, `stewardProjectSlug`, `planWaveToSubmitCall`.
 - Commit metadata & doc-path helpers: `parseCommitMeta`, `isDocPath`, `docsFromFiles`.
 
 Uses `LungSpec.StewardPlanSubmit.RecommendedStatus` (already a line-1 `module`); downstream
@@ -187,29 +187,6 @@ example : (inlinePlan [Json.mkObj [("msg_id", toJson 1), ("body", Json.mkObj
     [("landedSha", .str "abc1234")])]] 1).isSome = false := by decide +kernel
 example : (inlinePlan [Json.mkObj [("msg_id", toJson 1), ("body", Json.mkObj
     [("plan", Json.mkObj [("items", .arr #[])])])]] 1).isSome = true := by decide +kernel
-
-/-- Decode a `PlanWaveDoc` from raw JSON text. -/
-def decodePlanWave (raw : String) : Except String PlanWaveDoc :=
-  Json.parse raw >>= decodePlanWaveJson
-
-/-- Extract optional inline `body.plan` and `landedSha` (or `sha`) for `msgId` from `lung.outcomes` JSON lines. -/
-def extractOutcomePlanInfo (outcomeJsons : List Json) (msgId : Nat) : Option Json × Option String :=
-  match outcomeJsons.find? (fun j => (j.getObjValAs? Nat "msg_id").toOption == some msgId) with
-  | none => (none, none)
-  | some j =>
-    match j.getObjVal? "body" with
-    | .ok b =>
-      let planOpt := match b.getObjVal? "plan" with
-        | .ok pj@(.obj _) => some pj
-        | _ => none
-      let shaOpt := match b.getObjValAs? String "landedSha" with
-        | .ok s => if s.isEmpty then none else some s
-        | .error _ =>
-          match b.getObjValAs? String "sha" with
-          | .ok s => if s.isEmpty then none else some s
-          | .error _ => none
-      (planOpt, shaOpt)
-    | .error _ => (none, none)
 
 /-- Extract optional `body.landedSha` for `msgId` from `lung.outcomes` JSON lines. -/
 def extractLandedSha (outcomeJsons : List Json) (msgId : Nat) : Option String :=
