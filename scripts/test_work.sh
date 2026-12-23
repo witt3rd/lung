@@ -178,11 +178,14 @@ cat > "$T/tool/scripts/task" <<'REPORT'
 #!/bin/bash
 set -eu
 [ "$1" = --report ]
+# Cross the whole-second reporting boundary without an orchestrator trace.
+sleep 1
 read -ra launch <<< "$LUNG_TASK_LAUNCH"
 "${launch[@]}" sh -c 'printf "%s|%s" "$LUNG_ALLOWANCE_USD" "$LUNG_FUSE_USD"' > "$HOME/report-budget"
 REPORT
 claimto smallreport "$(jq -c '. + {task_kind:"report",deliverable:"finding"}' <<<"$budget")"; work smallreport
 [ "$(cat "$T/report-budget")" = '0.40|0.75' ] && ran_case || fail 'report process inherited the operator fuse'
+jq -e '.stagesS.agent >= 1 and .stagesS.prebuild == 0 and .stagesS.validate == 0 and .stagesS.push == 0' "$T/report.smallreport.json" >/dev/null && ran_case || fail 'untraced report lost its agent duration'
 cp "$T/task.orig" "$T/tool/scripts/task"
 cp "$T/home/host.json.noid" "$T/home/host.json"
 for invalid in '{"fuse_usd":"1.51"}' '{"fuse_usd":"0"}' '{"fuse_usd":null}' '{"fuse_usd":"invalid"}' '{"allowance_usd":"1","fuse_usd":"0.75"}'; do

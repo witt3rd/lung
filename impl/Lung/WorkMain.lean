@@ -445,11 +445,14 @@ def run (c : Ctx) : IO UInt32 := do
     let setupMs := t1 - tStart
     Lung.TelemetrySpool.emit c.spool TelemetryLifecycle.mStarted
     -- Both commands stay in this worker's session for the supervisor's group kill.
+    let mut directAgentMs : Option Nat := none
     let (code,out,err) ← if reportOnly then do
       let input := WorkSteps.scratchPath scratch "message"
       IO.FS.writeFile input (WorkSteps.strKey c.item "intent" |>.getD "")
+      let started ← nowMs
       let (rc,_,err) ← sh "timeout" #[toString owall, "bash", sp.tool ++ "/scripts/task", "--report", work, journal, input]
         none (penv ++ (launchEnv plan.env).toArray)
+      directAgentMs := some ((← nowMs) - started)
       let entries ← try pure (← AgentEnd.ioOpenReadOnly journal (some (scratch ++ "/home"))).2 catch _ => pure #[]
       pure (rc, (WorkSteps.textReport rc base entries.toList).compress, err)
     else
@@ -519,12 +522,16 @@ def run (c : Ctx) : IO UInt32 := do
         | .error e => say c s!"escalation ask failed for {c.id}: {e.message}"
         | .ok _ => say c s!"escalation ask opened for {c.id}: {askId}"
     -- the stages (`PoolEvent.stagedReport`) and route (`PoolEvent.RouteInfo.into`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
-    let trace ← readOpt (WorkRun.tracePath scratch)
+    let trace ← if reportOnly then pure none else readOpt (WorkRun.tracePath scratch)
     let tEnd ← nowMs
     finish c made
     let routeInfo := PoolEvent.RouteInfo.ofJson (WorkRun.routeInfoJson (some rr.cls) rte.reasoning (some rte.model))
     if let some r := WorkRun.preparedReport report escOpt then
-      writeReport c (PoolEvent.RouteInfo.into (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace) routeInfo)
+      let cleanupMs := (← nowMs) - tEnd
+      let staged := match directAgentMs with
+        | some ms => PoolEvent.directReport r setupMs ms cleanupMs
+        | none => PoolEvent.stagedReport r setupMs prebuildMs cleanupMs trace
+      writeReport c (PoolEvent.RouteInfo.into staged routeInfo)
     pure 0
 
 /-- Load the host profile: when `LUNG_HOST_PROFILE` is set and non-empty, read that file;
