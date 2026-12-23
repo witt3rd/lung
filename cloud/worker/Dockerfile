@@ -91,6 +91,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       procps \
       python3 \
       postgresql-client \
+      util-linux \
       xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
@@ -133,6 +134,8 @@ RUN /usr/sbin/useradd --create-home --home-dir /home/worker --shell /bin/bash --
     && mkdir -p /home/worker/.lung/runs /home/worker/.lung/kept /tmp/lung-work \
     && chown -R worker:worker /home/worker /tmp/lung-work
 
+COPY --chmod=0755 scripts/task /opt/lung/scripts/task
+COPY --chmod=0755 pool/repo-cache /opt/lung/pool/repo-cache
 COPY cloud/worker/entrypoint.sh /usr/local/bin/lung-entrypoint
 RUN chmod 0755 /usr/local/bin/lung-entrypoint
 
@@ -142,6 +145,7 @@ WORKDIR /home/worker
 ENV HOME="/home/worker" \
     LUNG_HOME="/home/worker/.lung" \
     LUNG_KEEP_RUN="/home/worker/.lung/kept" \
+    LUNG_TOOL_ROOT="/opt/lung" \
     TMPDIR="/tmp/lung-work" \
     LUNG_IMAGE_TAG="${LUNG_IMAGE_TAG}" \
     LUNG_COMMIT="${LUNG_COMMIT}"
