@@ -240,9 +240,17 @@ rc=0; runs --wake-file "$T/wake_mark.json" || rc=$?
 delivery=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select (select count(*) from lung.work_deliverables where commit_sha = '$da_sha'), (select count(*) from lung.deliverable_marks where initiative_id = '$INIT2'), deliverables->0->>'status', (deliverables->0->>'verified_mark_id') is null from lung.initiatives where initiative_id = '$INIT2';")
 [ "$rc" = 0 ] && jq -e '.deliverables_recorded == 1' "$T/out" >/dev/null && [ "$delivery" = '1|0|open|t' ] || fail "delivery without gate: rc=$rc state=$delivery"
 probe_sql() { docker exec -i "$ID" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
-# The verifier must carry the revision it actually read through assessment.
-rev() { probe_sql -c "select criterion_revision from lung.initiatives where initiative_id='$INIT2'"; }
-mark() { probe_sql -c "select public.lung_record_deliverable_mark('$INIT2'::uuid,'deliv-a','tier1_script','deliv-a','$da_sha','$1','gate','fixture'$2)"; }
+# Test database authority, not just the caller-supplied actor label. The
+# test gate can read only this target and invoke the revision-bound overload.
+probe_sql <<SQL
+create role fixture_gate nologin;
+create role fixture_worker nologin;
+create view public.fixture_target as select criterion_revision, deliverables from lung.initiatives where initiative_id='$INIT2';
+grant select on public.fixture_target to fixture_gate;
+grant execute on function public.lung_record_deliverable_mark(uuid,text,text,text,text,text,text,text,uuid) to fixture_gate;
+SQL
+rev() { probe_sql -c 'set session authorization fixture_gate; select criterion_revision from public.fixture_target'; }
+mark() { probe_sql -c "set session authorization fixture_gate; select public.lung_record_deliverable_mark('$INIT2'::uuid,'deliv-a','tier1_script','deliv-a','$da_sha','$1','gate','fixture'$2)"; }
 old_rev=$(rev)
 probe_sql -c "update lung.initiatives set deliverables=jsonb_set(deliverables,'{0,done_when}',to_jsonb('Revised'::text)) where initiative_id='$INIT2'"
 new_rev=$(rev)
@@ -251,6 +259,15 @@ if mark verified ",'$old_rev'" 2>/dev/null || mark verified '' 2>/dev/null || ma
 [ "$(probe_sql -c "select count(*) from lung.deliverable_marks where initiative_id='$INIT2'")" = 0 ] && ran_case || fail 'stale verification stored'
 mark failed ",'$new_rev'" >/dev/null
 [ "$(probe_sql -c "select deliverables->0->>'status' from lung.initiatives where initiative_id='$INIT2'")" = open ] && ran_case || fail 'negative gate closed checklist'
+probe_sql <<SQL
+set session authorization fixture_worker;
+do \$\$ begin
+  perform public.lung_record_deliverable_mark('$INIT2'::uuid,'deliv-a','tier1_script','deliv-a','$da_sha','verified','gate','fixture','$new_rev');
+  raise exception 'worker could certify delivery';
+exception when insufficient_privilege then null;
+end \$\$;
+SQL
+[ "$(probe_sql -c "select deliverables->0->>'status', (select count(*) from lung.deliverable_marks where initiative_id='$INIT2' and status='verified') from lung.initiatives where initiative_id='$INIT2'")" = 'open|0' ] && ran_case || fail 'denied worker changed acceptance'
 mark verified ",'$new_rev'" >/dev/null
 [ "$(rev)" = "$new_rev" ] && ran_case || fail 'mark changed criterion revision'
 mark_row=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select json_build_object('mark_id', mark_id::text, 'deliverable_id', deliverable_id, 'verifier_kind', verifier_kind, 'commit_sha', commit_sha, 'status', status, 'recorded_by', recorded_by)::text from lung.deliverable_marks where initiative_id = '$INIT2' and deliverable_id = 'deliv-a' and criterion_revision = '$new_rev' and status = 'verified';")
