@@ -14,7 +14,7 @@ Continue authorized work while its expected benefit justifies the next action's 
 
 **Recommended next outcome: stop at value (2.2.2).** An owner must be able to tell whether delegated work met the request. The [paired replay](docs/mission-reconciliation.md#stop-at-value-222) showed that a wrong result can be certified and a correct one can generate more work. That undermines trust (M1), autonomous stewardship (M2) and application improvement (M5). Carrying `done_when` to a worker does not itself establish that the result met it.
 
-**Delivery no longer issues acceptance.** The [corrected replay](docs/mission-reconciliation.md#delivery-without-acceptance) preserved the gate link and left failed and absent cases open. **Bound assignments now carry the criterion:** [two different targets](docs/mission-reconciliation.md#bound-assignment-replay) reached the compiled worker with distinct instructions in isolation. **Legacy empty plans:** the steward and migration 0079 keep an unmet checklist or draft item from closing the initiative. With 0078 alone, the same compiled steward still saw the RPC close the unmet case. Apply 0079 before relying on the fix. A delayed pass can still close a revised checklist. The verifier must identify the criterion revision actually checked; the current mark contract does not require that fact. Preserve the original finish line: carry the criterion to the worker, accept only matching evidence, keep unmet work visible and commission no extra plan after acceptance. No generic acceptance engine, new planner or live dispatch.
+**Delivery no longer issues acceptance.** The [corrected replay](docs/mission-reconciliation.md#delivery-without-acceptance) preserved the gate link and left failed and absent cases open. **Bound assignments now carry the criterion:** [two different targets](docs/mission-reconciliation.md#bound-assignment-replay) reached the compiled worker with distinct instructions in isolation. **Legacy empty plans:** the steward and migration 0079 keep an unmet checklist or draft item from closing the initiative. With 0078 alone, the same compiled steward still saw the RPC close the unmet case. Apply 0079 before relying on the fix. The [six-story replay](#six-story-replay-at-b1ff71a4) confirmed a delayed pass can still close a revised checklist and then the whole initiative. The verifier must identify the criterion revision actually checked; the current mark contract does not require that fact. Preserve the original finish line: carry the criterion to the worker, accept only matching evidence, keep unmet work visible and commission no extra plan after acceptance. No generic acceptance engine, new planner or live dispatch.
 
 The [outcome-relative progress handoff](docs/outcome-progress-handoff.md) connects this example to execution, recovery and acceptance. It does not expand this pass or authorize a standalone progress gate.
 
@@ -25,6 +25,19 @@ Other gaps retain their original acceptance criteria. **Owner decisions:** confi
 > **[Mission](MISSION.md): To let people and organizations delegate real, consequential work to autonomous agents they can trust - and verify what happened.**
 
 The test is whether a person can entrust an outcome to Lung, get on with something else, and later tell what changed, why, at what cost and what remains uncertain. A developer asking a question, a steward pursuing an objective and a person returning to a continuing relationship should not need three different systems. Nor should asking a question require setting up a software factory.
+
+### Six-story replay at `b1ff71a4`
+
+Six read-only fleet findings (`sweep-b1ff-a` through `-f`, messages 7846–7848 and 7852–7854) guided the checks below. The workers inspected source. The separate replays used disposable fixtures except for the read-only observation of job 7844. These are not six completed features.
+
+| Story | Check and stopping point |
+|---|---|
+| A · 2.2.2 | With 0079 in a restored database, supplied the same synthetic gate pass for `ready` with unchanged ID, verifier, route and commit. Both the current checklist and one edited to `published` became `landed`; submitting `items: []` completed both initiatives. A failed mark left its checklist open and initiative active. The assessed criterion revision is absent from the mark contract. |
+| B · 2.3.3 | Exercised the unmodified Pi extension with a simulated session, clock and durable queue port. One submission per case, result retrievable in both. Continuous session: one callback. Shutdown before delivery and extension reload: zero. `pending.clear()` discards the association; the result ID alone does not identify a receiving conversation. Not a live Pi reconnect test. |
+| C · 1.2.2 | Compiled worker, disposable PostgreSQL, loopback provider and Git recipient. Expire a claim **before** reservation: delivery 2 published once. Reserve **then** interrupt before publication: delivery 2 was blocked (`noAccess`), no commit, hold retained. After publication with a withheld report, `test_cleanroom_db_bootstrap.sh` observed the existing commit and blocked duplicate funding; the fixture, not the worker, reconciled spend. Absence of a duplicate is not recovery. |
+| D · 3.1.1 | Built `cloud/worker/Dockerfile` from `git archive` (first build cancelled by test timeout, unchanged retry succeeded; manifest `e8cde9f443a0`). No host checkout mounted. Entrypoint `once` claimed a read-only job from disposable PostgreSQL. The supervisor exited 0 but the stored outcome was `blocked/runFailed`: `WorkMain.lean` requires an absolute `LUNG_TOOL_ROOT`. The image also lacks `scripts/task`, `pool/repo-cache`, `mise` and `bwrap`. No agent call. |
+| E · 5.1.1 | Verified signed `v0.3.0` (`7f39abf5`). A clean Node consumer loaded unmodified `@lung/ui/gateway` and `@lung/ui/server` from the tag. `GatewayClient.answerAsk` reached `handleLungGateway` with app-supplied authentication and RPC fixtures. A four-seat room accepted three, rejected five with HTTP 409 and retained just one booking. This demonstrates the seam, not a real user request, durable storage or owner acceptance. |
+| F · 2.4.1 | Live `item.v1` for 7844 agreed with the queue and Git on `00e3d85`, 512 seconds and 106411950000 picodollars. But it dated both Queued and Landed at 1798007373; archive enqueue was 1798006842 (whole epoch seconds). The queue recorded 303 seconds of prebuild, 36 agent and 164 validation. The detail omitted that breakdown and separate steward wake 7845 (`done`). A failed follow-up was not demonstrated in this trace. |
 
 ## How to assess a story
 
@@ -71,10 +84,10 @@ For ongoing use, define the observation window and eligible population **before*
 | M2 Direction | 3 | 6 | 2 | 1 | 0 | 12 |
 | M3 Operation | 0 | 4 | 0 | 2 | 0 | 6 |
 | M4 Continuity | 0 | 3 | 1 | 2 | 0 | 6 |
-| M5 Applications | 0 | 2 | 0 | 4 | 0 | 6 |
-| Product | 7 | 19 | 3 | 11 | 0 | 40 |
+| M5 Applications | 0 | 3 | 0 | 3 | 0 | 6 |
+| Product | 7 | 20 | 3 | 10 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **9** | **19** | **3** | **12** | **0** | **43** |
+| **All** | **9** | **20** | **3** | **11** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -85,7 +98,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 1.1.3 | Unverified | [Assignment withdrawal](docs/mission-reconciliation.md#identity-adapter-disposition-5f10ff69) changed a directory result, not a demonstrated tool decision. Retain separate authorization checks. |
 | 1.1.4 | Partial | Read-only checkout exercised (`1eba8231`). Keep jail controls; paired secret exclusion on the intended deployment is unconfirmed. |
 | 1.2.1 | Partial | `82aae7d1` supplies the inline path; `25ae401` used exemption. Keep the gate. Exact-base approval and rejection on the same target remain unconfirmed here. |
-| 1.2.2 | Partial | `0077f835` observed a commit after report loss. Keep interrupted-call protection; fixture reconciliation is not an autonomous retry decision. |
+| 1.2.2 | Partial | [Replay C](#six-story-replay-at-b1ff71a4): a retry before reservation worked. A reservation alone can prevent recovery even before publication. |
 | 1.2.3 | Unverified | Revision metadata (`cb6b1ab0`) is not a selective reopening demonstration. Require the dependent and unrelated cases together. |
 | 1.2.4 | Satisfied | Live Fleet Health changed after the `d7a100ae` rollout; browser and independent SQL agreed. Keep recipient observation distinct from a commit. |
 | 1.3.1 | Partial | `test_steward_host_roll.sh` exercised escalation with a fake executor. Keep mandatory limits; a paired live explanation is unconfirmed. |
@@ -94,15 +107,15 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 2.1.2 | Satisfied | Downstream Captain compared `25ae401` with the two-file request. Keep ordinary publication. |
 | 2.1.3 | Partial | **Failed on `cf067c48`**, passed 13 chat-format request captures on one installed `695b3fef` agent. Responses and recovery remain unverified in that replay. |
 | 2.2.1 | Satisfied | [Four-item isolated replay](docs/mission-reconciliation.md#planning-learning-and-memory) passed after `4433bf98`. Keep scheduling; no wholesale validator import. |
-| 2.2.2 | Missing | [Delivery no longer overwrites evidence](docs/mission-reconciliation.md#delivery-without-acceptance). With 0079, empty plans leave open checklists active. The steward still cannot establish which criterion was assessed or distinguish a stale pass. |
+| 2.2.2 | Missing | [Delivery no longer overwrites evidence](docs/mission-reconciliation.md#delivery-without-acceptance). 0079 protects open checklists, not those falsely closed by stale evidence ([replay A](#six-story-replay-at-b1ff71a4)). |
 | 2.2.3 | Partial | `81e3fc9b`, `cf067c48` address misrouting. Keep real inboxes; missing-active-plan handling was not exercised in the same replay. |
 | 2.2.4 | Partial | `test_steward_red_main.sh` exercised repair and duplicate delivery. Confirm preserved failure context and terminal escalation before claiming the whole case. |
 | 2.3.1 | Unverified | Single-worker outcomes do not demonstrate steering and synthesis. No team runtime justified by this evidence. |
 | 2.3.2 | Partial | Fixed-host and shared-scope admission (`0059`, `0060`) exist. Contended progress, privacy and no paid spillover together remain open. |
-| 2.3.3 | Missing | Pi clears its in-memory pending map on shutdown. Durable lookup exists; automatic reattachment is missing. Reuse the existing result ID. |
-| 2.4.1 | Partial | `d7a100ae` corrected the live health subtotal and wake population. Job-level UI-to-recipient trace and settlement remain separate. |
+| 2.3.3 | Missing | [Replay B](#six-story-replay-at-b1ff71a4): shutdown lost automatic delivery, not the durable result. Reuse the existing result ID. |
+| 2.4.1 | Partial | [Trace F](#six-story-replay-at-b1ff71a4): correct cost and commit, wrong queue time, no linked follow-up in item detail. |
 | 2.4.2 | Partial | Isolated drain plus four-host installed parity at `cf067c48`. No combined interrupted-job rollout observation. Retain rollback material. |
-| 3.1.1 | Partial | `4dcdc41d` ran the agent, not a worker job. Correct the historical closure before qualifying deployment. |
+| 3.1.1 | Partial | [Replay D](#six-story-replay-at-b1ff71a4): clean image claimed a job but lacked the worker tool root. Historical closure remains unsupported. |
 | 3.1.2 | Partial | Signed `v0.2.0` exists. No clean compatible restore of the current path observed. Preserve prior releases. |
 | 3.1.3 | Unverified | Local profile and symlink setup is not independent installation. Require a clean operator journey. |
 | 3.2.1 | Partial | ACP and interrupted provider controls (`00461229`, `f2b4fdf5`) are separate. Keep ports; no joined external client replay. |
@@ -117,7 +130,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
 | 4.2.2 | Missing | The examined automatic path writes run artifacts, not a formulated lesson. Keep explicit saving, not a claim of automatic reflection. |
 | 4.2.3 | Partial | `test_core_recover.sh` exercised unavailable recall and unretained notes. No complete operator recovery and privacy demonstration. |
-| 5.1.1 | Unverified | Two existing consumers are not a clean start on a released pin. No generator implied. |
+| 5.1.1 | Partial | [Replay E](#six-story-replay-at-b1ff71a4): signed-pin consumer passed positive and negative controls. Real beneficiary acceptance remains open. |
 | 5.2.1 | Unverified | A repository scout is not an app specialist using an authorized domain tool. Require the application recipient. |
 | 5.3.1 | Partial | [Two source traces](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) share a decision contract. No common-release delivery observed. Keep shared components. |
 | 5.4.1 | Unverified | Steward wakes are not evidence of a recurring business responsibility. Do not build a second scheduler. |
@@ -178,7 +191,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 ### Epic 3.1. Package, install and upgrade (L, I, F, I-15)
 
-- **3.1.1 Portable worker.** As an operator I can run an isolated assignment from a clean public build without a host checkout. **Done when** the built image starts its worker path, runs one assignment and returns a typed outcome to an independent observer. **Partial, despite database closure:** `4dcdc41d` repaired the Dockerfile. The observed container ran `lung-agent` directly with a loopback mock and matched text. It did not exercise the worker entrypoint, queue, checkout or reporting. `--help` previously attempted a provider call and got 401. Check installed tools, including the task launcher, before claiming worker portability. No new cloud deployment necessary.
+- **3.1.1 Portable worker.** As an operator I can run an isolated assignment from a clean public build without a host checkout. **Done when** the built image starts its worker path, runs one assignment and returns a typed outcome to an independent observer. **Partial, despite database closure:** `4dcdc41d` repaired the Dockerfile. The original container ran `lung-agent` directly with a loopback mock. The later clean build exercised entrypoint, queue and reporting but stopped before checkout ([replay D](#six-story-replay-at-b1ff71a4)). `--help` previously attempted a provider call and got 401. Check installed tools, including the task launcher, before claiming worker portability. No new cloud deployment necessary.
 - **3.1.2 Release and recovery.** As an adopter I can verify, install and back out a compatible release. **Done when** an independent clean installation verifies the signed pin, runs the agreed case and restores a compatible prior version without losing outstanding evidence. **Partial:** `v0.2.0` predates these changes. Image availability is not reproducibility. Check actual tool hashes, dependencies, migration order and schema compatibility before rollout. No moving tags.
 - **3.1.3 Operator setup.** As an independent operator I can configure the services required by my chosen deployment without access to the original fleet. **Done when** a clean operator environment starts Lung and completes one request using documented settings alone. **Partial:** a global symlink on one operator's machine is not community installation evidence. The application's first useful domain result belongs to 5.1.
 
