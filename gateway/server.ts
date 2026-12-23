@@ -765,10 +765,28 @@ function shortFirstLine(text: unknown): string {
   return text.split(/\r?\n/, 1)[0].trim();
 }
 
+function finiteDurationS(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v) && v >= 0) return v;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return null;
+}
+
+function formatDurationS(v: unknown): string {
+  const n = finiteDurationS(v);
+  if (n === null) return "unknown";
+  return Number.isInteger(n) ? `${n}s` : `${n.toFixed(1)}s`;
+}
+
 function hydrateItemCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
   const it = objOf(raw.item);
   const out = raw.outcome && typeof raw.outcome === "object" && !Array.isArray(raw.outcome)
     ? (raw.outcome as Record<string, unknown>)
+    : null;
+  const followUp = raw.follow_up && typeof raw.follow_up === "object" && !Array.isArray(raw.follow_up)
+    ? (raw.follow_up as Record<string, unknown>)
     : null;
   const lineage = arrOf(raw.lineage).map((entry) => objOf(entry));
   const inc = raw.incident && typeof raw.incident === "object" && !Array.isArray(raw.incident)
@@ -839,12 +857,69 @@ function hydrateItemCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
     } else {
       bullets.push(`**Outcome:** \`${String(out.outcome ?? "unknown")}\` (${outKind}) on \`${outHost}\`${costBit}${outWhat ? ` — ${outWhat}` : ""}.`);
     }
+    const wallS = finiteDurationS(out.wall_seconds);
+    const stagesS = out.stages_s && typeof out.stages_s === "object" && !Array.isArray(out.stages_s)
+      ? (out.stages_s as Record<string, unknown>)
+      : out.stagesS && typeof out.stagesS === "object" && !Array.isArray(out.stagesS)
+        ? (out.stagesS as Record<string, unknown>)
+        : null;
+    const durationParts = [
+      `wall ${formatDurationS(wallS)}`,
+      `prebuild ${formatDurationS(stagesS?.prebuild)}`,
+      `agent ${formatDurationS(stagesS?.agent)}`,
+      `validate ${formatDurationS(stagesS?.validate)}`,
+    ];
+    if (stagesS) {
+      for (const [k, v] of Object.entries(stagesS)) {
+        if (k !== "prebuild" && k !== "agent" && k !== "validate") {
+          const d = finiteDurationS(v);
+          if (d !== null) durationParts.push(`${k} ${formatDurationS(d)}`);
+        }
+      }
+    }
+    bullets.push(`**Durations:** ${durationParts.join(", ")}.`);
+    const baseDetail = outWhat || (landedSha ? `commit ${landedSha}` : `host ${outHost}`);
     stages.push({
       stage: isBlocked ? "Blocked" : landedSha ? "Landed" : "Outcome",
       tone: isBlocked ? "blocked" : landedSha ? "ready" : "neutral",
       title: outKind,
-      detail: outWhat || (landedSha ? `commit ${landedSha}` : `host ${outHost}`),
+      detail: `${baseDetail} (${durationParts.join(", ")})`,
       at: outAt,
+    });
+  }
+
+  if (followUp) {
+    const wakeOutcome = typeof followUp.outcome === "string" && followUp.outcome ? followUp.outcome : "unknown";
+    const wakeHost = typeof followUp.host === "string" && followUp.host ? followUp.host : null;
+    const wakeWhat = typeof followUp.what === "string" && followUp.what ? followUp.what : "";
+    const wakeAt = typeof followUp.at === "number"
+      ? followUp.at
+      : typeof followUp.archived_at === "number"
+        ? followUp.archived_at
+        : null;
+    const wakeGen = typeof followUp.generation === "string" && followUp.generation ? followUp.generation : null;
+    const wakeFailed = wakeOutcome === "blocked"
+      || wakeOutcome === "needsClarification"
+      || wakeOutcome === "failed"
+      || wakeOutcome === "error"
+      || wakeOutcome === "refused"
+      || wakeOutcome === "cancelled"
+      || wakeOutcome === "timed_out";
+    const wakeSucceeded = wakeOutcome === "answered"
+      || wakeOutcome === "landed"
+      || wakeOutcome === "done"
+      || wakeOutcome === "ok"
+      || wakeOutcome === "completed";
+    const wakeTone: CaseNarrativeStage["tone"] = wakeFailed ? "blocked" : wakeSucceeded ? "ready" : "neutral";
+    const wakeHostBit = wakeHost ? ` on \`${wakeHost}\`` : "";
+    const wakeGenBit = wakeGen ? ` (gen ${wakeGen})` : "";
+    bullets.push(`**Follow-up Wake:** \`${wakeOutcome}\`${wakeGenBit}${wakeHostBit}${wakeWhat ? ` — ${wakeWhat}` : ""}.`);
+    stages.push({
+      stage: "Follow-up Wake",
+      tone: wakeTone,
+      title: `outcome_wake (${wakeOutcome})`,
+      detail: wakeWhat || (wakeHost ? `host ${wakeHost}` : "steward wake"),
+      at: wakeAt,
     });
   }
 
@@ -4609,12 +4684,42 @@ live_msg as (
   order by q.msg_id desc limit 1
 ),
 latest_out as (
-  select o.msg_id, o.host, floor(extract(epoch from o.at))::bigint as at, o.body, a.message as archived_message
+  select o.msg_id, o.gen, o.host, floor(extract(epoch from o.at))::bigint as at, o.body, a.message as archived_message,
+    floor(extract(epoch from a.enqueued_at))::bigint as enqueued_at
   from lung.outcome o
   left join pgmq.a_pool a on a.msg_id = o.msg_id
-  where o.q = 'pool' and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
-    or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug)))
+  where o.q = 'pool'
+    and coalesce(a.message->>'kind', '') <> 'outcome_wake'
+    and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
+      or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug)))
   order by o.at desc limit 1
+),
+follow_up_wake as (
+  select
+    w.msg_id,
+    floor(extract(epoch from w.enqueued_at))::bigint as enqueued_at,
+    floor(extract(epoch from w.archived_at))::bigint as archived_at,
+    w.message as archived_message,
+    wo.host,
+    floor(extract(epoch from wo.at))::bigint as at,
+    wo.gen,
+    wo.body
+  from latest_out lo
+  join pgmq.a_pool w on w.message->>'kind' = 'outcome_wake'
+    and (
+      w.message->>'item_id' = coalesce(nullif(lo.archived_message->>'id', ''), :'id')
+      or w.message->>'item_id' = :'id'
+      or exists (select 1 from target_item ti where w.message->>'item_id' in (ti.item_id::text, ti.slug))
+    )
+    and nullif(w.message->>'project', '') is not distinct from coalesce(
+      nullif(lo.archived_message->>'project', ''),
+      nullif(lo.body->>'project', ''),
+      (select nullif(ti.project_slug, '') from target_item ti)
+    )
+    and coalesce(nullif(w.message->>'generation', ''), nullif(w.message->>'gen', '')) = lo.gen::text
+  left join lung.outcome wo on wo.q = 'pool' and wo.msg_id = w.msg_id
+  order by coalesce(wo.at, w.archived_at, w.enqueued_at) desc, w.msg_id desc
+  limit 1
 ),
 lineage_rows as (
   select jsonb_build_object(
@@ -4661,7 +4766,7 @@ select case
         'intent', coalesce((select nullif(lm.message->>'intent', '') from live_msg lm), (select nullif(lo.archived_message->>'intent', '') from latest_out lo)),
         'deps', coalesce((select lm.message->'deps' from live_msg lm), '[]'::jsonb),
         'class', (select nullif(lm.message->>'class', '') from live_msg lm),
-        'enqueued_at', (select lm.enqueued_at from live_msg lm),
+        'enqueued_at', coalesce((select lm.enqueued_at from live_msg lm), (select lo.enqueued_at from latest_out lo)),
         'vt', (select lm.vt from live_msg lm)
       ) from target_item ti),
       (select jsonb_build_object(
@@ -4689,9 +4794,10 @@ select case
         'title', coalesce(nullif(lo.archived_message->>'title', ''), split_part(coalesce(nullif(lo.body->>'what', ''), nullif(lo.body->>'intent', ''), lo.archived_message->>'intent', ''), E'\n', 1)),
         'status', coalesce(lo.body->>'outcome', 'unknown'),
         'priority', 0, 'files', '[]'::jsonb,
-        'project', nullif(lo.body->>'project', ''),
+        'project', coalesce(nullif(lo.body->>'project', ''), nullif(lo.archived_message->>'project', '')),
         'initiative_slug', null, 'initiative_title', null,
-        'created_at', lo.at, 'updated_at', lo.at,
+        'created_at', coalesce(lo.enqueued_at, lo.at), 'updated_at', lo.at,
+        'enqueued_at', lo.enqueued_at,
         'prompt', coalesce(nullif(lo.archived_message->>'intent', ''), nullif(lo.body->>'intent', '')),
         'intent', coalesce(nullif(lo.archived_message->>'intent', ''), nullif(lo.body->>'intent', ''))
       ) from latest_out lo)
@@ -4701,8 +4807,23 @@ select case
       'outcome', lo.body->>'outcome', 'kind', lo.body->>'kind',
       'what', lo.body->>'what', 'landed_sha', lo.body->>'landedSha',
       'spent_pico', lo.body->>'spentPico', 'wall_seconds', lo.body->>'wallS',
+      'stages_s', lo.body->'stagesS',
       'cause', lo.body->'cause'
     ) from latest_out lo),
+    'follow_up', (select jsonb_build_object(
+      'msg_id', fw.msg_id,
+      'kind', fw.archived_message->>'kind',
+      'item_id', fw.archived_message->>'item_id',
+      'project', fw.archived_message->>'project',
+      'generation', coalesce(nullif(fw.archived_message->>'generation', ''), nullif(fw.archived_message->>'gen', '')),
+      'enqueued_at', fw.enqueued_at,
+      'archived_at', fw.archived_at,
+      'host', fw.host,
+      'at', coalesce(fw.at, fw.archived_at),
+      'outcome', coalesce(fw.body->>'outcome', case when fw.archived_at is not null then 'archived' else null end),
+      'what', fw.body->>'what',
+      'cause', fw.body->'cause'
+    ) from follow_up_wake fw),
     'lineage', coalesce((select jsonb_agg(obj) from lineage_rows), '[]'::jsonb),
     'incident', (select to_jsonb(li) from linked_inc li)
   )
