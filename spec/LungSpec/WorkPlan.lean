@@ -16,7 +16,7 @@ with a loop, builds the agent's environment, the prompt and the orchestrator's s
   answer (`route`) and the deadline in milliseconds. The `lung` binary path is the caller's, for building the agent's command; `plan` does not read it.
 * `Plan`: the branch (`WorkBranch.pick` over `agent/<task id>`), the agent's environment (`WorkEnv.agentEnv`, orchestrated), the prompt (`WorkPrompt.prompt` of the decoded item) and the orchestrator's input
   (`WorkSpec.spec`, its fuse the exact picodollars of the profile's fuse text).
-* `plan item profile cls f`: decode the item (`WorkItem.decode`), read the profile for the routed class (`WorkProfile.profileOfClass`), read the fuse text as picodollars (`WorkPrompt.picoOfUsd`), then call
+* `plan item profile cls f`: decode the item (`WorkItem.decode`), authorize the item budget under the routed class (`WorkProfile.profileForTask`), read the fuse text as picodollars (`WorkPrompt.picoOfUsd`), then call
   the landed functions. The first refusal, in that order, is the answer: `Refusal.item`, `Refusal.profile`, `Refusal.fuse` (a fuse text that is not an exact decimal). No default is ever put in place of one.
 
 Proved: `plan_branch` (the branch is `WorkBranch`'s for the task id), `plan_spec_carries` (the spec's `taskId` is the task id and its `prompt` is the plan's), `plan_refuses_item` and
@@ -63,7 +63,7 @@ structure Facts where
 inductive Refusal where
   /-- The pool item is refused by `WorkItem.decode`. -/
   | item (r : WorkItem.Refusal)
-  /-- The host profile is refused by `WorkProfile.profileOfClass`. -/
+  /-- The profile or task budget is refused by `WorkProfile.profileForTask`. -/
   | profile (r : WorkProfile.Refusal)
   /-- The fuse text is not an exact decimal dollar amount (`WorkPrompt.picoOfUsd` is none). -/
   | fuse (text : String)
@@ -98,20 +98,21 @@ def memoryMembersOf (profile : Json) (project : String) (runId : String := "") :
 def branchOf (taken : List String) (taskId : String) : String := WorkBranch.pick taken ("agent/" ++ taskId)
 
 /-- **The plan**: decode the item, read the profile for the class, read the fuse as picodollars, and assemble the rest from the landed functions. The first refusal is the answer. -/
-def planWith (envOf : List (String × String) → List (String × Option String)) (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
+def planWith (envOf : List (String × String) → List (String × Option String)) (item : Json) (profile : Json) (cls : Option String) (f : Facts)
+    (memoryRunId : String) (membersOf : WorkEnv.Input → List (String × String) := WorkEnv.agentEnv) : Except Refusal Plan :=
   match WorkItem.decode item with
   | .error r => .error (.item r)
   | .ok it =>
-    match WorkProfile.profileOfClass profile cls with
+    match WorkProfile.profileForTask item profile cls with
     | .error r => .error (.profile r)
     | .ok pr =>
       match WorkPrompt.picoOfUsd pr.fuseUsd with
       | none => .error (.fuse pr.fuseUsd)
       | some pico =>
-        match memoryMembersOf profile it.project f.taskId with
+        match memoryMembersOf profile it.project memoryRunId with
         | .error r => .error (.profile r)
         | .ok mem =>
-          let env := WorkEnv.agentEnv
+          let env := membersOf
             { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } ++ mem
           let prompt := WorkPrompt.prompt it.intent it.doneWhen it.files
           .ok { branch := branchOf f.taken f.taskId, env, prompt
@@ -122,7 +123,7 @@ def planWith (envOf : List (String × String) → List (String × Option String)
 
 /-- **The plan** with the spec's agent environment as the plain members (the first form of this module; `planWith` takes the builder the launch needs: `LungSpec.WorkLaunch.envList`). -/
 def plan (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
-  planWith (fun env => env.map (fun kv => (kv.1, some kv.2))) item profile cls f
+  planWith (fun env => env.map (fun kv => (kv.1, some kv.2))) item profile cls f f.taskId
 
 /-- **The branch is `WorkBranch`'s** for the task id (and the names the repository has). -/
 theorem plan_branch (item profile : Json) (cls : Option String) (f : Facts) (p : Plan)
@@ -163,7 +164,7 @@ theorem plan_refuses_item (item profile : Json) (cls : Option String) (f : Facts
 
 /-- **A profile refusal is the plan's refusal** when the item decodes, whatever the facts. -/
 theorem plan_refuses_profile (item profile : Json) (cls : Option String) (f : Facts) (it : WorkItem.Item) (r : WorkProfile.Refusal)
-    (hi : WorkItem.decode item = .ok it) (h : WorkProfile.profileOfClass profile cls = .error r) :
+    (hi : WorkItem.decode item = .ok it) (h : WorkProfile.profileForTask item profile cls = .error r) :
     plan item profile cls f = .error (.profile r) := by
   unfold plan planWith; rw [hi]; simp only []; rw [h]
 
@@ -237,7 +238,7 @@ theorem memoryMembersOf_run_id_is_item (profile : Json) (project runId : String)
 
 /-- **What the plan's environment is**: for every plan that was made, the item decoded, the profile was read for the class, the memory members were read, and the environment is `WorkEnv.agentEnv` followed by them. -/
 theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
-    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass profile cls = .ok pr ∧ memoryMembersOf profile it.project f.taskId = .ok mem ∧
+    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileForTask item profile cls = .ok pr ∧ memoryMembersOf profile it.project f.taskId = .ok mem ∧
       p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } ++ mem := by
   unfold plan planWith at h
   split at h
@@ -257,7 +258,7 @@ theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Pl
 /-- **Off is today**: a plan for a profile with no `memory` key has exactly `WorkEnv.agentEnv` as its environment, byte for byte what it was before slice 10. -/
 theorem plan_env_off (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p)
     (hm : WorkProfile.fieldOf profile "memory" = none) :
-    ∃ pr, WorkProfile.profileOfClass profile cls = .ok pr ∧
+    ∃ pr, WorkProfile.profileForTask item profile cls = .ok pr ∧
       p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } := by
   obtain ⟨it, pr, mem, _, hpr, hmem, he⟩ := plan_env item profile cls f p h
   rw [memoryMembersOf_absent profile it.project hm f.taskId] at hmem
@@ -294,7 +295,7 @@ private theorem witnessItem_decode :
   rfl
 
 private theorem witnessProfile_decode :
-    WorkProfile.profileOfClass witnessProfile none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5" } := by
+    WorkProfile.profileForTask witnessItem witnessProfile none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5", allowanceUsd := "2.5" } := by
   rfl
 
 private theorem witnessProfile_no_memory :
@@ -367,7 +368,9 @@ theorem plan_spec_carries_taskKind_witness :
   have hok : ∃ p, plan item witnessProfile none witnessFacts = .ok p := by
     unfold plan planWith
     rw [hdec]
-    simp only [witnessProfile_decode]
+    have hp : WorkProfile.profileForTask item witnessProfile none =
+        .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5", allowanceUsd := "2.5" } := rfl
+    simp only [hp]
     have hu : WorkPrompt.picoOfUsd "2.5" = some 2500000000000 := by decide +kernel
     simp only [hu]
     rw [memoryMembersOf_absent witnessProfile "lung" witnessProfile_no_memory witnessFacts.taskId]
@@ -407,8 +410,8 @@ example : plan witnessItem (Json.mkObj [("model", Json.str "m"), ("calls_per_hou
     = .error (.profile (.wrongType "memory.token_env")) := by
   unfold plan planWith
   rw [witnessItem_decode]
-  have hp : WorkProfile.profileOfClass (Json.mkObj [("model", Json.str "m"), ("calls_per_hour", Json.num (JsonNumber.fromNat 60)), ("verify_rounds", Json.num (JsonNumber.fromNat 6)), ("orchestrate_fuse_usd", Json.str "2.5"),
-    ("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "sk-secret"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-")])]) none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5" } := by rfl
+  have hp : WorkProfile.profileForTask witnessItem (Json.mkObj [("model", Json.str "m"), ("calls_per_hour", Json.num (JsonNumber.fromNat 60)), ("verify_rounds", Json.num (JsonNumber.fromNat 6)), ("orchestrate_fuse_usd", Json.str "2.5"),
+    ("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "sk-secret"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-")])]) none = .ok { model := "m", callsPerHour := 60, verifyRounds := 6, fuseUsd := "2.5", allowanceUsd := "2.5" } := by rfl
   simp only [hp]
   have hu : WorkPrompt.picoOfUsd "2.5" = some 2500000000000 := by decide +kernel
   simp only [hu]

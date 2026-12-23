@@ -165,6 +165,31 @@ mesh="$T/mesh.json"; jq -n '{identities:[{id:"forge",profile:"coder"},{id:"augur
 cp "$T/home/host.json" "$T/home/host.json.noid"; jq '. + {identities:1}' "$T/home/host.json.noid" > "$T/home/host.id.json"
 claimto() { jq -nc --arg id "$1" --argjson extra "$2" '{claimed:$id, msg:1, gen:1, body:({id:$id, project:"proj", intent:"make the change", done_when:"it is made"} + $extra)}' > "$T/claim.$1.json"; }
 launch_of() { jq -r '.agent.env.LUNG_TASK_LAUNCH' "$T/kept/$1/orch-spec.json"; }
+# The task can lower the operator's fuse, not raise it. Exercise both the
+# orchestrator input and the direct report launch (pool messages 7836/7837).
+jq '.orchestrate_fuse_usd=25 | del(.classes.everyday.fuse_usd)' "$T/home/host.json.noid" > "$T/home/host.json"
+route_before=$(wc -l < "$T/route.log")
+budget='{"allowance_usd":"0.40","fuse_usd":"0.75"}'
+claimto bounded "$budget"; work bounded
+jq -e '.fuse == 750000000000 and (.agent.env.LUNG_TASK_LAUNCH | split(" ") |
+  index("LUNG_ALLOWANCE_USD=0.40") != null and index("LUNG_FUSE_USD=0.75") != null)' "$T/spec.copy" >/dev/null && ran_case || fail 'orchestrated task lost its money settings'
+cp "$T/tool/scripts/task" "$T/task.orig"
+cat > "$T/tool/scripts/task" <<'REPORT'
+#!/bin/bash
+set -eu
+[ "$1" = --report ]
+read -ra launch <<< "$LUNG_TASK_LAUNCH"
+"${launch[@]}" sh -c 'printf "%s|%s" "$LUNG_ALLOWANCE_USD" "$LUNG_FUSE_USD"' > "$HOME/report-budget"
+REPORT
+claimto smallreport "$(jq -c '. + {task_kind:"report",deliverable:"finding"}' <<<"$budget")"; work smallreport
+[ "$(cat "$T/report-budget")" = '0.40|0.75' ] && ran_case || fail 'report process inherited the operator fuse'
+cp "$T/task.orig" "$T/tool/scripts/task"
+cp "$T/home/host.json.noid" "$T/home/host.json"
+for invalid in '{"fuse_usd":"1.51"}' '{"fuse_usd":"0"}' '{"fuse_usd":null}' '{"fuse_usd":"invalid"}' '{"allowance_usd":"1","fuse_usd":"0.75"}'; do
+  claimto badmoney "$invalid"; rm -f "$T/orch.argv"; work badmoney
+  [ ! -e "$T/orch.argv" ] && jq -e '.outcome.outcome=="blocked"' "$T/report.badmoney.json" >/dev/null && ran_case || fail "launched invalid budget: $invalid"
+done
+[ "$(wc -l < "$T/route.log")" = "$route_before" ] && ran_case || fail 'budgeted task used separate classifier'
 # flag on, a nameless item: the launch is byte for byte the launch with the flag off (the ids and scratch names aside), and carries neither member
 claim idnta proj; work idnta LUNG_MESH="$mesh" && claim idntb proj && cp "$T/home/host.id.json" "$T/home/host.json" && work idntb LUNG_MESH="$mesh" && ran_case || fail "a nameless item with identities on failed the worker: $(cat "$T/out.idntb")"
 normspec() { jq -S 'del(.deadlineMs)' "$1" | sed -E "s#lung-run\\.[A-Za-z0-9]+#S#g; s#idnt[ab]#ID#g"; }

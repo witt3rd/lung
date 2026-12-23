@@ -35,7 +35,9 @@ handles too. The agent follows a pointer with `recall(handle)` (the python helpe
 
 `lung-agent limits` prints the effective values and where each came from; the journal's first record stores them.
 
-**Money in the agent (decision 0032).** Off unless `LUNG_SPEND=1`, and then the run's money is real dollars, exactly: the
+**Worker budgets.** `WorkProfile.profileForTask` checks the requested allowance and fuse against the operator's routed class fuse (host fallback). An item can lower that fuse, not raise it. An explicit task budget uses the requested class or the project's default without a separate paid classifier call. The worker passes the same checked amounts to report and editing agents, and the hard fuse to the orchestrator and task broker. A restricted worker still reserves the full enrolled exposure required by migration 0072; a smaller execution fuse does not change that reservation.
+
+**Money in the agent (decision 0032).** When dollar settings are supplied, the run's money is real dollars, exactly: the
 sum, per call, of the cost the **provider reports** (`usage.cost`, read into picodollars by integer arithmetic on its own
 digits and exponent, `LungSpec.Money.ofAmount`), else the call's usage times the **route's prices** (`LUNG_PRICE_IN`,
 `LUNG_PRICE_CACHED`, `LUNG_PRICE_OUT`, dollars per million tokens), else an **error** — never zero and never a guess. The

@@ -314,25 +314,6 @@ theorem launchEnv_own (delivery : ProviderLaunch.Delivery) (ambient : List Strin
     launchEnv delivery ambient scratch lungBin false repo xro xpath wall members =
       WorkLaunch.envList (ProviderLaunch.tailOf delivery) ambient { scratch, lungBin, members, repo := none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
 
-/-- Build the agent's environment members from a resolved provider (`ProviderEnv.agentEnvWith`) plus the profile's memory members (`WorkPlan.memoryMembersOf`).
-Filters host `agent_env` credential keys (`ProviderEnv.filterCredentialKeys`) and attaches `LUNG_OAUTH_DIR` or `LUNG_CREDENTIAL_FILE` from the resolved binding. -/
-def agentEnvFor (resolved : Option ProviderResolve.ResolvedProvider) (prof : Json) (cls : Option String)
-    (project tid mesh scratch : String) (route : Option WorkEnv.Route) : List (String × String) :=
-  match WorkProfile.profileOfClass prof cls with
-  | .error _ => []
-  | .ok pr =>
-    let mem := (WorkPlan.memoryMembersOf prof project).toOption.getD []
-    ProviderEnv.agentEnvWith resolved
-      { profile := pr, tid, mesh, scratch, orchestrated := true, route } ++ mem
-
-theorem agentEnvFor_error (resolved : Option ProviderResolve.ResolvedProvider) (prof : Json) (cls : Option String)
-    (project tid mesh scratch : String) (route : Option WorkEnv.Route) (e : WorkProfile.Refusal)
-    (herr : WorkProfile.profileOfClass prof cls = .error e) :
-    agentEnvFor resolved prof cls project tid mesh scratch route = [] := by
-  simp [agentEnvFor, herr]
-
-example : agentEnvFor none (Json.mkObj []) none "p" "t" "m" "/s" none = [] := by decide
-
 /-- **The orchestrator's own environment**: the lander's deadline and attempts, the review output; a foreign project also trusts the pool's `repos` for `mise`. -/
 def reviewEnv (scratch home : String) (foreign : Bool) : List (String × Option String) :=
   [("LAND_DEADLINE", some "3600"), ("LAND_ATTEMPTS", some "30"), ("LUNG_REVIEW_OUT", some (scratch ++ "/review.json"))]
@@ -710,8 +691,8 @@ theorem brokerMintReq_exact (p r a : String) (n : Option Nat) (d : Nat) (req : B
 #guard (brokerMintReq "p" "r" "a" none 99).isNone
 #guard (brokerMintReq "p" "r" "a" (some 0) 99).isNone
 
-def brokerLimitPico (prof : Json) (cls : Option String) : Option Nat := do
-  let pr ← (WorkProfile.profileOfClass prof cls).toOption
+def brokerLimitPico (item prof : Json) (cls : Option String) : Option Nat := do
+  let pr ← (WorkProfile.profileForTask item prof cls).toOption
   WorkPrompt.picoOfUsd pr.fuseUsd
 
 /-- Map run completion status to `BrokerMint.RunEndEvent` for `endRevokes`. -/

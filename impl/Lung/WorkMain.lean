@@ -378,7 +378,8 @@ def run (c : Ctx) : IO UInt32 := do
     let dbProfile ← match ← Lung.PoolQueue.connFromProfile c.profPath with
       | .error e => pure (.error e)
       | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
-    let answer ← if dbProfile.isOk then askRouter c scratch else pure none
+    let answer ← if WorkProfile.hasTaskBudget c.item then pure (some (WorkerFunding.answer c.item))
+      else if dbProfile.isOk then askRouter c scratch else pure none
     pure (WorkSteps.resolveForWork project c.prof answer dbProfile WorkRun.defaultObs scopeNames)
   let rr ← match resolution with
     | .error err =>
@@ -414,23 +415,26 @@ def run (c : Ctx) : IO UInt32 := do
   let (_, envOut, _) ← sh "env" #["-0"]
   let ambient := WorkRun.ambientNames envOut
   let delivery := WorkSteps.deliveryOf rr.resolved.binding
-  let mut resolvedMembers := WorkSteps.agentEnvFor (some rr.resolved) c.prof cls project tid mesh scratch (some rte)
   let mut mintedBroker : Option (String × String × BrokerMint.MintedKey) := none
   if let some endpoint := WorkSteps.brokerEndpointOf rr.resolved.binding then
     let bearer := (← IO.getEnv "LUNG_BROKER_TOKEN").getD ""
-    let some req := WorkSteps.brokerMintReq project tid rr.resolved.allowanceId (WorkSteps.brokerLimitPico c.prof cls) (deadlineMs / 1000)
+    let some req := WorkSteps.brokerMintReq project tid rr.resolved.allowanceId (WorkSteps.brokerLimitPico c.item c.prof cls) (deadlineMs / 1000)
       | return ← endWith c made (WorkEnd.endNoAccess c.item)
     match ← Lung.ScopePreflight.mintKey endpoint bearer req (some owall) with
     | .ok (mk, secret) =>
       let credFile := WorkSteps.brokerCredFile scratch
       Lung.ScopePreflight.writeKeyFile credFile secret
       mintedBroker := some (endpoint, bearer, mk)
-      resolvedMembers := WorkSteps.withCredFile credFile resolvedMembers
     | .error detail =>
       say c s!"broker mint failed for {c.id}: {detail}"
       return ← endWith c made (WorkEnd.endNoAccess c.item)
-  let launchEnv := fun _ => WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo tc.xro tc.xpath wall (WorkSteps.launchMembers route resolvedMembers rr.resolved.kind)
-  match WorkPlan.planWith launchEnv c.item c.prof cls facts with
+  let launchEnv := fun members =>
+    let resolvedMembers := match mintedBroker with
+      | some _ => WorkSteps.withCredFile (WorkSteps.brokerCredFile scratch) members
+      | none => members
+    WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo tc.xro tc.xpath wall (WorkSteps.launchMembers route resolvedMembers rr.resolved.kind)
+  -- Preserve the provider launch's existing memory scope: no memory run ID supplied.
+  match WorkPlan.planWith launchEnv c.item c.prof cls facts "" (ProviderEnv.agentEnvWith (some rr.resolved)) with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"
     endWith c made (WorkEnd.endNoPlan c.item)
