@@ -387,4 +387,22 @@ example : Authority.enrolledWorker.stopAdmission none = true ∧
     Authority.enrolledWorker.stopAdmission (some "f") = false ∧
     Authority.enrolledWorker.schema ≠ Authority.operatorProfile.schema := by decide
 
+/-- Pool L10/L19 (vendor/vbm-dispatcher/VbmDispatcher/Pool.lean, pool/conformance.sh):
+    a spent delivery cannot win another claim. Run the store's fenced reaper
+    before dispatch selection, even when there is no selectable work (7858).
+    Never send a global maintenance command through an enrolled worker. -/
+def Authority.dispatchRead (a : Authority) (q snapshot : String) : String :=
+  match a with
+  | .operatorProfile => if q == "pool" then "select lung.reap(:'q') as reaped \\gset\n" ++ snapshot else snapshot
+  | .enrolledWorker => snapshot
+
+theorem scoped_dispatch_read (q snapshot : String) :
+    Authority.enrolledWorker.dispatchRead q snapshot = snapshot := rfl
+
+theorem pool_dispatch_reaps_first (snapshot : String) :
+    Authority.operatorProfile.dispatchRead "pool" snapshot =
+      "select lung.reap(:'q') as reaped \\gset\n" ++ snapshot := rfl
+
+example : Authority.operatorProfile.dispatchRead "inbox" "read" = "read" := by decide
+
 end LungSpec.QueueConn

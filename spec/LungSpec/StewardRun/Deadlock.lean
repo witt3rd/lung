@@ -218,6 +218,19 @@ def leaseLapsedMsgIds (outcomeJsons : List Json) : List Nat :=
       (j.getObjVal? "msg_id").toOption >>= (·.getNat?.toOption)
     else none
 
+/-- Story 1.2.2, interrupted publication: loss of the report does not say
+    whether the recipient already has the result. Do not spend on a new ID. -/
+def mechanicalRetry (kind : String) (alreadyRetried leaseLapsed : Bool) : Bool :=
+  !leaseLapsed && !alreadyRetried &&
+    (kind == "runFailed" || kind == "readOnlyPath" || kind == "providerStall" || kind == "redBase")
+
+theorem lapsed_never_retried (kind : String) (already : Bool) :
+    mechanicalRetry kind already true = false := rfl
+
+example : mechanicalRetry "runFailed" false false = true ∧
+    mechanicalRetry "runFailed" false true = false ∧
+    mechanicalRetry "runFailed" true false = false := by decide
+
 /-- Whether `slug` is already a decomposition child (contains `"-part-"`). -/
 def isDecompositionChild (slug : String) : Bool :=
   containsSubstr slug "-part-"
