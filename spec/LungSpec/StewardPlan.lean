@@ -818,4 +818,23 @@ example :
   refine ⟨by decide +kernel, ?_⟩
   exact select_ready_nil { base with backlog := ⟨[]⟩ } (by decide +kernel) [] 1
 
+/-- Story 2.2.2: an independent mark may complete an active initiative
+    without a planner's empty submission, but only when every obligation
+    has current evidence or a waiver, and no work or owner decision remains.
+    The store checks these facts under the initiative lock. -/
+def acceptedCompletion (active waiting verifiedHere : Bool)
+    (closedEntries terminalItems : List Bool) : Bool :=
+  active && !waiting && verifiedHere && !closedEntries.isEmpty &&
+    closedEntries.all id && terminalItems.all id
+
+theorem acceptedCompletion_exact (a w v : Bool) (ds items : List Bool) :
+    acceptedCompletion a w v ds items = true ↔
+    a = true ∧ w = false ∧ v = true ∧ ds ≠ [] ∧ (∀ d ∈ ds, d = true) ∧ (∀ i ∈ items, i = true) := by
+  simp [acceptedCompletion, List.all_eq_true, and_assoc]
+
+example : acceptedCompletion true false true [true] [true] = true ∧
+    acceptedCompletion true false true [true, false] [] = false ∧
+    acceptedCompletion true false true [true] [false] = false ∧
+    acceptedCompletion true false false [true] [] = false := by decide
+
 end LungSpec.StewardPlan

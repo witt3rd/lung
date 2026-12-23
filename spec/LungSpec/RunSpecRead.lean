@@ -109,6 +109,20 @@ theorem text_not_landed (r : VbmDispatcher.Report) (tj : Option Json) (x : Strin
 
 #guard textResult ⟨.done [],none⟩ (some (Json.mkObj [("reply",.str "ok"),("revision",.str "abc")])) == some ("ok","abc")
 
+/-- Story 2.2.2: retain the recipient's landed revision, never the pre-rebase
+    candidate or the seven-character display value, as a separate observation. -/
+def landingObservation (r : VbmDispatcher.Report) : Json :=
+  match r.landed with
+  | some commit => .str commit
+  | none => .null
+
+theorem landingObservation_exact (r : VbmDispatcher.Report) (commit : String) :
+    landingObservation r = .str commit ↔ r.landed = some commit := by
+  unfold landingObservation
+  cases r.landed <;> simp
+
+example : landingObservation ⟨.done [], some "abcdef012345"⟩ = .str "abcdef012345" := rfl
+
 def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json := Id.run do
   let body := LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj
   let some (reply,rev) := textResult r tj | return body

@@ -827,4 +827,40 @@ example : (profileForTask (taskBudgetSample "0.75") operatorSample none).toOptio
     (fun p => (p.allowanceUsd, p.fuseUsd)) = some ("0.40", "0.75") := by decide +kernel
 example : (profileForTask (taskBudgetSample "25.01") operatorSample none).isOk = false := by decide +kernel
 
+/-- Story 2.2.2: a project spending window is not authority to spend it on
+    one job. Only the operator's explicit task pair may fund a steward send. -/
+def commissionTerms (row : Json) : Option (String × String) := do
+  let terms ← (row.getObjVal? "task_budget").toOption
+  let a ← (terms.getObjValAs? String "allowance_usd").toOption
+  let f ← (terms.getObjValAs? String "fuse_usd").toOption
+  match checkBudget a f with
+  | .ok () => some (a, f)
+  | .error _ => none
+
+theorem commissionTerms_valid (row : Json) (a f : String)
+    (ok : commissionTerms row = some (a, f)) :
+    ∃ pa pf, WorkPrompt.picoOfUsd a = some pa ∧ WorkPrompt.picoOfUsd f = some pf ∧ 0 < pa ∧ pa ≤ pf := by
+  unfold commissionTerms at ok
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
+  split at h
+  · cases h; exact checkBudget_ok _ _ (by assumption)
+  · contradiction
+
+example : commissionTerms (Json.mkObj [("task_budget", taskBudgetSample "0.75")]) = some ("0.40", "0.75") := by decide +kernel
+example : commissionTerms operatorSample = none := by decide +kernel
+example : commissionTerms (Json.mkObj [("task_budget", taskBudgetSample "0.01")]) = none := by decide +kernel
+
+/-- Apply only operator-sourced amounts to the outgoing message. -/
+def commissionBody (row body : Json) : Option Json := do
+  let (a, f) ← commissionTerms row
+  let .obj fields := body | none
+  return .obj ((fields.insert "allowance_usd" (.str a)).insert "fuse_usd" (.str f))
+
+theorem no_terms_no_send (row body : Json) (h : commissionTerms row = none) :
+    commissionBody row body = none := by simp [commissionBody, h]
+
+example : commissionBody operatorSample (Json.mkObj []) = none := by decide +kernel
+
 end LungSpec.WorkProfile
