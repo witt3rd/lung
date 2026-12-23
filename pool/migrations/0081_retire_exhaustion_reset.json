@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- Keep the 0053 dependency trigger. Only lung.reap may retire exhausted deliveries.\ndrop trigger if exists trg_sweep_zombies_on_outcome on lung.outcome; drop function if exists lung.trg_fn_sweep_zombies_on_outcome(); drop function if exists lung.sweep_exhausted_pool_zombies(); ",
+        "down": "create or replace function lung.sweep_exhausted_pool_zombies()\nreturns integer\nlanguage plpgsql security definer set search_path = public, lung, pgmq, pg_temp as $$\ndeclare\n  v_count integer := 0;\n  v_rec record;\nbegin\n  if to_regclass('pgmq.q_pool') is null then\n    return 0;\n  end if;\n  for v_rec in\n    select msg_id, read_ct, message\n    from pgmq.q_pool\n    where vt < now() - interval '2 minutes'\n      and read_ct > coalesce(nullif(message->>'retries', '')::int, 1)\n  loop\n    delete from lung.hold where msg_id = v_rec.msg_id;\n    if coalesce((v_rec.message->>'_zombie_recovered')::boolean, false) = false then\n      update pgmq.q_pool\n      set read_ct = 0,\n          vt = now(),\n          message = jsonb_set(message, '{_zombie_recovered}', 'true'::jsonb)\n      where msg_id = v_rec.msg_id;\n    else\n      perform pgmq.archive('pool', v_rec.msg_id);\n      if nullif(v_rec.message->>'id', '') is not null then\n        update lung.items\n        set status = 'blocked', updated_at = now()\n        where slug = v_rec.message->>'id'\n          and status in ('ready', 'queued', 'claimed');\n      end if;\n    end if;\n    v_count := v_count + 1;\n  end loop;\n  return v_count;\nend $$;\n\ncreate or replace function lung.trg_fn_sweep_zombies_on_outcome()\nreturns trigger\nlanguage plpgsql security definer set search_path = public, lung, pgmq, pg_temp as $$\nbegin\n  perform lung.sweep_exhausted_pool_zombies();\n  return new;\nend $$;\n\ndrop trigger if exists trg_sweep_zombies_on_outcome on lung.outcome;\ncreate trigger trg_sweep_zombies_on_outcome\n  after insert on lung.outcome\n  for each statement\n  execute function lung.trg_fn_sweep_zombies_on_outcome();"
+      }
+    }
+  ]
+}

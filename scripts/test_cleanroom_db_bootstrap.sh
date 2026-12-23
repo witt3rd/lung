@@ -218,6 +218,24 @@ chmod +x "$T/bin/psql-steward"
 [ "$("$T/bin/psql-steward" -XAtc 'select slug from lung.goals')" = g-boot ] && ran_case || fail 'steward scope wrong'
 [ "$("$T/bin/psql-steward" -XAtc 'select count(limits) from lung.host_profiles')" = 0 ] && ran_case || fail 'steward saw host limits'
 jq -n '{id:"worker", queue:{host:"localhost", port:5432, db:"postgres"}, labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, claim_reserve_gb:0}' > "$T/profile.json"
+# No unrelated outcome may restore an exhausted delivery's retry budget.
+# With no selectable work, the next operator tick must still terminalize it.
+worker_sql() { "$T/bin/psql-worker" -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
+spent=$(worker_sql "select lung.send('pool','lost-ack','{\"retries\":0}',0)")
+other=$(worker_sql "select lung.send('pool','other-ack','{\"retries\":0}',0)")
+for id in lost-ack other-ack; do
+  [ "$(worker_sql "select gen from lung.claim('pool','$id',120)")" = 1 ] || fail 'missing fixture claim'
+done
+"$T/bin/psql-admin" -Xq -v ON_ERROR_STOP=1 -c "update pgmq.q_pool set vt=now()-interval '3 minutes' where msg_id=$spent"
+[ "$(worker_sql "select lung.finish('pool',$other,1,'{\"outcome\":\"done\"}')")" = t ] &&
+  [ "$(worker_sql "select gen,exhausted from lung.snapshot('pool') where msg_id=$spent")" = '1|t' ] && ran_case || fail 'unrelated finish reset exhausted work'
+for pass in first repeat; do
+  rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" "$D" tick "$T/profile.json" pool 120 >"$T/idle" 2>"$T/err" || rc=$?
+  [ "$rc" = 10 ] && [ ! -s "$T/idle" ] &&
+    [ "$(worker_sql "select count(*) from lung.outcomes('pool') where msg_id=$spent and body->>'outcome'='blocked' and body->'cause'->>'cause'='leaseLapsed'")" = 1 ] &&
+    [ "$(worker_sql "select count(*) from lung.snapshot('pool') where msg_id=$spent")" = 0 ] &&
+    [ "$(worker_sql "select lung.renew('pool',$spent,1,120)")" = f ] && ran_case || fail "missing idle retirement ($pass, rc=$rc)"
+done
 cat > "$T/wake.json" <<EOF
 {"kind":"timer_wake","steward":"steward:lung","project_id":"$PROJ","period":60,"slot":1,"deliberate_quiet":true}
 EOF

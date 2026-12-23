@@ -342,4 +342,20 @@ rc=0; runs --wake-file "$T/wake12.json" || rc=$?
 multi_plans=$(runq snapshot pool | jq -cs '[.[] | select(.body.task_kind == "plan_wave") | .body.id] | sort')
 [ "$rc" = 0 ] && jq -e '.plan_dispatched == 3' "$T/out" >/dev/null && [ "$multi_plans" = '["plan-init-3-0","plan-init-4-0","plan-init-5-0"]' ] && ran_case || fail "multi-plan parallelism failed: rc=$rc multi_plans=$multi_plans out=$(cat "$T/out")"
 
+# A real leaseLapsed row is not permission to repeat a possibly published effect.
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.items(item_id,project_id,initiative_id,slug,title,status,files,priority)
+values(gen_random_uuid(),'$PROJ','$INIT4','lost-report','Lost report','queued',array['a','b'],1);
+SQL
+runq send pool lost-report '{"project":"lung","retries":0}' >/dev/null
+lost=$(runq claim pool lost-report 30 | jq -er .msg_id)
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+update pgmq.q_pool set vt=clock_timestamp() where msg_id=$lost;
+select lung.reap('pool');
+SQL
+jq '.slot=13' "$T/wake12.json" > "$T/wake13.json"
+runs --wake-file "$T/wake13.json" || fail 'lost report wake failed'
+[ "$(docker exec "$ID" psql -XAtq -U postgres -d postgres -c "select status from lung.items where slug='lost-report'")" = blocked ] &&
+  runq snapshot pool | jq -se 'all(.body.id != "lost-report-retry")' >/dev/null && ran_case || fail 'lease loss silently authorized a new assignment'
+
 ran_done test_steward_autonomy

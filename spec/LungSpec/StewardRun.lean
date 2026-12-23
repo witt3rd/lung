@@ -592,10 +592,6 @@ def legacyEligible (clearIds : List String) (items : List ItemMeta) (initId : St
   StewardPlan.legacyMayComplete (!initId.isEmpty && clearIds.contains initId)
     (items.filterMap fun m => if m.initiativeId == initId then some m.status else none)
 
-/-- Transient/mechanical block kinds that the steward automatically self-heals with a fresh attempt. -/
-def isMechanicalBlock (kind : String) : Bool :=
-  kind == "runFailed" || kind == "readOnlyPath" || kind == "providerStall" || kind == "redBase"
-
 /-- Delay in seconds before dispatching a mechanical retry: `providerStall` backs off 180s so we do not
     immediately hammer a rate-limited/stalled upstream provider. -/
 def mechanicalRetryDelaySec (kind : String) : Nat :=
@@ -956,7 +952,7 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
 
 /-- Encode a focused decomposition planning task pool body for an item that blocked after retry,
     instructing the planner to split either an oversized multi-file item into single-file/single-area
-    `<slug>-part-<n>` items, or a single-file Lean spec that hit `leaseLapsed`/`timeout` into `Types` + `Proofs`
+    `<slug>-part-<n>` items, or a single-file Lean spec that hit `timeout` into `Types` + `Proofs`
     modules with explicit `deps`. -/
 def encodeDecomposePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (item : ItemMeta)
     (blockKind taskId replyTo : String) : Json :=
@@ -1259,7 +1255,7 @@ def blockedAfterRetryAskToRow (ctx : StewardAskPersist.AskContext) (itm : ItemMe
   let reasonNote :=
     if isDecompositionChild itm.entry.id then "already a decomposition child (-part-)"
     else if isSingleFileLeanSpec itm.entry.files then
-      s!"single-file Lean spec block kind '{blockKind}' without leaseLapsed/timeout"
+      s!"single-file Lean spec block kind '{blockKind}' requires review"
     else if itm.entry.files.length <= 1 then "single-file item cannot be split further"
     else s!"block kind '{blockKind}' is not auto-decomposable"
   { askId := aid
@@ -1517,7 +1513,7 @@ def incidentRowsToRecord (cursor : Nat × Nat) (allBlocked : List BlockDigest.Ro
 
 /-- Sync fresh pool outcomes into `lung.items`, self-heal mechanical blocks via `item_lineage`, and group repeated patterns in `lung.incidents`. -/
 def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (items : List ItemMeta) (allBlocked allLanded : List BlockDigest.Row) (cursor : Nat × Nat := (0, 0)) :
+    (items : List ItemMeta) (allBlocked allLanded : List BlockDigest.Row) (lapsed : List Nat) (cursor : Nat × Nat := (0, 0)) :
     List BlockDigest.Row → List String → m (Except (String × Nat) (List String))
   | [], healed => pure (.ok healed)
   | r :: rest, healed => do
@@ -1528,9 +1524,9 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
         if itm.status != "landed" then
           match ← p.updateItemStatus wi.projectId r.id "landed" with
           | .error e => pure (.error (e.message, e.exit))
-          | .ok () => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
-        else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
-      | none => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
+          | .ok () => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
+        else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
     else if BlockDigest.isBlocked r then
       match itemOpt with
       | some itm =>
@@ -1555,7 +1551,7 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
           | .ok () =>
             let retrySlug := Requeue.retryId r.id
             let alreadyRetried := Requeue.isRetry r.id || items.any (·.entry.id == retrySlug)
-            if isMechanicalBlock r.kind && !alreadyRetried then
+            if mechanicalRetry r.kind alreadyRetried (lapsed.contains r.msgId) then
               if itm.entry.doneWhen.isEmpty then
                 return .error (s!"lung-steward: {r.id}: no unique deliverable criterion", QueueCli.exitRefused)
               let newItemId := uuidFromTag s!"retry:{wi.projectId}:{itm.itemId}:{r.msgId}"
@@ -1570,10 +1566,10 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
                 let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts (some priorFail) itm.entry.doneWhen
                 match ← p.sendPool wi.poolQueue retrySlug body.compress (mechanicalRetryDelaySec r.kind) with
                 | .error e => pure (.error (e.message, e.exit))
-                | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest (healed ++ [retrySlug])
-            else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
-      | none => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
-    else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
+                | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest (healed ++ [retrySlug])
+            else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
+    else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
 
 /-- Auto-drain worker hosts that hit `>= hostSetupTimeoutThreshold` (3) consecutive `setupStep` exit-124 timeouts. -/
 def autoDrainTimeoutHosts {m : Type → Type} [Monad m] (p : Ports m)
@@ -2090,7 +2086,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let (itemMetas, initiatives, healed, drainedHosts, decomposePlans, retryEscalations, importedPlans, planAssessments, plannerOutcomeAsksRaw, deliverablesRecorded) ← match mode with
     | .shadow => pure (itemMetas, initiatives, [], [], [], [], [], [], [], 0)
     | .live =>
-      let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded (curAtUs, curMsgId) freshRows [] with
+      let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded leaseLapsedIds (curAtUs, curMsgId) freshRows [] with
         | .ok hs => pure hs
         | .error (msg, code) => do p.errLine msg; return code
       let dh ← match ← autoDrainTimeoutHosts p allDecodedRows freshRows timeoutMsgIds with
@@ -2715,8 +2711,11 @@ theorem witness_sync_outcomes_self_heal :
     let metas := [m1, m2]
     let b1 : BlockDigest.Row := ⟨1, "it1", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 1000⟩
     let b2 : BlockDigest.Row := ⟨2, "it2", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 2000⟩
-    let log := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] (0, 0) [b1, b2] []).run []).2
-    let logAfter := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] (1000, 1) [b2] []).run []).2
+    let log := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] [2] (0, 0) [b1, b2] []).run []).2
+    let logAfter := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] [2] (1000, 1) [b2] []).run []).2
+    Seen.updateItemStatus "it2" "blocked" ∈ log ∧
+    Seen.createRetryItem "it2-retry" "u2" ∉ log ∧
+    Seen.sendPool "pool" "it2-retry" ∉ log ∧
     Seen.updateItemStatus "it1" "blocked" ∈ log ∧
     Seen.createRetryItem "it1-retry" "u1" ∈ log ∧
     Seen.sendPool "pool" "it1-retry" ∈ log ∧
@@ -2725,9 +2724,9 @@ theorem witness_sync_outcomes_self_heal :
     Seen.recordIncident "00000000-0000-7000-8000-000000000001:runFailed" "it1" ∉ logAfter := by
   decide +kernel
 
-/-- Witness: `isMechanicalBlock` matches `runFailed` and `readOnlyPath` and excludes non-transient kinds. -/
+/-- Witness: `mechanicalRetry` without a lapse or prior retry matches `runFailed` and `readOnlyPath` and excludes non-transient kinds. -/
 theorem witness_mechanical_block :
-    isMechanicalBlock "runFailed" = true ∧ isMechanicalBlock "readOnlyPath" = true ∧ isMechanicalBlock "gate" = false := by
+    mechanicalRetry "runFailed" false false = true ∧ mechanicalRetry "readOnlyPath" false false = true ∧ mechanicalRetry "gate" false false = false := by
   decide +kernel
 
 /-- Witness: `buildReport` formats scoreboard first, then changed, then open. -/
@@ -3882,11 +3881,11 @@ theorem runHostRollWake_duplicate_no_side_effects (j : Json) (w : StewardHostRol
   let escAsk := blockedAfterRetryAskToRow askCtx childItem "fuse"
   lapsedIds == [12] &&
   (resTriage.1.toOption.map fun (c, p, e) => (c, p, e.map fun (m, k) => (m.entry.id, k))) ==
-    some (["big-item-retry", "lean-spec-retry"], ["plan-init-1-decompose-big-item-retry", "plan-init-1-decompose-lean-spec-retry"], [("big-item-part-1-retry", "fuse")]) &&
+    some (["big-item-retry"], ["plan-init-1-decompose-big-item-retry"], [("big-item-part-1-retry", "fuse"), ("lean-spec-retry", "runFailed")]) &&
   resTriage.2.contains (Seen.updateItemStatus "big-item-retry" "cancelled") &&
   resTriage.2.contains (Seen.sendPool "pool" "plan-init-1-decompose-big-item-retry") &&
-  resTriage.2.contains (Seen.updateItemStatus "lean-spec-retry" "cancelled") &&
-  resTriage.2.contains (Seen.sendPool "pool" "plan-init-1-decompose-lean-spec-retry") &&
+  !(resTriage.2.contains (Seen.updateItemStatus "lean-spec-retry" "cancelled")) &&
+  !(resTriage.2.contains (Seen.sendPool "pool" "plan-init-1-decompose-lean-spec-retry")) &&
   !(resTriage.2.contains (Seen.updateItemStatus "big-item-part-1-retry" "cancelled")) &&
   resDeadlock.1.isOk &&
   resDeadlock.2.contains (Seen.updateItemStatus "big-item-retry" "cancelled") &&

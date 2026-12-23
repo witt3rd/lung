@@ -59,7 +59,7 @@ def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option
     localR.set (some lc)
     pure (.readings lc)
   readQueue := do
-    match ← Lung.PoolQueue.snapshot e.conn e.queue with
+    match ← Lung.PoolQueue.dispatchSnapshot e.conn e.queue with
     | .error _ => pure .storeDown
     | .ok data =>
       match ← Lung.PoolQueue.outcomes e.conn e.queue with

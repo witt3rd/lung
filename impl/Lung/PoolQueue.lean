@@ -112,9 +112,15 @@ def finish (c : Conn) (q : String) (msg gen : Nat) (outcome : String) : IO (Exce
   yes c s!"select {c.authority.schema}.finish(:'q', :'m'::bigint, :'g'::int, :'o'::jsonb)" [("q", q), ("m", toString msg), ("g", toString gen), ("o", outcome)]
 
 /-- Every live message, one JSON row each: what `choose` reads. -/
+private def snapshotSql (c : Conn) : String :=
+  s!"select json_build_object('msg_id', msg_id, 'gen', gen, 'visible', visible, 'exhausted', exhausted, 'host', host, 'enq_at', enq_at, 'vt_at', vt_at, 'db_now', db_now, 'body', body) from {c.authority.schema}.snapshot(:'q')"
+
 def snapshot (c : Conn) (q : String) : IO (Except Err (List String)) := do
-  let sql := s!"select json_build_object('msg_id', msg_id, 'gen', gen, 'visible', visible, 'exhausted', exhausted, 'host', host, 'enq_at', enq_at, 'vt_at', vt_at, 'db_now', db_now, 'body', body) from {c.authority.schema}.snapshot(:'q')"
-  pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
+  pure ((← run c (snapshotSql c) [("q", q)]).map LungSpec.QueueCli.rows)
+
+/-- Only the dispatch tick drives maintenance. Inspection stays read-only. -/
+def dispatchSnapshot (c : Conn) (q : String) : IO (Except Err (List String)) := do
+  pure ((← run c (c.authority.dispatchRead q (snapshotSql c)) [("q", q)]).map LungSpec.QueueCli.rows)
 
 /-- Every finished message, one JSON row each. -/
 def outcomes (c : Conn) (q : String) : IO (Except Err (List String)) := do

@@ -249,18 +249,18 @@ inductive AutoDecomposeDecision where
 /-- Pure decision rule: when an item is blocked after retry (`afterRetry = true`) and `slug` does not already
     contain `"-part-"` (never decomposed twice):
     - multi-file items (`files.length > 1`) with `kind ∈ {"fuse", "checksFailed", "runFailed"}` return `.decompose`;
-    - single-file Lean specs (`isSingleFileLeanSpec files`) blocking on `"timeout"` or `"runFailed"` with
-      `isLeaseLapsed = true` return `.decompose` (to split into `Types` + `Proofs` modules);
+    - single-file Lean specs blocking on `"timeout"` can be decomposed;
+    - loss of a lease always requires reconciliation, regardless of file count;
     - otherwise return `.escalate`. -/
 def autoDecomposeDecision (slug kind : String) (files : List String) (afterRetry : Bool := true)
     (isLeaseLapsed : Bool := false) : AutoDecomposeDecision :=
-  if !isDecompositionChild slug then
+  if !isDecompositionChild slug && !isLeaseLapsed then
     if kind == "noProgress" && files.length > 1 then
       .decompose
     else if afterRetry then
       if isDecomposableBlockKind kind && files.length > 1 then
         .decompose
-      else if isSingleFileLeanSpec files && (kind == "timeout" || (kind == "runFailed" && isLeaseLapsed)) then
+      else if isSingleFileLeanSpec files && kind == "timeout" then
         .decompose
       else
         .escalate
@@ -512,17 +512,18 @@ theorem autoDecomposeDecision_single_file_escalates (slug kind : String) (files 
 /-- Soundness: `autoDecomposeDecision` returns `.decompose` only when `afterRetry = true` (or `kind = "noProgress"`),
     `slug` does not contain `"-part-"`, and either:
     - multi-file (`files.length > 1`) with `isDecomposableBlockKind kind = true`, or
-    - single-file Lean spec (`isSingleFileLeanSpec files = true`) with `kind = "timeout"` or `(kind = "runFailed" ∧ isLeaseLapsed = true)`. -/
+    - single-file Lean spec (`isSingleFileLeanSpec files = true`) with `kind = "timeout"`. -/
 theorem autoDecomposeDecision_decompose_sound (slug kind : String) (files : List String) (afterRetry : Bool)
     (isLeaseLapsed : Bool := false)
     (h : autoDecomposeDecision slug kind files afterRetry isLeaseLapsed = .decompose) :
     (afterRetry = true ∨ kind = "noProgress") ∧ isDecompositionChild slug = false ∧
     ((isDecomposableBlockKind kind = true ∧ files.length > 1) ∨
-     (isSingleFileLeanSpec files = true ∧ (kind = "timeout" ∨ (kind = "runFailed" ∧ isLeaseLapsed = true)))) := by
+     (isSingleFileLeanSpec files = true ∧ kind = "timeout")) := by
   unfold autoDecomposeDecision at h
   split at h
-  · rename_i hnotchild
-    simp only [Bool.not_eq_true'] at hnotchild
+  · rename_i hguard
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hguard
+    have hnotchild := hguard.1
     split at h
     · rename_i hnp
       simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hnp
@@ -537,11 +538,16 @@ theorem autoDecomposeDecision_decompose_sound (slug kind : String) (files : List
           exact Or.inl hmulti
         · split at h
           · rename_i hslean
-            simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hslean
+            simp only [Bool.and_eq_true, beq_iff_eq] at hslean
             exact Or.inr hslean
           · cases h
       · cases h
   · cases h
+
+/-- Decomposition cannot reissue work whose external effects may already exist. -/
+theorem lapsed_never_decomposed (slug kind : String) (files : List String) (retry : Bool) :
+    autoDecomposeDecision slug kind files retry true = .escalate := by
+  simp [autoDecomposeDecision]
 
 /-- Kernel-reducible non-vacuity witnesses for `autoDecomposeDecision` and `no_double_decompose`. -/
 theorem witness_no_double_decompose :
@@ -549,7 +555,7 @@ theorem witness_no_double_decompose :
     autoDecomposeDecision "big-item-retry" "checksFailed" ["a.lean", "b.lean"] true = .decompose ∧
     autoDecomposeDecision "big-item-retry" "runFailed" ["a.lean", "b.lean"] true = .decompose ∧
     autoDecomposeDecision "spec-item-retry" "timeout" ["spec/LungSpec/Foo.lean"] true false = .decompose ∧
-    autoDecomposeDecision "spec-item-retry" "runFailed" ["spec/LungSpec/Foo.lean"] true true = .decompose ∧
+    autoDecomposeDecision "spec-item-retry" "runFailed" ["spec/LungSpec/Foo.lean"] true true = .escalate ∧
     autoDecomposeDecision "spec-item-retry" "runFailed" ["spec/LungSpec/Foo.lean"] true false = .escalate ∧
     autoDecomposeDecision "small-item-retry" "fuse" ["a.lean"] true = .escalate ∧
     autoDecomposeDecision "rust-item-retry" "timeout" ["src/main.rs"] true false = .escalate ∧

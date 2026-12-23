@@ -1,5 +1,11 @@
 # pool/: the fleet work queue and agent inbox (Postgres + pgmq)
 
+## Exhausted deliveries
+
+Apply [0081](migrations/0081_retire_exhaustion_reset.json) before enabling the updated dispatcher. It removes the 0053 outcome trigger that reset delivery counts, not dependency pruning. An operator-profile dispatch tick runs `lung.reap` before reading the pool, including when no job can be selected. A scoped worker cannot do global maintenance; scoped-only installations still need an authorized operator to reap.
+
+`runFailed` with typed cause `leaseLapsed` terminates the queue delivery, not necessarily the recipient effect. The steward does not automatically retry or decompose it. Inspect the recipient and reconcile any funding reservation before authorizing more work. Do not infer zero spend from a missing report.
+
 ## Targeting a checklist entry
 
 Apply [0078](migrations/0078_item_deliverable.json) and upgrade the plan worker and steward before submitting bound plans. Set `deliverable_id` on the planned item to the exact `id` of a checklist entry in its initiative. An item slug is not a deliverable ID. Omit the field for unbound work. Existing rows are not inferred or backfilled. A replay cannot change an existing item's target.
