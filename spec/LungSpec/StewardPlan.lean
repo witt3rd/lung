@@ -101,6 +101,12 @@ def PlannerDisposition.allowsNewPlanWave : PlannerDisposition → Bool
   | .parkAndAsk _ _ => false
   | .legacyEmpty => false
 
+/-- Whether a legacy empty plan (`PlannerDisposition.legacyEmpty`) may complete an initiative.
+    Used ONLY for legacy empty plans; explicit `RecommendedStatus` behavior is unchanged.
+    `checklistAllows` is a typed fact from storage: explicitly empty legacy checklist or all landed/waived. -/
+def legacyMayComplete (checklistAllows : Bool) (statuses : List String) : Bool :=
+  checklistAllows && !statuses.any (fun s => s == "draft" || s == "ready" || s == "queued" || s == "claimed")
+
 /-- What the steward must ask the owner. -/
 inductive Ask where
   /-- There is no budget to feed from (none set, or used up in its window). -/
@@ -755,6 +761,25 @@ theorem witness_empty_with_recommended_status_never_emits_plan_wave :
     (decidePlannerOutcome (classifyPlannerOutcome ([] : List Nat) (some .completed) "all done")).allowsNewPlanWave = false ∧
     (decidePlannerOutcome (classifyPlannerOutcome ([] : List Nat) (some .waitingExternal) "blocked on API")).allowsNewPlanWave = false ∧
     (decidePlannerOutcome (classifyPlannerOutcome [1] (some .completed) "")).allowsNewPlanWave = true := by
+  decide +kernel
+
+/-- Exact characterization of `legacyMayComplete` for arbitrary inputs:
+    true iff `checklistAllows = true` and no item status is `"draft"`, `"ready"`, `"queued"`, or `"claimed"`. -/
+theorem legacyMayComplete_iff (checklistAllows : Bool) (statuses : List String) :
+    legacyMayComplete checklistAllows statuses = true ↔
+      checklistAllows = true ∧
+        ∀ s ∈ statuses, s ≠ "draft" ∧ s ≠ "ready" ∧ s ≠ "queued" ∧ s ≠ "claimed" := by
+  simp [legacyMayComplete, Bool.and_eq_true, List.any_eq_false, forall_and, and_assoc]
+
+/-- Concrete non-vacuity witnesses for `legacyMayComplete`:
+    - a `"draft"` item blocks completion even when `checklistAllows = true`;
+    - an unmet checklist (`checklistAllows = false`) blocks completion even when all items are landed;
+    - a successful legacy empty plan (`checklistAllows = true`, no active/draft statuses) may complete. -/
+theorem witness_legacyMayComplete :
+    legacyMayComplete true ["landed", "draft"] = false ∧
+    legacyMayComplete false ["landed", "waived"] = false ∧
+    legacyMayComplete true ["landed", "waived"] = true ∧
+    legacyMayComplete true [] = true := by
   decide +kernel
 
 /-! ## Additional Non-Vacuity Witnesses -/
