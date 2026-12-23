@@ -64,6 +64,36 @@ def RecommendedStatus.ofString? : String → Option RecommendedStatus
   | "waiting_external" => some .waitingExternal
   | _ => none
 
+/-- Story 2.2.2, docs/mission-reconciliation.md, “Which deliverable does the item serve?”
+    The DB projects the criteria matching the explicit ID within this item's initiative.
+    Only an unbound assignment may use the legacy instruction. Never trim the payload. -/
+def dispatchCriterion (matchesForTarget : Option (List Json)) : Option String :=
+  match matchesForTarget with
+  | none => some "implemented cleanly, zero warnings, Tier 1 green"
+  | some [.str s] => if (trimAsciiStr s).isEmpty then none else some s
+  | some _ => none
+
+/-- A bound instruction is the unique matching string, verbatim, or is refused. -/
+theorem bound_criterion_exact (xs : List Json) (s : String) :
+    dispatchCriterion (some xs) = some s ↔ xs = [.str s] ∧ (trimAsciiStr s).isEmpty = false := by
+  cases xs with
+  | nil => simp [dispatchCriterion]
+  | cons x xs =>
+    cases xs with
+    | cons => simp [dispatchCriterion]
+    | nil => cases x <;> simp [dispatchCriterion] <;> grind
+
+example : dispatchCriterion (some [.str "  ready!\n"]) = some "  ready!\n" := by decide +kernel
+example : dispatchCriterion (some [.str "x", .str "x"]) = none := rfl
+example : dispatchCriterion (some []) = none := rfl
+
+/-- Missing is unbound. An explicit invalid target must not become unbound. -/
+def itemTarget (j : Json) : Except String (Option String) :=
+  match j.getObjVal? "deliverable_id" with
+  | .error _ => .ok none
+  | .ok (.str id) => if (trimAsciiStr id).isEmpty then .error "empty deliverable_id" else .ok (some id)
+  | .ok _ => .error "deliverable_id must be a string"
+
 /-- Caller-supplied item entry for `public.lung_steward_submit_plan`. -/
 structure PlanItemInput where
   slug : String
