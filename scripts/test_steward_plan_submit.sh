@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Process-boundary test of `lung-steward` direct-to-DB plan submit (migration 0054)
-# and runtime-stamped deliverable marks (migration 0046) against a scratch Postgres + pgmq container:
+# and delivery versus gate acceptance (migration 0046) against a scratch Postgres + pgmq container:
 # 1. `public.lung_steward_submit_plan` RPC directly:
 #    - Submits multi-item DAG (wave-a -> wave-b), inserts `lung.items` + `lung.item_deps`,
 #      advances `next_step` from 'none' -> 'dispatch_ready'.
@@ -14,8 +14,8 @@
 #    - Landing `plan-*` with `items = []` (legacy empty) and 0 open items completes the initiative.
 # 3. `lung-steward` `recordLandedDeliverables` + `public.lung_record_deliverable_mark` (migration 0046):
 #    - Landing a deliverable item with `landedSha` records `lung.work_deliverables`,
-#      stamps `lung.deliverable_marks` with `recorded_by = 'runtime'` (never 'model'),
-#      and flips the matching entry in `lung.initiatives.deliverables` to `status = 'landed'`.
+#      without creating an acceptance mark or closing the checklist.
+#    - A separate verified gate mark closes the matching entry and is linked by ID.
 #    - When all deliverables in `lung.initiatives.deliverables` are landed, `trg_stop_planning_when_deliverables_done`
 #      automatically flips `next_step` from 'plan_items' to 'none'.
 #    - Direct `public.lung_record_deliverable_mark(..., p_recorded_by => 'model')` fails closed.
@@ -210,9 +210,7 @@ rc=0; runs --wake-file "$T/wake_done.json" || rc=$?
 init4_row=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status || '|' || next_step from lung.initiatives where initiative_id = '$INIT4';")
 [ "$rc" = 0 ] && jq -e '.plans_imported == 1' "$T/out" >/dev/null && [ "$init4_row" = "completed|none" ] && ran_case || fail "legacy empty complete failed: rc=$rc init4=$init4_row out=$(cat "$T/out")"
 
-# 5. Deliverable marks: landing deliv-a with landedSha stamps lung.deliverable_marks (recorded_by='runtime'),
-#    updates lung.initiatives.deliverables[0].status = 'landed', and triggers trg_stop_planning_when_deliverables_done
-#    when next_step was 'plan_items'
+# 5. A verified landing records delivery only. A separate gate mark closes the checklist.
 docker exec "$ID" psql -U postgres -d postgres -qtAc "update lung.initiatives set next_step = 'plan_items' where initiative_id = '$INIT2';" >/dev/null
 printf 'def delivA := 1\n' > "$T/repo/deliv_a.lean"
 git -C "$T/repo" add deliv_a.lean
@@ -227,11 +225,13 @@ cat > "$T/wake_mark.json" <<EOF
 {"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"deliv-a","gen":1,"outcome_kind":"landed","at_us":4000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
 EOF
 rc=0; runs --wake-file "$T/wake_mark.json" || rc=$?
+delivery=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select (select count(*) from lung.work_deliverables where commit_sha = '$da_sha'), (select count(*) from lung.deliverable_marks where initiative_id = '$INIT2'), deliverables->0->>'status', (deliverables->0->>'verified_mark_id') is null from lung.initiatives where initiative_id = '$INIT2';")
+[ "$rc" = 0 ] && jq -e '.deliverables_recorded == 1' "$T/out" >/dev/null && [ "$delivery" = '1|0|open|t' ] || fail "delivery without gate: rc=$rc state=$delivery"
+docker exec "$ID" psql -U postgres -d postgres -qtAc "select public.lung_record_deliverable_mark('$INIT2'::uuid, 'deliv-a', 'tier1_script', 'deliv-a', '$da_sha', 'verified', 'gate', 'fixture');" >/dev/null
 mark_row=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select json_build_object('mark_id', mark_id::text, 'deliverable_id', deliverable_id, 'verifier_kind', verifier_kind, 'commit_sha', commit_sha, 'status', status, 'recorded_by', recorded_by)::text from lung.deliverable_marks where initiative_id = '$INIT2' and deliverable_id = 'deliv-a';")
 init2_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select json_build_object('next_step', next_step, 'deliv_status', deliverables->0->>'status', 'verified_mark_id', deliverables->0->>'verified_mark_id')::text from lung.initiatives where initiative_id = '$INIT2';")
 mark_id=$(jq -r '.mark_id' <<<"$mark_row")
-[ "$rc" = 0 ] && jq -e '.deliverables_recorded == 1' "$T/out" >/dev/null && \
-  jq -e --arg sha "$da_sha" '.deliverable_id == "deliv-a" and .verifier_kind == "tier1_script" and .commit_sha == $sha and .status == "verified" and .recorded_by == "runtime"' <<<"$mark_row" >/dev/null && \
+jq -e --arg sha "$da_sha" '.deliverable_id == "deliv-a" and .verifier_kind == "tier1_script" and .commit_sha == $sha and .status == "verified" and .recorded_by == "gate"' <<<"$mark_row" >/dev/null && \
   jq -e --arg mid "$mark_id" '.next_step == "none" and .deliv_status == "landed" and .verified_mark_id == $mid' <<<"$init2_after" >/dev/null && \
   ran_case || fail "deliverable mark stamping failed: rc=$rc mark=$mark_row init2=$init2_after out=$(cat "$T/out")"
 

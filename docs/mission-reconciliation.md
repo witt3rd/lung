@@ -98,6 +98,12 @@ All three worker claims carried the same generic engineering instruction, not th
 
 The missing fact is an authoritative binding between the assessed criterion at dispatch, the verifier's observation and the current deliverable at the moment of marking. `InstancesRead.progressVerdictM` supplies timing and liveness to `AgentProgress.stateOf`; activity cannot supply that fact. Stop before changing authority or schema. Neither preserving `done_when` text alone nor refreshing the planning snapshot would repair this acceptance failure.
 
+#### Delivery without acceptance
+
+Repeated the three `978b67ae` trials with the compiled steward wired to `recordLandings` (spec `c8275fea`), same fixture commit and synthetic gate inputs. Each outcome wake recorded one delivery; the following timer recorded zero. A verified gate mark remained the sole mark and the checklist still linked to the gate; neither wake commissioned a plan. A failed mark remained the sole mark, and absent evidence stayed absent. Both checklists stayed open with no verification link, each with one pending plan from the outcome wake. All initiatives remained active.
+
+`landing_only_records_delivery` checks the exact two-effect trace for a concrete verified landing. The steward no longer has a mark-writing port. `scripts/test_steward_plan_submit.sh` checks the stored Git delivery, absence of marks and open checklist, then a separate gate mark, its link and the stop-planning trigger. This does not validate gate authority, repair old marks, bind criterion revisions, change the generic instructions or establish whether further planning is justified. No deployment.
+
 ### Planning, learning and memory
 
 Three cases where a missing import would lead to three different cleanup decisions. The source comparisons use the baseline above. The database observations are a read-only snapshot of one LAN control plane, not a census of other installations.

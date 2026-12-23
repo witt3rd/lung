@@ -30,7 +30,6 @@ import LungSpec.StewardRedMain
 import LungSpec.ServeRun
 import LungSpec.QueueConn
 import LungSpec.StewardPlanSubmit
-import LungSpec.DeliverableMarksSql
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -1090,20 +1089,6 @@ def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.D
 def planWaveToSubmitCall (wi : WakeInput) (defaultInitId : String) (doc : PlanWaveDoc) :
     Except StewardPlanSubmit.SubmitRefusal StewardPlanSubmit.PlanSubmitCall :=
   PlanWave.planWaveToSubmitCall wi.projectId wi.wake.steward defaultInitId doc
-/-- Build a validated `DeliverableMarksSql.RecordMarkCall` for a landed item (`actor = .runtime`, never `.model`). -/
-def buildLandedMarkCall (initiativeId deliverableId sha summary : String) :
-    Except DeliverableMarksSql.SqlCallRefusal DeliverableMarksSql.RecordMarkCall :=
-  DeliverableMarksSql.buildRecordMarkCall {
-    initiativeId := initiativeId
-    deliverableId := deliverableId
-    verifierKind := .tier1Script
-    verifierRef := deliverableId
-    commitSha := some sha
-    status := .verified
-    actor := .runtime
-    detail := summary
-  }
-
 /-- Typed ports for `lung-steward`. -/
 structure Ports (m : Type → Type) where
   queryGoals : String → m (Except QueueCli.Err (List String))
@@ -1131,7 +1116,6 @@ structure Ports (m : Type → Type) where
   readPlanFile : String → Option String → String → m (Except String (Option String))
   readCommitMeta : String → String → m (Except String (Option CommitMeta))
   recordDeliverable : WorkDeliverable → m (Except QueueCli.Err Unit)
-  recordDeliverableMark : DeliverableMarksSql.RecordMarkCall → m (Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult))
   recordIncident : String → String → String → String → Nat → String → m (Except QueueCli.Err Unit)
   drainHost : String → String → m (Except QueueCli.Err Unit)
   saveCursor : String → String → Nat → Nat → String → m (Except QueueCli.Err Unit)
@@ -1790,47 +1774,9 @@ def recordLandings {m : Type → Type} [Monad m]
       | .error e => pure (.error (e.message, e.exit))
       | .ok () => next (recorded + 1)
 
-/-- Record deliverables into `lung.work_deliverables` for freshly landed outcomes carrying `landedSha`. -/
-def recordLandedDeliverables {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (items : List ItemMeta) (allLanded : List BlockDigest.Row) (outcomeJsons : List Json) :
-    List BlockDigest.Row → Nat → m (Except (String × Nat) Nat)
-  | [], recorded => pure (.ok recorded)
-  | r :: rest, recorded => do
-    if BlockDigest.isLanded r then
-      match extractLandedSha outcomeJsons r.msgId with
-      | none => recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
-      | some sha =>
-        let projSlug := stewardProjectSlug wi.wake.steward
-        match ← p.readCommitMeta projSlug sha with
-        | .error msg => pure (.error (s!"lung-steward: readCommitMeta {r.id}: {msg}", QueueCli.exitRefused))
-        | .ok none => recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
-        | .ok (some cm) =>
-          let itemOpt := items.find? (·.entry.id == r.id)
-          let landedSlugs := (items.filterMap fun m => if m.status == "landed" then some m.entry.id else none) ++
-            (allLanded.map (·.id))
-          let unlocked := unlockedByLanding items landedSlugs r.id
-          match buildWorkDeliverable wi.projectId itemOpt sha cm unlocked with
-          | none => recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
-          | some wd =>
-            match ← p.recordDeliverable wd with
-            | .error e => pure (.error (e.message, e.exit))
-            | .ok () =>
-              let markRes : Except (String × Nat) Unit ← match itemOpt with
-                | some m =>
-                  if m.initiativeId.isEmpty then pure (.ok ())
-                  else
-                    match buildLandedMarkCall m.initiativeId r.id sha cm.summary with
-                    | .error ref => pure (.error (s!"lung-steward: deliverable mark {r.id}: {ref.message}", QueueCli.exitRefused))
-                    | .ok call =>
-                      match ← p.recordDeliverableMark call with
-                      | .error e => pure (.error (e.message, e.exit))
-                      | .ok _ => pure (.ok ())
-                | none => pure (.ok ())
-              match markRes with
-              | .error err => pure (.error err)
-              | .ok () => recordLandedDeliverables p wi items allLanded outcomeJsons rest (recorded + 1)
-    else
-      recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
+/-- The steward binds only commit inspection and delivery storage. -/
+abbrev recordLandedDeliverables {m : Type → Type} [Monad m] (p : Ports m) :=
+  recordLandings p.readCommitMeta p.recordDeliverable
 
 /-- Map `BlockedDigestSteward.DecodeError` to a human-readable refusal message. -/
 def blockedDigestErrorMsg : BlockedDigestSteward.DecodeError → String
@@ -2497,7 +2443,6 @@ inductive Seen where
   | readPlanFile (proj : String) (sha : Option String) (path : String)
   | readCommitMeta (proj sha : String)
   | recordDeliverable (sha : String) (unlocked : List String)
-  | recordDeliverableMark (initiativeId deliverableId : String)
   | recordIncident (patternKey itemId : String)
   | drainHost (hostId reason : String)
   | saveCursor
@@ -2543,7 +2488,6 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
     (appendCasRes : Except String (Option Nat) := .ok (some 1))
     (recordDriftRes : Except String (Option AllowanceWire.DiscrepancyRecord) := .ok none)
     (submitPlanRes : Except QueueCli.Err (Option StewardPlanSubmit.PlanSubmitResult) := .ok none)
-    (recordDeliverableMarkRes : Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult) := .ok none)
     (onboardInputsRes : Option StewardOnboardWake.OnboardInputs := none)
     (hygieneScopesRes : Option (List ScopeSweep.Scope) := none)
     (hygieneScratchRes : Option (List ScratchSweep.Candidate) := none) : Ports (StateM (List Seen)) where
@@ -2572,7 +2516,6 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   readPlanFile proj sha path := do modify (· ++ [.readPlanFile proj sha path]); pure planFileRes
   readCommitMeta proj sha := do modify (· ++ [.readCommitMeta proj sha]); pure commitMetaRes
   recordDeliverable wd := do modify (· ++ [.recordDeliverable wd.commitSha wd.unlockedItems]); pure (.ok ())
-  recordDeliverableMark call := do modify (· ++ [.recordDeliverableMark call.initiativeId call.deliverableId]); pure recordDeliverableMarkRes
   recordIncident _ pat _ _ _ itemId := do modify (· ++ [.recordIncident pat itemId]); pure (.ok ())
   drainHost hostId reason := do modify (· ++ [.drainHost hostId reason]); pure (.ok ())
   saveCursor _ _ _ _ _ := do modify (· ++ [.saveCursor]); pure (.ok ())
@@ -4217,21 +4160,7 @@ theorem selectLookaheadPlanningInitiatives_witness :
       [mkItem "a" "i-1" "claimed", mkItem "b" "i-2" "claimed", mkItem "c" "i-2" "ready"] [] 2 = [ini1] := by
   decide
 
-/-! ## Direct-to-DB plan submit (`StewardPlanSubmit`) & deliverable marks (`DeliverableMarksSql`) wiring witnesses -/
-
-/-- `buildLandedMarkCall` always stamps with `recordedBy = .runtime` (never `.model`) when `initiativeId` and `deliverableId` are non-empty. -/
-theorem buildLandedMarkCall_runtime (initiativeId deliverableId sha summary : String)
-    (hi : (DeliverableMarks.trimAsciiStr initiativeId).isEmpty = false)
-    (hd : (DeliverableMarks.trimAsciiStr deliverableId).isEmpty = false) :
-    ∃ c, buildLandedMarkCall initiativeId deliverableId sha summary = .ok c ∧
-      c.recordedBy = .runtime ∧ c.status = .verified := by
-  unfold buildLandedMarkCall DeliverableMarksSql.buildRecordMarkCall
-  simp [DeliverableMarks.MarkActor.toRecorder?, hi, hd]
-
-example :
-    ∃ c, buildLandedMarkCall "u1" "item-1" "abc1234" "Ship item 1" = .ok c ∧
-      c.recordedBy = .runtime ∧ c.status = .verified :=
-  ⟨_, rfl, rfl, rfl⟩
+/-! ## Direct-to-DB plan submit (`StewardPlanSubmit`) wiring witnesses -/
 
 /-- Witness: when `submitPlan` returns `some res` (migration 0054 present), `importLandedPlans` submits via
     `public.lung_steward_submit_plan` once without calling legacy `createPlannedItem`/`addPlannedItemDep`,
@@ -4265,9 +4194,8 @@ theorem witness_importLandedPlans_direct_submit :
     Seen.addPlannedItemDep "it-b" "it-a" ∉ res.2 := by
   decide +kernel
 
-/-- Witness: `recordLandedDeliverables` stamps `lung.deliverable_marks` via `recordDeliverableMark` when the landed item
-    belongs to an initiative, and skips `recordDeliverableMark` when `initiativeId` is empty. -/
-theorem witness_recordLandedDeliverables_marks :
+/-- Delivery is recorded both with and without an initiative. -/
+theorem witness_recordLandedDeliverables_both :
     let m1 : ItemMeta := ⟨⟨"item-1", "Item 1", ["impl/A.lean"], [], 1, "", "", ""⟩, "u-1", "queued", true, "init-uuid-1", "init-1", "g-1"⟩
     let mNoInit : ItemMeta := ⟨⟨"item-2", "Item 2", ["impl/B.lean"], [], 2, "", "", ""⟩, "u-2", "queued", true, "", "", ""⟩
     let r1 : BlockDigest.Row := ⟨10, "item-1", "h1", "landed", "verified", "", 1, 1, 0, 1000⟩
@@ -4275,20 +4203,11 @@ theorem witness_recordLandedDeliverables_marks :
     let out1 := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
     let out2 := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "def5678")])]
     let cm : CommitMeta := { summary := "Ship item", filesChanged := ["impl/A.lean"] }
-    let markRes : DeliverableMarksSql.RecordMarkResult := {
-      markId := "mk-1"
-      initiativeId := "init-uuid-1"
-      deliverableId := "item-1"
-      status := .verified
-      recordedBy := .runtime
-    }
-    let res := (recordLandedDeliverables (tracePorts (commitMetaRes := .ok (some cm)) (recordDeliverableMarkRes := .ok (some markRes)))
+    let res := (recordLandedDeliverables (tracePorts (commitMetaRes := .ok (some cm)))
       sampleWakeInput [m1, mNoInit] [r1, r2] [out1, out2] [r1, r2] 0).run []
     res.1 = .ok 2 ∧
     Seen.recordDeliverable "abc1234" [] ∈ res.2 ∧
-    Seen.recordDeliverableMark "init-uuid-1" "item-1" ∈ res.2 ∧
-    Seen.recordDeliverable "def5678" [] ∈ res.2 ∧
-    Seen.recordDeliverableMark "" "item-2" ∉ res.2 := by
+    Seen.recordDeliverable "def5678" [] ∈ res.2 := by
   decide +kernel
 
 

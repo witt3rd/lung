@@ -101,8 +101,6 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   readCommitMeta projSlug sha :=
     readCommitMetaFromReposM (fun p => System.FilePath.pathExists p) readCommitMetaFromRepo gitFetch sha (repoCandidates profJson home projSlug)
   recordDeliverable wd := execSql c recordDeliverableSql (recordDeliverableVars wd)
-  recordDeliverableMark call :=
-    decodeRecordMarkHead <$> queryHeadIfProc c recordDeliverableMarkProcSig LungSpec.DeliverableMarksSql.recordDeliverableMarkSql (LungSpec.DeliverableMarksSql.recordDeliverableMarkVars call)
   recordIncident incId patKey title q msgId itemSlug :=
     execSql c recordIncidentSql [("incident_id", incId), ("pattern_key", patKey), ("title", title), ("q", q), ("msg_id", toString msgId), ("item_id", itemSlug)]
   drainHost hostId _ := execSql c drainHostSql [("host_id", hostId)]

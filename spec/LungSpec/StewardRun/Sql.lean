@@ -1,7 +1,6 @@
 import LeanJson.Compat
 import LungSpec.ImpactOutcomes
 import LungSpec.StewardAskPersist
-import LungSpec.DeliverableMarksSql
 import LungSpec.StewardPlanSubmit
 import LungSpec.QueueCli
 
@@ -18,11 +17,10 @@ used by `Lung.Steward` (`Ports IO`) and proved in `LungSpec.StewardRun`:
   `askPersistVars`, `updateItemStatusSql`, `completeInitiativeSql`, `parkInitiativeNextStepSql`,
   `createRetryItemSql`, `createRetryItemVars`, `createPlannedItemSql`, `createPlannedItemVars`,
   `addPlannedItemDepSql`, `recordDeliverableSql`, `recordDeliverableVars`,
-  `submitPlanProcSig`, `decodePlanSubmitHead`, `recordDeliverableMarkProcSig`,
-  `decodeRecordMarkHead`, `recordIncidentSql`, `drainHostSql`, `saveCursorSql`
+  `submitPlanProcSig`, `decodePlanSubmitHead`, `recordIncidentSql`, `drainHostSql`, `saveCursorSql`
 - Key-shape and non-vacuity theorems (`askPersistVars_keys_and_flags`,
   `recordDeliverableVars_keys_and_itemId`, `witness_steward_sql_vars`,
-  `decodePlanSubmitHead_none`, `decodeRecordMarkHead_none`).
+  `decodePlanSubmitHead_none`).
 
 Generic: no host, project, person, or vendor is named; everything is data. -/
 
@@ -258,17 +256,6 @@ def decodePlanSubmitHead : Except QueueCli.Err (Option String) → Except QueueC
     if raw.trimAscii.toString.isEmpty then .ok none
     else ((StewardPlanSubmit.decodePlanSubmitResult raw).map some).mapError (fun r => .refused r.message)
 
-/-- Signature checked via `to_regprocedure` before calling `DeliverableMarksSql.recordDeliverableMarkSql`. -/
-def recordDeliverableMarkProcSig : String := "public.lung_record_deliverable_mark(uuid,text,text,text,text,text,text,text)"
-
-/-- Decode `queryHead` output from `DeliverableMarksSql.recordDeliverableMarkSql`, returning `none` when the RPC is absent. -/
-def decodeRecordMarkHead : Except QueueCli.Err (Option String) → Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult)
-  | .error e => .error e
-  | .ok none => .ok none
-  | .ok (some raw) =>
-    if raw.trimAscii.toString.isEmpty then .ok none
-    else ((DeliverableMarksSql.decodeRecordMarkResult raw).map some).mapError (fun r => .refused r.message)
-
 /-- Parameterised SQL statement for recording an incident and occurrence. -/
 def recordIncidentSql : String :=
   "with ins as (insert into lung.incidents (incident_id, pattern_key, title, status) values (:'incident_id'::uuid, :'pattern_key', :'title', 'open') on conflict do nothing returning incident_id), inc as (select incident_id from ins union all select incident_id from lung.incidents where pattern_key = :'pattern_key' and status <> 'resolved' limit 1) insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) select incident_id, :'q', :'msg_id'::bigint, :'item_id' from inc on conflict (incident_id, q, msg_id) do nothing"
@@ -361,29 +348,6 @@ theorem decodePlanSubmitHead_none :
       itemsInserted := 2
       depsInserted := 1
       recommendedStatus := none
-    }
-  | _ => false
-
-/-- `decodeRecordMarkHead` returns `.ok none` when `queryHead` returns `none`. -/
-theorem decodeRecordMarkHead_none :
-    decodeRecordMarkHead (.ok none) = .ok none := rfl
-
-#guard (decodeRecordMarkHead (.ok (some ""))).toOption == some none
-
-/- Non-vacuity witness (`Json.parse` is well-founded so `#guard` runs the compiled path):
-   `decodeRecordMarkHead` refuses `recorded_by = "model"` and decodes valid `public.lung_record_deliverable_mark` JSON. -/
-#guard
-  let okJson := "{\"ok\":true,\"mark_id\":\"m1\",\"initiative_id\":\"u1\",\"deliverable_id\":\"item-1\",\"status\":\"verified\",\"recorded_by\":\"runtime\"}"
-  let modelJson := "{\"ok\":true,\"mark_id\":\"m1\",\"initiative_id\":\"u1\",\"deliverable_id\":\"item-1\",\"status\":\"verified\",\"recorded_by\":\"model\"}"
-  !(decodeRecordMarkHead (.ok (some modelJson))).isOk &&
-  match decodeRecordMarkHead (.ok (some okJson)) with
-  | .ok (some res) =>
-    res == {
-      markId := "m1"
-      initiativeId := "u1"
-      deliverableId := "item-1"
-      status := .verified
-      recordedBy := .runtime
     }
   | _ => false
 
