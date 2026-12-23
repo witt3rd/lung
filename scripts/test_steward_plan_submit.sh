@@ -95,7 +95,8 @@ for m in \
   pool/migrations/0054_direct_db_plan_submit.json \
   pool/migrations/0078_item_deliverable.json \
   pool/migrations/0079_legacy_completion.json \
-  pool/migrations/0080_criterion_revision.json
+  pool/migrations/0080_criterion_revision.json \
+  pool/migrations/0082_bound_completion.json
 do
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | \
     docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "$m failed"
@@ -137,7 +138,7 @@ values ('$PROJ', 'lung', 'Lung', 'Verified agent harness');
 insert into lung.host_profiles (host_id, limits)
 values ('h1', '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"slots":4,"claim_reserve_gb":0}'::jsonb);
 insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version)
-values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600}'::jsonb, 1);
+values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600,"task_budget":{"allowance_usd":"0.40","fuse_usd":"0.75"}}'::jsonb, 1);
 insert into lung.goals (goal_id, project_id, slug, title, metric, target, priority)
 values ('$GOAL', '$PROJ', 'g-cov', 'Coverage', 'cover', 90, 1);
 insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, next_step, priority, deliverables)
@@ -221,6 +222,8 @@ git -C "$T/repo" commit -q -m "feat: ship deliv-a"
 da_sha=$(git -C "$T/repo" rev-parse --short=7 HEAD)
 
 cl_da=$(runq claim pool "deliv-a" 30)
+rev_at_claim=$(docker exec "$ID" psql -XAtq -U postgres -d postgres -c "select criterion_revision from lung.initiatives where initiative_id='$INIT2'")
+jq -e --arg rev "$rev_at_claim" '.body.criterion_revision==$rev and .body.allowance_usd=="0.40" and .body.fuse_usd=="0.75"' <<<"$cl_da" >/dev/null && ran_case || fail 'missing revision or project task budget'
 jq -e '.body.done_when == "Return \"ready\".\n  Keep punctuation!"' <<<"$cl_da" >/dev/null || fail 'same-wake dispatch lost criterion'
 for target in deliv-a missing another; do
   rc=0; docker exec "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "select public.lung_steward_submit_plan(jsonb_build_object('initiative_id','$INIT2','project_id','$PROJ','items',jsonb_build_array(jsonb_build_object('slug','deliv-a','title','Deliver Deliverable A','deliverable_id','$target'))));" >"$T/conflict" 2>&1 || rc=$?
@@ -231,7 +234,8 @@ for target in deliv-a missing another; do
   fi
 done
 mda=$(jq -r '.msg_id' <<<"$cl_da"); gda=$(jq -r '.gen' <<<"$cl_da")
-runq finish pool "$mda" "$gda" '{"outcome":"landed","kind":"verified","landedSha":"'"$da_sha"'"}' >/dev/null
+full=$(git -C "$T/repo" rev-parse HEAD)
+runq finish pool "$mda" "$gda" "$(jq -cn --arg sha "$da_sha" --arg full "$full" '{id:"deliv-a",project:"lung",outcome:"landed",kind:"verified",landedSha:$sha,landedCommit:$full}')" >/dev/null
 
 cat > "$T/wake_mark.json" <<EOF
 {"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"deliv-a","gen":1,"outcome_kind":"landed","at_us":4000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
@@ -252,9 +256,12 @@ SQL
 rev() { probe_sql -c 'set session authorization fixture_gate; select criterion_revision from public.fixture_target'; }
 mark() { probe_sql -c "set session authorization fixture_gate; select public.lung_record_deliverable_mark('$INIT2'::uuid,'deliv-a','tier1_script','deliv-a','$da_sha','$1','gate','fixture'$2)"; }
 old_rev=$(rev)
+[ "$(probe_sql -c "select lung.bound_landing('$INIT2','$old_rev','deliv-a')")" = "$full" ] && ran_case || fail 'lost full recipient commit'
+[ -z "$(probe_sql -c "select lung.bound_landing('$INIT2','$old_rev','another')")" ] || fail 'unrelated deliverable got landing'
 probe_sql -c "update lung.initiatives set deliverables=jsonb_set(deliverables,'{0,done_when}',to_jsonb('Revised'::text)) where initiative_id='$INIT2'"
 new_rev=$(rev)
 [ "$new_rev" != "$old_rev" ] || fail 'edit did not rotate revision'
+[ -z "$(probe_sql -c "select lung.bound_landing('$INIT2','$new_rev','deliv-a')")" ] && ran_case || fail 'revised criterion inherited old landing'
 if mark verified ",'$old_rev'" 2>/dev/null || mark verified '' 2>/dev/null || mark verified ',null' 2>/dev/null; then fail 'accepted stale or unbound mark'; fi
 [ "$(probe_sql -c "select count(*) from lung.deliverable_marks where initiative_id='$INIT2'")" = 0 ] && ran_case || fail 'stale verification stored'
 mark failed ",'$new_rev'" >/dev/null
@@ -312,6 +319,20 @@ SQL
     actual=$(probe_sql -c "select status from lung.initiatives where initiative_id='$iid'")
     jq -e '.plans_imported==1' "$T/out" >/dev/null && [ "$actual" = "$expected" ] && ran_case || fail "$slug: expected $expected got $actual"
   done
+done
+
+# Last verified mark closes without a synthetic plan. Pending work or a
+# second open obligation must prevent that same transition.
+for fixture in clear pending unfinished; do
+  slug="accept-$fixture"
+  iid=$(probe_sql -c "insert into lung.initiatives(initiative_id,project_id,goal_id,slug,title,status,next_step,priority,deliverables) values(gen_random_uuid(),'$PROJ','$GOAL','$slug','Acceptance','active','plan_items',1,jsonb_build_array(jsonb_build_object('id','first','status','open'),jsonb_build_object('id','second','status',case when '$fixture'='unfinished' then 'open' else 'waived' end))) returning initiative_id")
+  if [ "$fixture" = pending ]; then
+    probe_sql -c "insert into lung.items(item_id,project_id,initiative_id,slug,title,status) values(gen_random_uuid(),'$PROJ','$iid','$slug','Pending','draft')"
+  fi
+  rev=$(probe_sql -c "select criterion_revision from lung.initiatives where initiative_id='$iid'")
+  probe_sql -c "set session authorization fixture_gate; select public.lung_record_deliverable_mark('$iid','first','tier1_script','test','$full','verified','gate','control','$rev')" >/dev/null
+  expected=active; if [ "$fixture" = clear ]; then expected=completed; fi
+  [ "$(probe_sql -c "select status from lung.initiatives where initiative_id='$iid'")" = "$expected" ] && ran_case || fail "wrong final mark disposition: $fixture"
 done
 
 # 7. Unreachable Postgres fails closed with exit 3 and empty stdout

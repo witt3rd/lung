@@ -108,7 +108,7 @@ values ('$PROJ', 'lung', 'Lung', 'Verify cleanroom db bootstrap end-to-end');
 insert into lung.host_profiles (host_id, limits)
 values ('worker', '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"slots":2,"claim_reserve_gb":0}'::jsonb);
 insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version)
-values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600}'::jsonb, 1);
+values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600,"task_budget":{"allowance_usd":"0.40","fuse_usd":"0.75"}}'::jsonb, 1);
 insert into lung.goals (goal_id, project_id, slug, title, metric, target, priority)
 values ('$GOAL', '$PROJ', 'g-boot', 'Cleanroom Bootstrap', 'boot', 1, 1);
 insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, next_step, priority)
@@ -439,7 +439,7 @@ sha=$(git -C "$T/clone" rev-parse refs/heads/verified/agent/outside) || { head -
 jq -se 'length==2 and all(.model=="mock")' "$T/requests"/*.json >/dev/null && ran_case || fail 'wrong provider requests'
 meter() { python3 -c 'import sys; print(sum(len(open(f).read())//3 for f in sys.argv[1:])*1000000)' "$@"; }
 charge=$(meter "$T/requests"/*.json)
-msg_id=$(scoped "select msg_id from lung_worker.outcomes('pool') where id='outside' and body->>'outcome'='landed' and body->>'landedSha'='${sha:0:7}' and body->>'spentPico'='$charge'")
+msg_id=$(scoped "select msg_id from lung_worker.outcomes('pool') where id='outside' and body->>'outcome'='landed' and body->>'landedSha'='${sha:0:7}' and body->>'landedCommit'='$sha' and body->>'spentPico'='$charge'")
 [ -n "$msg_id" ] && [ "$(scoped "$balance_sql")" = 'other-allowance|2000000000000|1500000000000|5' ] && ran_case || fail 'missing terminal outcome or hold'
 for attempt in first retry; do
   [ "$(docker exec "$ID" psql -XAt -U fixture_meter -d postgres -v ON_ERROR_STOP=1 -c "select lung_worker.settle_job($msg_id,'local-provider',$charge)")" = t ] || fail 'meter settlement failed'

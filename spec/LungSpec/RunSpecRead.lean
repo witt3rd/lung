@@ -124,7 +124,7 @@ theorem landingObservation_exact (r : VbmDispatcher.Report) (commit : String) :
 example : landingObservation ⟨.done [], some "abcdef012345"⟩ = .str "abcdef012345" := rfl
 
 def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json := Id.run do
-  let body := LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj
+  let body := (LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj).setObjVal! "landedCommit" (landingObservation r)
   let some (reply,rev) := textResult r tj | return body
   let result := (body.setObjVal! "outcome" (.str "finding")).setObjVal! "kind" (.str "report")
   return ((result.setObjVal! "reply" (.str reply)).setObjVal! "revision" (.str rev)).setObjVal! "orchestrated" (.bool false)

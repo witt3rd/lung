@@ -102,8 +102,6 @@ insert into lung.host_profiles (host_id, limits)
 values
   ('h1', '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"slots":2,"claim_reserve_gb":0}'::jsonb),
   ('h2', '{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"slots":2,"claim_reserve_gb":0}'::jsonb);
-insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version)
-values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600}'::jsonb, 1);
 insert into lung.goals (goal_id, project_id, slug, title, metric, target, priority)
 values ('$GOAL', '$PROJ', 'g-cov', 'Coverage', 'cover', 90, 1);
 insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, next_step, priority, updated_at)
@@ -123,6 +121,13 @@ SQL
 cat > "$T/wake1.json" <<EOF
 {"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":1,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
 EOF
+# Wake budget is not task spending authority. No send before operator enrollment.
+rc=0; runs --wake-file "$T/wake1.json" || rc=$?
+[ "$rc" = 2 ] && [ -z "$(runq snapshot pool)" ] && ran_case || fail "missing project terms did not refuse dispatch ($rc)"
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
+insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version)
+values ('00000000-0000-7000-8000-000000000701', '$PROJ', 'operator', 'upsert_provider', '{"budget_amount_pico":1000000,"budget_window_s":3600,"task_budget":{"allowance_usd":"0.40","fuse_usd":"0.75"}}'::jsonb, 1);
+SQL
 rc=0; runs --wake-file "$T/wake1.json" || rc=$?
 [ "$rc" = 0 ] && jq -e '.mode == "live" and .dispatched == 2 and .report_sent == true' "$T/out" >/dev/null && ran_case || fail "initial wake failed (rc=$rc, out=$(cat "$T/out"))"
 
@@ -158,7 +163,7 @@ EOF
 rc=0; runs --wake-file "$T/wake3.json" || rc=$?
 st2_blk=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT2';")
 lin_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.item_lineage where supersedes_item_id = '$IT2' and remediation_note like '%runFailed%';")
-retry_q=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "item-2-retry" and .body.retry_of == "item-2")] | length')
+retry_q=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "item-2-retry" and .body.retry_of == "item-2" and .body.fuse_usd == "0.75")] | length')
 [ "$rc" = 0 ] && jq -e '.healed == 1' "$T/out" >/dev/null && [ "$st2_blk" = "blocked" ] && [ "$lin_cnt" = "1" ] && [ "$retry_q" = "1" ] && ran_case || fail "self-heal failed: rc=$rc st2=$st2_blk lin=$lin_cnt retry_q=$retry_q out=$(cat "$T/out")"
 
 # 4. Second runFailed block on item-3 -> groups repeated pattern into lung.incidents + lung.incident_occurrences (only for outcomes newer than last_seen_outcome_msg_id)
@@ -190,7 +195,7 @@ cat > "$T/wake5.json" <<EOF
 {"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":5,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
 EOF
 rc=0; runs --wake-file "$T/wake5.json" || rc=$?
-plan_snap=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "plan-init-0-0" and .body.initiative == "init-0" and .body.task_kind == "plan_wave" and .body.files == "docs/plans/plan-init-0-0.json")]')
+plan_snap=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "plan-init-0-0" and .body.initiative == "init-0" and .body.task_kind == "plan_wave" and .body.files == "docs/plans/plan-init-0-0.json" and .body.allowance_usd == "0.40" and .body.fuse_usd == "0.75")]')
 [ "$rc" = 0 ] && jq -e '.plan_dispatched == 1' "$T/out" >/dev/null && [ "$(jq 'length' <<<"$plan_snap")" = "1" ] && ran_case || fail "plan dispatch failed: rc=$rc out=$(cat "$T/out") snap=$plan_snap"
 
 # Re-waking while plan-init-0-0 is still pending in pool does not dispatch a duplicate planning task

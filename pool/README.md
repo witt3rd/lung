@@ -6,6 +6,14 @@ Apply [0081](migrations/0081_retire_exhaustion_reset.json) before enabling the u
 
 `runFailed` with typed cause `leaseLapsed` terminates the queue delivery, not necessarily the recipient effect. The steward does not automatically retry or decompose it. Inspect the recipient and reconcile any funding reservation before authorizing more work. Do not infer zero spend from a missing report.
 
+## Steward commissioning and acceptance (0082)
+
+Before rolling the steward, configure `task_budget` in an operator-managed `lung.project_provider_history.payload` for each project that commissions work. Supply both `allowance_usd` and `fuse_usd` as positive decimal strings, allowance at most fuse. Missing or invalid terms refuse a normal steward send. Wake and project-window budgets are not per-task grants. The worker independently enforces the routed ceiling. This is not an aggregate reservation across jobs.
+
+Apply 0082 with the dispatcher and steward update. The normal steward stamps the checklist revision onto the assignment. For a future landing, omit the commit from the requirement. Keep the expected artifact, path and verifier fixed. A trusted verifier can resolve `lung.bound_landing(initiative_id, criterion_revision, deliverable_id)` through its existing restricted port. It returns the full recipient commit only for one matching archived delivery and landed outcome. Null means no unique match, not permission to use HEAD. Verify the object and its inclusion in the intended repository independently. Do not give workers general mark authority. Deployment-specific pinned-target views must explicitly bind the new lookup before relying on future landings.
+
+A final current verified mark closes an eligible active initiative in the same update, without a planner submission. All non-waived entries must have current linked passes, all work must be landed or cancelled, and no owner decision may be pending. This does not manufacture evidence for older marks or authorize publication.
+
 ## Targeting a checklist entry
 
 Apply [0078](migrations/0078_item_deliverable.json) and upgrade the plan worker and steward before submitting bound plans. Set `deliverable_id` on the planned item to the exact `id` of a checklist entry in its initiative. An item slug is not a deliverable ID. Omit the field for unbound work. Existing rows are not inferred or backfilled. A replay cannot change an existing item's target.

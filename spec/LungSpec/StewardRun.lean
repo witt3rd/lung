@@ -21,6 +21,7 @@ import LungSpec.StewardShadow
 import LungSpec.QueueCli
 import LungSpec.Requeue
 import LungSpec.WorkItem
+import LungSpec.WorkProfile
 import LungSpec.StewardAskPersist
 import LungSpec.BlockedDigestSteward
 import LungSpec.StewardAgreement
@@ -1988,6 +1989,23 @@ def runHygieneWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
     (mode : StewardWakes.Mode := .live) : m Nat :=
   Hygiene.runHygieneWake (toHygienePorts p) j mode
 
+/-- No lookahead plan for targets already assigned or waiting on the gate.
+    Match explicit database bindings, not names. This suppresses speculative
+    planning only; the storage transaction alone confirms closure. -/
+private def awaitingEvidence (items : List ItemMeta) (bindings : List (String × String)) (j : Json) : Option String := do
+  let iid ← (j.getObjValAs? String "initiative_id").toOption
+  let .arr entries ← (j.getObjVal? "deliverables").toOption | none
+  guard (!entries.isEmpty)
+  let own := items.filter (·.initiativeId == iid)
+  let marked := fun d => strOr d "status" "" == "landed" && !(strOr d "verified_mark_id" "").isEmpty
+  let closed := fun d => strOr d "status" "" == "waived" || marked d
+  let terminal := own.map fun it => (PlanningOntology.ItemStatus.ofWire it.status).toOption.any (·.isTerminal)
+  if StewardPlan.acceptedCompletion (strOr j "status" "" == "active")
+      (strOr j "waiting_on_kind" "none" != "none") (entries.any marked) (entries.toList.map closed) terminal then return iid
+  guard (entries.all fun d => closed d || own.any fun it =>
+    bindings.lookup it.itemId == some (strOr d "id" "") && ["ready", "queued", "claimed", "landed"].contains it.status)
+  return iid
+
 /-- Run one steward wake (default `.live`; `.shadow` writes proposals only).
     Dispatches `blocked_digest_wake` messages through `BlockedDigestSteward.decodeBlockedDigestWake`
     and `handleBlockedDigestWake` before standard `WakeMessage` decoding. -/
@@ -2019,13 +2037,24 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let outcomeLines ← match ← p.outcomes wi.poolQueue with
     | .ok ls => pure ls
     | .error e => do p.errLine e.message; return e.exit
-  let budget ← match wi.budget with
-    | some b => pure (some b)
-    | none =>
-      match ← p.queryProjectBudget wi.projectId with
-      | .ok (some line) => pure (decodeBudgetRow line)
-      | .ok none => pure none
-      | .error e => do p.errLine e.message; return e.exit
+  -- A wake may supply window accounting but never authorizes a per-job fuse.
+  let budgetRow ← match ← p.queryProjectBudget wi.projectId with
+    | .ok line => pure (line.bind fun s => (Json.parse s).toOption)
+    | .error e => do p.errLine e.message; return e.exit
+  let budget := wi.budget.orElse fun _ => budgetRow.bind decodeBudgetJson
+  let revisions := initLines.filterMap fun s => do
+    let j ← (Json.parse s).toOption
+    let slug ← (j.getObjValAs? String "slug").toOption
+    let rev ← (j.getObjValAs? String "criterion_revision").toOption
+    return (slug, rev)
+  -- One boundary for planning, implementation, decomposition and retries.
+  let p : Ports m := { p with sendPool := fun q id raw delay => do
+    let some body := (Json.parse raw).toOption.bind (WorkProfile.commissionBody (budgetRow.getD .null))
+      | return .error (.refused "steward dispatch requires valid project task_budget allowance_usd and fuse_usd")
+    let body := match revisions.lookup (strOr body "initiative" "") with
+      | some rev => body.setObjVal! "criterion_revision" (.str rev)
+      | none => body
+    p.sendPool q id body.compress delay }
   let freeSlots ← match wi.freeSlots with
     | some n => pure n
     | none =>
@@ -2110,6 +2139,19 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
         | .error (msg, code) => do p.errLine msg; return code
       pure (metas', inits', hs, dh, decPlans, escPairs, imps, asms, recAsks, delivCount)
 
+  let bindingRows ← if importedPlans.isEmpty then pure itemLines else do
+    match ← p.queryItems wi.projectId with
+    | .ok rows => pure rows
+    | .error e => do p.errLine e.message; return e.exit
+  let bindings := bindingRows.filterMap fun line => do
+    let j ← (Json.parse line).toOption
+    let item ← (j.getObjValAs? String "item_id").toOption
+    let target ← (j.getObjValAs? String "deliverable_id").toOption
+    guard (!target.isEmpty)
+    return (item, target)
+  let awaiting := initLines.filterMap fun line => (Json.parse line).toOption.bind (awaitingEvidence itemMetas bindings)
+  let initiatives := initiatives.map fun ini =>
+    if awaiting.contains ini.initiativeId then {ini with nextStep := "none"} else ini
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
   let freshEndedIds := freshRows.filterMap fun r => if BlockDigest.isLanded r || BlockDigest.isBlocked r then some r.id else none

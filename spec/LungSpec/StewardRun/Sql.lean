@@ -81,6 +81,7 @@ def selectGoalsSql : String :=
 /-- Parameterised SQL query for active `lung.initiatives` joined with `lung.goals`. -/
 def selectInitiativesSql : String :=
   "select json_build_object('initiative_id', i.initiative_id::text, 'slug', i.slug, 'title', i.title, " ++
+  "'criterion_revision',to_jsonb(i)->'criterion_revision', 'waiting_on_kind', i.waiting_on_kind, " ++
   "'summary', i.summary, 'deliverables', coalesce(to_jsonb(i)->'deliverables','[]'::jsonb), 'status', i.status, 'next_step', i.next_step, 'next_step_note', i.next_step_note, " ++
   "'priority', i.priority, 'goal_slug', coalesce(g.slug, ''), 'goal_title', coalesce(g.title, ''), " ++
   "'goal_priority', coalesce(g.priority, 0))::text " ++
@@ -91,7 +92,7 @@ def selectInitiativesSql : String :=
 def selectItemsSql : String :=
   "select json_build_object('item_id', i.item_id::text, 'slug', i.slug, 'title', i.title, " ++
   "'files', coalesce(to_json(i.files), '[]'::json), " ++
-  "'criteria', case when to_jsonb(i)->>'deliverable_id' is not null then array(" ++
+  "'deliverable_id',to_jsonb(i)->'deliverable_id', 'criteria', case when to_jsonb(i)->>'deliverable_id' is not null then array(" ++
   "select d->'done_when' from jsonb_array_elements(to_jsonb(ini)->'deliverables') d " ++
   "where d->'id' = to_jsonb(i)->'deliverable_id') end, " ++
   "'deps', coalesce((select json_agg(d_it.slug order by d_it.slug) from lung.item_deps d join lung.items d_it on d_it.item_id = d.depends_on_item_id where d.item_id = i.item_id), '[]'::json), " ++
@@ -120,6 +121,8 @@ def selectSeenWakesSql : String :=
 /-- Parameterised SQL query for project budget (`amount_pico`, `window_s`). -/
 def selectProjectBudgetSql : String :=
   "select json_build_object(" ++
+  "'task_budget', (select h.payload->'task_budget' from lung.project_provider_history h " ++
+  "where h.project_id=:'project_id'::uuid and h.payload ? 'task_budget' order by h.version desc, h.recorded_at desc limit 1), " ++
   "'amount_pico', coalesce(" ++
   "(select (h.payload->>'budget_amount_pico')::bigint from lung.project_provider_history h where h.project_id = :'project_id'::uuid and (h.payload->>'budget_amount_pico') ~ '^[0-9]+$' order by h.recorded_at desc, h.version desc limit 1), " ++
   "(select (p.adapter->>'budget_amount_pico')::bigint from lung.project_providers p where p.project_id = :'project_id'::uuid and (p.adapter->>'budget_amount_pico') ~ '^[0-9]+$' order by p.priority asc limit 1), " ++
