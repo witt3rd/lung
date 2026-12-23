@@ -12,6 +12,12 @@ Apply [0078](migrations/0078_item_deliverable.json) and upgrade the plan worker 
 
 Dispatch uses the checklist's current `done_when`, not planner-supplied text. A missing, ambiguous or blank criterion cannot dispatch as generic work. This association does not authorize acceptance or pin a requirement revision.
 
+## Portable read-only worker inputs
+
+`cloud/worker/Dockerfile` packages the task tools under `LUNG_TOOL_ROOT`. It does not supply an operator identity. Provide a readable mesh at `$HOME/.lung/mesh.json` or set `LUNG_MESH` to its absolute path **inside** the container. `LUNG_HOME` alone does not select a mesh. Supply the mesh as operator configuration, not a host checkout. The minimal isolated profile is illustrated in `scripts/test_cleanroom_db_bootstrap.sh`.
+
+For a scope provider, `credentials.<ref>.scope.names` is the argv of a command that lists the key names, not a list of the names themselves. The command and `scope.launcher` must both be available inside the container. Keep actual credentials out of the profile. In `LUNG_WORKER_MODE=once`, verify the resulting report from the queue: successful supervisor exit alone can accompany a blocked assignment.
+
 ## Restricted worker permission inventory (K, design only)
 
 **Canary progress, not deployment authorization:** The [cleanroom exercise](../scripts/test_cleanroom_db_bootstrap.sh) now runs the steward under a distinct non-admin login. Project row policies permit an existing ready item to dispatch and a report and cursor to persist, while a second project's goal is invisible and its item remains unchanged. The initiative update also needs `EXECUTE` on `lung.deliverables_valid(jsonb)` (CHECK constraint); the wake writes an ask. The worker renews, rejects a wrong generation and records one **blocked** outcome across two finish requests. This does not execute a model or create a plan. The fixture grants are not a production role: queue functions still require cross-project isolation, budget and capacity queries still reference host limits, and the worker launches from a file profile for this claim. Do not deploy these test grants.

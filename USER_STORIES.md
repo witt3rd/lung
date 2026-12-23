@@ -18,7 +18,7 @@ Continue authorized work while its expected benefit justifies the next action's 
 
 The [outcome-relative progress handoff](docs/outcome-progress-handoff.md) connects this example to execution, recovery and acceptance. It does not expand this pass or authorize a standalone progress gate.
 
-**Why not deepen the other tracks now?** The first 3.4.1 checkout repair passed in isolation; this does not authorize historical deletion. One installed 2.1.3 agent passed the chat-format replay, not every transport. M3 still lacks a full worker-image demonstration. For M4/M5 the [shared memory contract](docs/memory-wire.md) now defines joint obligations with Prospecta and Beings; preserve the holds, coordinate with the other owners and do not duplicate that work. Reconsider these alongside all other unmet stories after the next result, not as an automatic sequence.
+**Why not deepen the other tracks now?** The first 3.4.1 checkout repair passed in isolation; this does not authorize historical deletion. One installed 2.1.3 agent passed the chat-format replay, not every transport. M3 demonstrated a portable report, not an editing assignment. For M4/M5 the [shared memory contract](docs/memory-wire.md) now defines joint obligations with Prospecta and Beings; preserve the holds, coordinate with the other owners and do not duplicate that work. Reconsider these alongside all other unmet stories after the next result, not as an automatic sequence.
 
 Other gaps retain their original acceptance criteria. **Owner decisions:** confirm the priorities and later scope, particularly automatic learning versus shadow evaluation, automatic reflection versus intentional saving, and which application journeys must precede adoption. The operator must establish migration and customization history before any downstream upgrade. No deferral, deployment or permission change is implicit.
 
@@ -38,6 +38,14 @@ Six read-only fleet findings (`sweep-b1ff-a` through `-f`, messages 7846–7848 
 | D · 3.1.1 | Built `cloud/worker/Dockerfile` from `git archive` (first build cancelled by test timeout, unchanged retry succeeded; manifest `e8cde9f443a0`). No host checkout mounted. Entrypoint `once` claimed a read-only job from disposable PostgreSQL. The supervisor exited 0 but the stored outcome was `blocked/runFailed`: `WorkMain.lean` requires an absolute `LUNG_TOOL_ROOT`. The image also lacks `scripts/task`, `pool/repo-cache`, `mise` and `bwrap`. No agent call. |
 | E · 5.1.1 | Verified signed `v0.3.0` (`7f39abf5`). A clean Node consumer loaded unmodified `@lung/ui/gateway` and `@lung/ui/server` from the tag. `GatewayClient.answerAsk` reached `handleLungGateway` with app-supplied authentication and RPC fixtures. A four-seat room accepted three, rejected five with HTTP 409 and retained just one booking. This demonstrates the seam, not a real user request, durable storage or owner acceptance. |
 | F · 2.4.1 | Live `item.v1` for 7844 agreed with the queue and Git on `00e3d85`, 512 seconds and 106411950000 picodollars. But it dated both Queued and Landed at 1798007373; archive enqueue was 1798006842 (whole epoch seconds). The queue recorded 303 seconds of prebuild, 36 agent and 164 validation. The detail omitted that breakdown and separate steward wake 7845 (`done`). A failed follow-up was not demonstrated in this trace. |
+
+### Five-journey sweep at `211ccea3`
+
+- **2.2.2:** In disposable PostgreSQL, an independent Git check read the expected `StewardPlan.lean` blob and checklist revision together. The parent of `00e3d855` failed, its landed blob matched. An edit and then reverting the criterion text both invalidated the original pass. Rechecking the current revision allowed one verification. The compiled steward imported the empty plan on its outcome wake, completed the initiative, and dispatched nothing on that wake or the next timer. The fixture needed the project UUID, explicit wake ID and configured inbox; earlier attempts with incomplete routing did not establish delivery. On a restored LAN backup 0079/0080 applied and rolled back with all 138 historical marks preserved. **Deployment held:** no `service_role`; only the database superuser could execute the new mark operation. A trusted verifier login and cutover are not established.
+- **2.3.3:** Pi 1.10 submitted `ask-lung-daf8e2` to the live pool, then exited before claim. A fresh process resumed the same session after delivery. Its sole result message matched the stored reply exactly, with one follow-up assistant turn. Another restart produced no second delivery. One sent record and one terminal outcome (7864). The operator model was a loopback fixture and the queue port added spending constraints. This tests Pi's ordinary disconnect, not concurrent clients, arbitrary crashes, or other channel runtimes.
+- **2.4.1:** Observed the live item endpoint while claimed and after completion. Job 7864 and wake 7865 were separate. The assignment matched PostgreSQL on host, timestamps, 30 seconds wall and 142745325000 picodollars. It also exposed a source error: seven calls but zero agent seconds because direct reports have no orchestration trace. `PoolEvent.directReport` now uses the timed process interval instead; the historical record is unchanged. Failed follow-up was tested separately in the gateway fixture, not induced on the LAN.
+- **3.1.1:** Used the `0cb98753` clean image (`c5d5f98a8756`) with no checkout mounted. Supplied the public cleanroom mesh and an operator credential launcher for a loopback model. Configuring the names port as a literal instead of a command was refused; corrected it to report precisely the fixture key name. The unmodified entrypoint claimed `sweep-d`, cloned a disposable Git repo, and returned `finding/report` with `portable report received`, one call and revision `c1e5fd237`. Checked the result independently via the queue. This does not qualify cloud provisioning, real provider credentials or editing/landing.
+- **5.1.1:** A clean consumer of signature-verified `v0.3.0` ran the released `GatewayClient.getDomainView` and `handleLungGateway` over loopback HTTP with a separate app provider and fixture identity. Its operator question: which measured jobs spent more than half their wall time prebuilding? Archive rows 7844, 7859, 7860 gave **642 of 1184 seconds** in aggregate, with 7844 and 7860 individually above half. Another project was denied before provider access. This is a historical sample, not current throughput. Owner recognition remains open.
 
 ## How to assess a story
 
@@ -81,13 +89,13 @@ For ongoing use, define the observation window and eligible population **before*
 | Objective | Satisfied | Partial | Missing | Unverified | Deferred | Total |
 |---|---:|---:|---:|---:|---:|---:|
 | M1 Trust | 4 | 4 | 0 | 2 | 0 | 10 |
-| M2 Direction | 3 | 8 | 0 | 1 | 0 | 12 |
-| M3 Operation | 0 | 4 | 0 | 2 | 0 | 6 |
+| M2 Direction | 4 | 7 | 0 | 1 | 0 | 12 |
+| M3 Operation | 1 | 3 | 0 | 2 | 0 | 6 |
 | M4 Continuity | 0 | 3 | 1 | 2 | 0 | 6 |
 | M5 Applications | 0 | 3 | 0 | 3 | 0 | 6 |
-| Product | 7 | 22 | 1 | 10 | 0 | 40 |
+| Product | 9 | 20 | 1 | 10 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **9** | **22** | **1** | **11** | **0** | **43** |
+| **All** | **11** | **20** | **1** | **11** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -107,15 +115,15 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 2.1.2 | Satisfied | Downstream Captain compared `25ae401` with the two-file request. Keep ordinary publication. |
 | 2.1.3 | Partial | **Failed on `cf067c48`**, passed 13 chat-format request captures on one installed `695b3fef` agent. Responses and recovery remain unverified in that replay. |
 | 2.2.1 | Satisfied | [Four-item isolated replay](docs/mission-reconciliation.md#planning-learning-and-memory) passed after `4433bf98`. Keep scheduling; no wholesale validator import. |
-| 2.2.2 | Partial | Repeated [A](#six-story-replay-at-b1ff71a4) with 0080 in a restored DB: current pass completed; stale and negative cases stayed open and active. Synthetic gate inputs, not a live verifier or a demonstration of justified continuation. |
+| 2.2.2 | Partial | [Git check and two wakes](#five-journey-sweep-at-211ccea3) passed in isolation. Live verifier authority and justified continuation remain open. |
 | 2.2.3 | Partial | `81e3fc9b`, `cf067c48` address misrouting. Keep real inboxes; missing-active-plan handling was not exercised in the same replay. |
 | 2.2.4 | Partial | `test_steward_red_main.sh` exercised repair and duplicate delivery. Confirm preserved failure context and terminal escalation before claiming the whole case. |
 | 2.3.1 | Unverified | Single-worker outcomes do not demonstrate steering and synthesis. No team runtime justified by this evidence. |
 | 2.3.2 | Partial | Fixed-host and shared-scope admission (`0059`, `0060`) exist. Contended progress, privacy and no paid spillover together remain open. |
-| 2.3.3 | Partial | `c6f7baa1` replayed both tools with Pi 1.10 SessionManager, simulated callbacks and queue. One submission and one delivery continuously and across reload; none to a different session or on a second reload. Live disconnect and send-before-receipt crash remain unverified. |
+| 2.3.3 | Satisfied | [Pi across a live pool delivery](#five-journey-sweep-at-211ccea3): one assignment and one matching result on resume. Not a crash-atomic guarantee. |
 | 2.4.1 | Partial | [Trace F](#six-story-replay-at-b1ff71a4) replayed with corrected SQL: job 7844 shows enqueue 1798006842, outcome 1798007373, prebuild 303s and wake 7845 separately. Failed wake exercised with a gateway fixture, not live. |
 | 2.4.2 | Partial | Isolated drain plus four-host installed parity at `cf067c48`. No combined interrupted-job rollout observation. Retain rollback material. |
-| 3.1.1 | Partial | [Replay D](#six-story-replay-at-b1ff71a4) after `0cb98753`: clean image claimed and checked out a fixture repository without mounts. Report ended `blocked/noFinish` because `/home/worker/.lung/mesh.json` was absent. Historical closure remains unsupported. |
+| 3.1.1 | Satisfied | [Portable read-only assignment](#five-journey-sweep-at-211ccea3) passed with explicit operator mesh and loopback provider. The earlier database closure was not evidence. |
 | 3.1.2 | Partial | Signed `v0.2.0` exists. No clean compatible restore of the current path observed. Preserve prior releases. |
 | 3.1.3 | Unverified | Local profile and symlink setup is not independent installation. Require a clean operator journey. |
 | 3.2.1 | Partial | ACP and interrupted provider controls (`00461229`, `f2b4fdf5`) are separate. Keep ports; no joined external client replay. |
@@ -130,7 +138,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
 | 4.2.2 | Missing | The examined automatic path writes run artifacts, not a formulated lesson. Keep explicit saving, not a claim of automatic reflection. |
 | 4.2.3 | Partial | `test_core_recover.sh` exercised unavailable recall and unretained notes. No complete operator recovery and privacy demonstration. |
-| 5.1.1 | Partial | [Replay E](#six-story-replay-at-b1ff71a4): signed-pin consumer passed positive and negative controls. Real beneficiary acceptance remains open. |
+| 5.1.1 | Partial | [Signed-pin consumer](#five-journey-sweep-at-211ccea3) answered a fleet question from real measurements. Owner confirmation pending. |
 | 5.2.1 | Unverified | A repository scout is not an app specialist using an authorized domain tool. Require the application recipient. |
 | 5.3.1 | Partial | [Two source traces](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) share a decision contract. No common-release delivery observed. Keep shared components. |
 | 5.4.1 | Unverified | Steward wakes are not evidence of a recurring business responsibility. Do not build a second scheduler. |
@@ -180,7 +188,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 - **2.3.1 Team.** As a Captain I can request two independent perspectives, redirect one specialist and receive a synthesis that preserves disagreement. **Done when** one isolated undertaking shows separate assignments and sources, live steering and one synthesis. **Open:** an inbox answer is not team coordination. Profiles supply expertise; identities supply continuity. A team, pipeline or hierarchy is a composition, not a new runtime.
 - **2.3.2 Shared fleet.** As two Captains and a steward we can progress concurrently without multiplying slots or funds. **Done when** contention for the last slot admits one start, the waiting party progresses after release, results remain private and LAN-only work never spills into paid capacity. **Partial:** migrations 0059–0060 and pool claims. Not evidence of sustained fairness or elastic operation. Personal interactive inference sits outside delegated project spending.
-- **2.3.3 Continuity and clients.** As a Captain I can reconnect and recover my outstanding assignment. **Done when** one disconnect across delivery yields one answer in the right conversation and no second assignment. **Partial:** the Pi extension recovers from session-scoped tool receipts; test a live disconnect across delivery. Agy and native chat require separate demonstrations. The [original eight outcomes and read-only reference engagement](docs/composable-engagements/ROADMAP.md) remain acceptance context, not additional projects.
+- **2.3.3 Continuity and clients.** As a Captain I can reconnect and recover my outstanding assignment. **Done when** one disconnect across delivery yields one answer in the right conversation and no second assignment. **Satisfied for the tested Pi journey:** a durable receipt restored one real report after process exit. Agy and native chat require separate demonstrations. The [original eight outcomes and read-only reference engagement](docs/composable-engagements/ROADMAP.md) remain acceptance context, not additional projects.
 
 ### Epic 2.4. See and steer operations (E, I-01, I-05, I-14)
 
@@ -191,7 +199,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 ### Epic 3.1. Package, install and upgrade (L, I, F, I-15)
 
-- **3.1.1 Portable worker.** As an operator I can run an isolated assignment from a clean public build without a host checkout. **Done when** the built image starts its worker path, runs one assignment and returns a typed outcome to an independent observer. **Partial, despite database closure:** `4dcdc41d` repaired the Dockerfile. The original container ran `lung-agent` directly with a loopback mock. The later clean build exercised entrypoint, queue and reporting but stopped before checkout ([replay D](#six-story-replay-at-b1ff71a4)). `--help` previously attempted a provider call and got 401. Check installed tools, including the task launcher, before claiming worker portability. No new cloud deployment necessary.
+- **3.1.1 Portable worker.** As an operator I can run an isolated assignment from a clean public build without a host checkout. **Done when** the built image starts its worker path, runs one assignment and returns a typed outcome to an independent observer. **Satisfied for the tested read-only assignment:** after [replay D](#six-story-replay-at-b1ff71a4), the packaged tool root and explicit runtime inputs enabled a complete report. Do not extrapolate to publication.
 - **3.1.2 Release and recovery.** As an adopter I can verify, install and back out a compatible release. **Done when** an independent clean installation verifies the signed pin, runs the agreed case and restores a compatible prior version without losing outstanding evidence. **Partial:** `v0.2.0` predates these changes. Image availability is not reproducibility. Check actual tool hashes, dependencies, migration order and schema compatibility before rollout. No moving tags.
 - **3.1.3 Operator setup.** As an independent operator I can configure the services required by my chosen deployment without access to the original fleet. **Done when** a clean operator environment starts Lung and completes one request using documented settings alone. **Partial:** a global symlink on one operator's machine is not community installation evidence. The application's first useful domain result belongs to 5.1.
 
