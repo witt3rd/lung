@@ -802,7 +802,7 @@ function hydrateItemCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
   const initTitle = typeof it.initiative_title === "string" && it.initiative_title ? it.initiative_title : null;
   const holder = typeof it.holder === "string" && it.holder ? it.holder : (typeof it.host === "string" && it.host ? it.host : null);
   const leaseAge = typeof it.lease_age_seconds === "number" ? it.lease_age_seconds : null;
-  const createdAt = typeof it.created_at === "number" ? it.created_at : null;
+  const createdAt = typeof it.enqueued_at === "number" ? it.enqueued_at : null;
   const promptText = typeof it.prompt === "string" && it.prompt.trim()
     ? it.prompt.trim()
     : typeof it.intent === "string" && it.intent.trim()
@@ -898,19 +898,8 @@ function hydrateItemCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
         ? followUp.archived_at
         : null;
     const wakeGen = typeof followUp.generation === "string" && followUp.generation ? followUp.generation : null;
-    const wakeFailed = wakeOutcome === "blocked"
-      || wakeOutcome === "needsClarification"
-      || wakeOutcome === "failed"
-      || wakeOutcome === "error"
-      || wakeOutcome === "refused"
-      || wakeOutcome === "cancelled"
-      || wakeOutcome === "timed_out";
-    const wakeSucceeded = wakeOutcome === "answered"
-      || wakeOutcome === "landed"
-      || wakeOutcome === "done"
-      || wakeOutcome === "ok"
-      || wakeOutcome === "completed";
-    const wakeTone: CaseNarrativeStage["tone"] = wakeFailed ? "blocked" : wakeSucceeded ? "ready" : "neutral";
+    // ServeRun emits done or blocked. An archived message alone is not success.
+    const wakeTone: CaseNarrativeStage["tone"] = wakeOutcome === "blocked" ? "blocked" : wakeOutcome === "done" ? "ready" : "neutral";
     const wakeHostBit = wakeHost ? ` on \`${wakeHost}\`` : "";
     const wakeGenBit = wakeGen ? ` (gen ${wakeGen})` : "";
     bullets.push(`**Follow-up Wake:** \`${wakeOutcome}\`${wakeGenBit}${wakeHostBit}${wakeWhat ? ` — ${wakeWhat}` : ""}.`);
@@ -4706,12 +4695,8 @@ follow_up_wake as (
     wo.body
   from latest_out lo
   join pgmq.a_pool w on w.message->>'kind' = 'outcome_wake'
-    and (
-      w.message->>'item_id' = coalesce(nullif(lo.archived_message->>'id', ''), :'id')
-      or w.message->>'item_id' = :'id'
-      or exists (select 1 from target_item ti where w.message->>'item_id' in (ti.item_id::text, ti.slug))
-    )
-    and nullif(w.message->>'project', '') is not distinct from coalesce(
+    and w.message->>'item_id' = coalesce(nullif(lo.archived_message->>'id', ''),lo.body->>'id')
+    and nullif(w.message->>'project', '') = coalesce(
       nullif(lo.archived_message->>'project', ''),
       nullif(lo.body->>'project', ''),
       (select nullif(ti.project_slug, '') from target_item ti)
