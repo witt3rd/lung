@@ -94,7 +94,8 @@ for m in \
   pool/migrations/0048_reject_item_deps_cycles.json \
   pool/migrations/0054_direct_db_plan_submit.json \
   pool/migrations/0078_item_deliverable.json \
-  pool/migrations/0079_legacy_completion.json
+  pool/migrations/0079_legacy_completion.json \
+  pool/migrations/0080_criterion_revision.json
 do
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | \
     docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "$m failed"
@@ -238,8 +239,21 @@ EOF
 rc=0; runs --wake-file "$T/wake_mark.json" || rc=$?
 delivery=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select (select count(*) from lung.work_deliverables where commit_sha = '$da_sha'), (select count(*) from lung.deliverable_marks where initiative_id = '$INIT2'), deliverables->0->>'status', (deliverables->0->>'verified_mark_id') is null from lung.initiatives where initiative_id = '$INIT2';")
 [ "$rc" = 0 ] && jq -e '.deliverables_recorded == 1' "$T/out" >/dev/null && [ "$delivery" = '1|0|open|t' ] || fail "delivery without gate: rc=$rc state=$delivery"
-docker exec "$ID" psql -U postgres -d postgres -qtAc "select public.lung_record_deliverable_mark('$INIT2'::uuid, 'deliv-a', 'tier1_script', 'deliv-a', '$da_sha', 'verified', 'gate', 'fixture');" >/dev/null
-mark_row=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select json_build_object('mark_id', mark_id::text, 'deliverable_id', deliverable_id, 'verifier_kind', verifier_kind, 'commit_sha', commit_sha, 'status', status, 'recorded_by', recorded_by)::text from lung.deliverable_marks where initiative_id = '$INIT2' and deliverable_id = 'deliv-a';")
+probe_sql() { docker exec -i "$ID" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
+# The verifier must carry the revision it actually read through assessment.
+rev() { probe_sql -c "select criterion_revision from lung.initiatives where initiative_id='$INIT2'"; }
+mark() { probe_sql -c "select public.lung_record_deliverable_mark('$INIT2'::uuid,'deliv-a','tier1_script','deliv-a','$da_sha','$1','gate','fixture'$2)"; }
+old_rev=$(rev)
+probe_sql -c "update lung.initiatives set deliverables=jsonb_set(deliverables,'{0,done_when}',to_jsonb('Revised'::text)) where initiative_id='$INIT2'"
+new_rev=$(rev)
+[ "$new_rev" != "$old_rev" ] || fail 'edit did not rotate revision'
+if mark verified ",'$old_rev'" 2>/dev/null || mark verified '' 2>/dev/null || mark verified ',null' 2>/dev/null; then fail 'accepted stale or unbound mark'; fi
+[ "$(probe_sql -c "select count(*) from lung.deliverable_marks where initiative_id='$INIT2'")" = 0 ] && ran_case || fail 'stale verification stored'
+mark failed ",'$new_rev'" >/dev/null
+[ "$(probe_sql -c "select deliverables->0->>'status' from lung.initiatives where initiative_id='$INIT2'")" = open ] && ran_case || fail 'negative gate closed checklist'
+mark verified ",'$new_rev'" >/dev/null
+[ "$(rev)" = "$new_rev" ] && ran_case || fail 'mark changed criterion revision'
+mark_row=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select json_build_object('mark_id', mark_id::text, 'deliverable_id', deliverable_id, 'verifier_kind', verifier_kind, 'commit_sha', commit_sha, 'status', status, 'recorded_by', recorded_by)::text from lung.deliverable_marks where initiative_id = '$INIT2' and deliverable_id = 'deliv-a' and criterion_revision = '$new_rev' and status = 'verified';")
 init2_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select json_build_object('next_step', next_step, 'deliv_status', deliverables->0->>'status', 'verified_mark_id', deliverables->0->>'verified_mark_id')::text from lung.initiatives where initiative_id = '$INIT2';")
 mark_id=$(jq -r '.mark_id' <<<"$mark_row")
 jq -e --arg sha "$da_sha" '.deliverable_id == "deliv-a" and .verifier_kind == "tier1_script" and .commit_sha == $sha and .status == "verified" and .recorded_by == "gate"' <<<"$mark_row" >/dev/null && \
@@ -247,12 +261,13 @@ jq -e --arg sha "$da_sha" '.deliverable_id == "deliv-a" and .verifier_kind == "t
   ran_case || fail "deliverable mark stamping failed: rc=$rc mark=$mark_row init2=$init2_after out=$(cat "$T/out")"
 
 # 6. Model actor is forbidden from stamping deliverable marks (fails closed at DB boundary)
-rc=0; docker exec "$ID" psql -U postgres -d postgres -qtAc "select public.lung_record_deliverable_mark('$INIT2'::uuid, 'deliv-a', 'tier1_script', 'deliv-a', null, 'verified', 'model', 'bad');" > "$T/mod.out" 2> "$T/mod.err" || rc=$?
+rc=0; docker exec "$ID" psql -U postgres -d postgres -qtAc "select public.lung_record_deliverable_mark('$INIT2'::uuid, 'deliv-a', 'tier1_script', 'deliv-a', null, 'verified', 'model', 'bad', '$new_rev');" > "$T/mod.out" 2> "$T/mod.err" || rc=$?
 [ "$rc" != 0 ] && grep -q 'never models' "$T/mod.err" && ran_case || fail "model actor was not refused: rc=$rc err=$(cat "$T/mod.err")"
 
 # Legacy empty plan: same compiled wake with and without the submit RPC.
 # No checklist is covered above. A draft independently prevents completion.
-probe_sql() { docker exec -i "$ID" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
+probe_sql -c "update lung.initiatives set deliverables=jsonb_set(deliverables,'{0,done_when}',to_jsonb('Changed again'::text)) where initiative_id='$INIT2'"
+[ "$(probe_sql -c "select deliverables->0->>'status',deliverables->0 ? 'verified_mark_id' from lung.initiatives where initiative_id='$INIT2'")" = 'open|f' ] && ran_case || fail 'edited entry inherited verification'
 for path in rpc fallback; do
   if [ "$path" = fallback ]; then
     probe_sql -c 'alter function public.lung_steward_submit_plan(jsonb,text) rename to held_submit_plan'

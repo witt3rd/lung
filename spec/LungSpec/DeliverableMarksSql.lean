@@ -5,10 +5,10 @@ public import LungSpec.DeliverableMarks
 
 /-! # LungSpec.DeliverableMarksSql: SQL & JSON boundary contract for `public.lung_record_deliverable_mark` (I-24, migration 0046)
 
-STATUS: unwired (branch by abstraction, decision 0081; `StewardRun` and `impl/Lung/Steward.lean` wire it in a follow-up change).
+This contract is for verifiers. A steward landing is not a verification.
 
 Pure, total SQL & JSON boundary specification for calling `public.lung_record_deliverable_mark`
-(`pool/migrations/0046_deliverable_marks_and_triggers.json`) via parameterised `psql` (`-v` bindings,
+(`pool/migrations/0080_criterion_revision.json`, replacing the unbound 0046 call) via parameterised `psql` (`-v` bindings,
 never spliced into SQL):
 
 1. **Typed call request (`RecordMarkCall`) & fail-closed validation (`buildRecordMarkCall`)**:
@@ -17,7 +17,7 @@ never spliced into SQL):
    - Refuses `.model` actors (`SqlCallRefusal.forbiddenModel`), blank `initiativeId`
      (`SqlCallRefusal.emptyInitiativeId`), blank `deliverableId`
      (`SqlCallRefusal.emptyDeliverableId`), and blank `criterionRevision`
-     (`SqlCallRefusal.emptyCriterionRevision`) — matching migration 0046's runtime/gate/owner-only
+     (`SqlCallRefusal.emptyCriterionRevision`) — matching migration 0080's runtime/gate/owner-only
      check, `btrim(deliverable_id) <> ''`, and explicit criterion revision binding.
 2. **Parameterised SQL & `-v` bindings (`recordDeliverableMarkSql`, `recordDeliverableMarkVars`)**:
    - Emits `select public.lung_record_deliverable_mark(:'initiative_id'::uuid, :'deliverable_id', ..., :'criterion_revision'::uuid)::text`
@@ -136,7 +136,7 @@ def buildRecordMarkCall (inp : RecordMarkInput) : Except SqlCallRefusal RecordMa
 
 /-! ## Parameterised SQL & `-v` Bindings -/
 
-/-- Parameterised `psql` query calling `public.lung_record_deliverable_mark` from migration 0046.
+/-- Parameterised `psql` query calling `public.lung_record_deliverable_mark` from migration 0080.
     All values are passed via `-v` bindings (never spliced into SQL text). -/
 def recordDeliverableMarkSql : String :=
   "select public.lung_record_deliverable_mark(" ++
