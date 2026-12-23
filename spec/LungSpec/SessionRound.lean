@@ -960,8 +960,22 @@ def WakeState.reopen (s : WakeState) : WakeState :=
 def WakeState.wake (s : WakeState) : WakeState :=
   if s.canWake then s.reopen else s
 
-/-- A fresh chat message may follow an exhausted transient failure. Use the same
-classification as ProviderClass.retryable; never retry the previous request or refill its budget. -/
+/-- Fresh chat after a corrected entitlement or configuration (WireError.classOfStatus_auth
+covers both 401 and 403). Not permission to retry the failed request. The owner off
+switch and interrupted-call recovery are separate decisions. -/
+def freshChatFailure : ProviderClass → Bool
+  | .quota | .auth | .config => true
+  | k => k.retryable
+
+theorem freshChatFailure_extra (k : ProviderClass) :
+    (freshChatFailure k = true ∧ k.retryable = false) ↔
+    (k = .quota ∨ k = .auth ∨ k = .config) := by
+  cases k <;> decide
+
+example : freshChatFailure .quota = true ∧ ProviderClass.retryable .quota = false := by decide
+example : freshChatFailure .off = false ∧ freshChatFailure .interrupted = false := by decide
+
+/-- Persist only the new chat boundary; never retry the previous request or refill its budget. -/
 def providerRecord : Entry := .record "session.resumeProvider" "{}"
 
 def WakeState.canResumeProvider (s : WakeState) : Bool :=
