@@ -4,6 +4,10 @@
 
 [Acceptance scorecard](#acceptance-scorecard) · [Current delivery brief](#current-delivery-brief)
 
+## Governing principle: value, not volume
+
+Continue authorized work while its expected benefit justifies the next action's cost, risk and use of shared resources. Stop at acceptance or when no worthwhile path remains. A developer-chosen count, elapsed time or quantity of activity is neither success nor failure. Respect real capacity, provider terms and owner authority. Reserve Lung-imposed hard stops for containing demonstrated hazards such as runaway execution. Preserve work when constraints are temporary. [Limits contract](docs/limits.md#value-and-authority).
+
 ## Current delivery brief
 
 **Owner review, not a dispatch order.** New features remain paused. The [story verdicts](#story-verdicts) below are the single current assessment. The [historical review](docs/mission-reconciliation.md#disposition-of-the-original-seven-corrections) explains earlier evidence, not a second backlog. No change to live plans until owner review.
@@ -156,6 +160,8 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
   - **Within the same story, before the work finishes:** As the person delegating, I can tell what moved my outcome forward, what is still unknown and why another attempt is justified. I can leave the agent working without paying for it to rediscover the same evidence after interruption. **Acceptance extension (not assessed in the historical counts):** replay productive work and busy repetition with equal activity, then interrupt and resume. Preserve the criterion and evidence, reconcile effects before retry, protect legitimate waits and changed reads, and stop at independently confirmed acceptance or a specific blocker. Compare total cost, elapsed time and owner intervention at equivalent outcome quality. [Design, controls and failure cases](docs/outcome-progress-handoff.md#acceptance-replay).
 - **2.2.3 Recover without erasing history.** As a steward I can process a new outcome despite historical plan formats. **Done when** a Captain's reply does not start a different project's plan import, a genuine steward wake advances the right work once, and a genuinely missing active plan is still reported. **Partial:** the [wake trace](docs/mission-reconciliation.md#why-four-replies-produced-four-steward-failures) identified a routing error, not a stale Prospecta plan. The supervisor guard and client fix passed isolated controls; do not discard historical outcomes.
 - **2.2.4 Self-healing.** As an operator I can leave a recoverable failure to the factory. **Done when** one known mechanical fault is repaired once, prior failure evidence reaches the retry, and a repeated unresolved fault stops with an actionable explanation. **Partial:** existing blocked digest, red-main, retry and host controls. Identify overlap with `Incident`, `TriageWake` and investigation logic before extending them.
+
+  - **Value of continuing (design extension, not a new verdict):** As a delegator I can authorize useful work without guessing how many calls it will take. **Done when** a long productive run continues, a short unproductive one reorients or stops with evidence, and neither consumes an unrelated party's allowance. A real shared constraint identifies its scope, affected work and resumption condition. Show the same behavior for a conversation and a background assignment, including incomplete evidence and a lost acknowledgment. See [paired controls](docs/outcome-progress-handoff.md#value-of-the-next-action).
 
 ### Epic 2.3. Coordinate specialists on shared resources (J, E)
 

@@ -1,5 +1,33 @@
 # Limits in lung
 
+## Value and authority
+
+**Target contract, not a claim about deployed behavior.** [Story 2.2.2](../USER_STORIES.md#governing-principle-value-not-volume) governs continuation. The [handoff](outcome-progress-handoff.md#value-of-the-next-action) gives the decision and acceptance controls. The inventory below describes existing mechanisms, not permission to retain them. No protection is disabled by this document.
+
+A built-in hard stop must name a concrete harm, the resource at risk, the evidence of danger, the smallest affected scope and why containment is necessary. Protect against runaway expenditure, recursion and resource exhaustion. Enforce explicit owner boundaries, security requirements and real external contracts independently. An operator setting is not evidence of actual capacity, and making an arbitrary number configurable does not justify it.
+
+For every restriction trace the effective value and source through the actual caller, including overrides, retries and recovery. Record who imposed it, who shares it, what fires, what the recipient sees, how pending work survives and what permits resumption. A timer can schedule a check; it cannot establish lack of value. A lease can expire without proving an effect did not happen. Report local containment separately from provider refusal and financial exhaustion. Never present omitted information as absent.
+
+## Existing mechanisms and required disposition
+
+Source inventory baseline `c8275fea` (read-only; not a deployment census). Confirm each active path against the built revision and effective configuration. These are design obligations, not a second backlog.
+
+| Mechanism at baseline | Required disposition |
+|---|---|
+| `Breaker.logPathOf`, shared 300 calls/hour | First isolate independent consumers. Bind real quotas to the entitlement, not a home directory. Preserve aggregate runaway protection across retries, children and hosts sharing liability. Prove isolation and containment before retiring the blanket denial. |
+| `RunLimits`, `scripts/task`: 5M/1.5M synthetic units; validator budgets | Measure usage; do not turn synthetic units into authority. Enforce real grants and holds, including subscription and unpriced routes. Unavailable pricing cannot silently authorize paid work. |
+| `LlmWatch`, `Agent.maxAttempts`: 90 s silence, three attempts | Distinguish transport failure, quiet computation and provider throttling. Honor provider pacing, reconcile ambiguous dispatch, and justify retry. No blind indefinite loop. |
+| `WorkSteps`, `PyStrike`, task and verification deadlines (600/900 s) | Supervise the actual process tree and resource exposure. Separate caller timeout, child termination, pipe closure and recipient effect. Preserve recoverable work. |
+| `RoleGuard`, orchestrator, steward and queue retry/round circuits | Replace fixed repair counts with evidence of convergence and value. Unavailable judgment is uncertainty. Activity-only `AgentProgress` is not a substitute. Keep deployment and release verification mandatory. |
+| Pool slots, host floors, scope caps, cloud instance defaults | Check actual deployment entitlement and workload headroom, including the target filesystem. Separate safe reservations from arbitrary serialization. Queue or relocate without double-claiming. |
+| `edge-gateway.ts` 12,000-character snapshot; gateway, channel, SQL and history cuts | Preserve structured data and completeness. Expose authorized continuation or a retrievable pointer, with provenance and explicit omissions. Test beyond the first page. |
+| Context elision, parser buffers, transport payloads, retention and display | Distinguish physical or protocol bounds from presentation. Keep recoverable evidence within its authorized lifetime. Report unavailable, expired or rejected content; never silently substitute a partial document. |
+| Heartbeats, leases, polling, backoff, credentials, authentication and build tooling | Keep coordination and security semantics separate from outcome judgment. Document the concrete failure prevented, renewal or recovery and scope. Do not relax an authentication control to improve throughput. |
+
+**Transition:** reproduce the denial or loss and its legitimate safety control first. Specify the replacement, wire it through the actual boundary and retire the superseded path together. Verify the affected consumer and an unrelated control, including crash recovery. Do not simply enable dormant progress switches, remove accounting or raise defaults. Report remaining exceptions against the same contract.
+
+## Runtime reference
+
 **Rule: lung does not limit what a model may read, produce or do.** The model's own context window is the ceiling and nothing is
 derived below it by a typed number. What is too big to show becomes a **pointer**: the whole text is stored (write-ahead in the
 journal, and as a file in the guest's own state dir) and the context shows a short excerpt and a handle; old results become
@@ -89,10 +117,8 @@ each is a timeout (`timeout`/deadlines around one command), never a limit on wha
 All four prevent a harm, so all four are documented; none is deleted. The number is read as a JSON natural in the host profile: a
 value written any other way (a string `"900"`) is not read and the default stands, silently.
 
-## Under review: arbitrary, kept only until a harm is named
-The 2000-line / 50 KB helper bound (pi uses the same numbers; a pointer already covers it).
-
 ## Deleted
+The guest helper's 2,000-line / 50 KB cut (see `impl/Lung/guest.py` `read`).
 `max_tokens` 4096; a fixed 40,000-token working context (80,000 prompt limit); a typed 8,192-byte excerpt cut in the middle;
 `recall` paging of 2000 characters; `grep` 100, `find` 1000, `ls` 500, `par` 8 calls / 100 s / 200 KB, `sh` default 120 s; the 60-handle
 list in a compaction request; the driver's 1000 rounds; the behavioural sentences of the solo coder's prompt ("keep each call small"); `doomLimit` 2 (`CallGuard.doomLimit`, `Turn.doomLimit`, replaced by `CallGuard.repeated` and `Turn.isRepeated` over typed history with state-changing reset).

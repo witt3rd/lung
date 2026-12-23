@@ -52,6 +52,21 @@ Apply the following precedence in the existing continuation and acceptance paths
 
 **Where to compare:** at the existing decision to continue after a tool batch, before retry or replanning, on restoration and before closure. Reuse an applicable decision for the same evidence boundary. Exact recurrence can identify a comparison opportunity, not prove a stall. Do not invoke a paid judge on every tool call. Before wiring, demonstrate how both exact repeats and overlapping reads reach a comparison, and how an unchanged comparison avoids another paid decision. If existing boundaries cannot do this economically, bring that specific tradeoff back for review. No new fixed cadence, cap, feature switch or unbounded judge-on-judge loop.
 
+## Value of the next action
+
+Progress describes what changed. Value addresses what to do **next**. A useful discovery can make further work unnecessary. An unsuccessful experiment can justify a different one. The owner defines the benefit, including nonfinancial benefits such as understanding, companionship or exploration. Do not manufacture a score or require an open conversation to have a project deliverable.
+
+At a continuation decision compare the proposed action with the best available alternative, including waiting, returning a partial answer and doing nothing. Identify the remaining need, plausible benefit, new evidence expected, changed premise or recovery condition, incremental exposure (including uncertain charges), delay, shared capacity, risk and owner attention. Ignore sunk cost as a reason to continue. Record the reason and supporting references in the existing disposition. Distinguish unknown cost from free and a reservation from a settled charge. Reuse deterministic facts first; request judgment only for unresolved meaning. No per-turn toll or additional planning loop.
+
+Authority and safety precede value. Never infer permission from expected benefit. If a worthwhile action cannot run, name the actual constraint, its owner and the event that permits resumption. If no worthwhile action remains, return what is known and unmet without claiming acceptance. If judgment is unavailable, preserve the pending decision; neither spend indefinitely nor label the objective failed. Apply the [limits contract](limits.md#value-and-authority) before removing a fallback.
+
+**Paired controls for 2.2.2:**
+
+- Give two consumers independent entitlements on one host. Exhaust one; the other must still work. Repeat with a genuine shared provider quota: respect the aggregate, expose contention and resume eligible work fairly. Reassignment must not reset liability.
+- Contrast a long converging repair and a short loop with no changed premise. Reverse the durations. Neither elapsed time nor call count may decide. Contrast a quiet live build with a lost transport and a confirmed runaway; preserve, reconcile or contain respectively.
+- Compare an expensive action with a cheaper equally effective alternative, then change the owner's need so the expensive action provides unique value. Verify the rationale changes, but permission never expands. Repeat with unknown metering and with a subscription rather than token pricing.
+- Place decisive evidence beyond the former snapshot cut and last visible page. Verify complete retrieval and identical acceptance to the unsliced control. Remove access to the continuation: the answer must disclose what is missing, not conclude absence.
+
 ## Recovery and context
 
 Reconstruct from the authoritative commission and ordered evidence, not an unverified model summary. Keep the criterion, completed and rejected approaches, pending operations, uncertainties, last supported change and next justified action available across elision, handoff, crash and reassignment. Use attributed references with recall for large evidence. Do not rewrite prior admitted messages or advance the human-turn media boundary. Preserve conflicting evidence and failures even after a successful retry. Reconcile a lost response before dispatching again; never treat an interrupted child as known retired. A restarted agent should be able to explain why it is continuing without repeating discovery to reconstruct its assignment.
