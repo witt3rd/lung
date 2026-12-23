@@ -1764,6 +1764,32 @@ def askPersistToAskRow (r : StewardAskPersist.AskPersistRow) : AskRow :=
     status := r.status
     priorityRank := r.priorityRank }
 
+/-- Story 2.2.2 (docs/mission-reconciliation.md, same-landing replay).
+    Commit metadata supports a delivery record, not an acceptance mark. The
+    only write capability here is the `lung.work_deliverables` port. -/
+def recordLandings {m : Type → Type} [Monad m]
+    (readMeta : String → String → m (Except String (Option CommitMeta)))
+    (record : WorkDeliverable → m (Except QueueCli.Err Unit)) (wi : WakeInput)
+    (items : List ItemMeta) (allLanded : List BlockDigest.Row) (outcomeJsons : List Json) :
+    List BlockDigest.Row → Nat → m (Except (String × Nat) Nat)
+  | [], recorded => pure (.ok recorded)
+  | r :: rest, recorded => do
+    let next := recordLandings readMeta record wi items allLanded outcomeJsons rest
+    unless BlockDigest.isLanded r do return ← next recorded
+    let some sha := extractLandedSha outcomeJsons r.msgId | return ← next recorded
+    match ← readMeta (stewardProjectSlug wi.wake.steward) sha with
+    | .error msg => pure (.error (s!"lung-steward: readCommitMeta {r.id}: {msg}", QueueCli.exitRefused))
+    | .ok none => next recorded
+    | .ok (some cm) =>
+      let item := items.find? (·.entry.id == r.id)
+      let landed := (items.filterMap fun m => if m.status == "landed" then some m.entry.id else none) ++
+        (allLanded.map (·.id))
+      let some wd := buildWorkDeliverable wi.projectId item sha cm (unlockedByLanding items landed r.id)
+        | return ← next recorded
+      match ← record wd with
+      | .error e => pure (.error (e.message, e.exit))
+      | .ok () => next (recorded + 1)
+
 /-- Record deliverables into `lung.work_deliverables` for freshly landed outcomes carrying `landedSha`. -/
 def recordLandedDeliverables {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (items : List ItemMeta) (allLanded : List BlockDigest.Row) (outcomeJsons : List Json) :
@@ -3259,6 +3285,17 @@ theorem unlockedByLanding_sound (items : List ItemMeta) (landedSlugs : List Stri
     obtain ⟨⟨⟨⟨hne, hnl⟩, hnc⟩, hdep⟩, hall⟩ := cond
     exact ⟨m, hm, rfl, hne, hnl, hnc, hdep, hall⟩
   · cases hsome
+
+/-- Even an initiative member with a verified landing only reads the commit
+    and records delivery. The exact trace excludes any acceptance write. -/
+theorem landing_only_records_delivery :
+    let item : ItemMeta := ⟨⟨"item-1", "Item 1", ["a"], [], 1, "", "", ""⟩, "u-1", "queued", true, "init-1", "init-1", "g-1"⟩
+    let row : BlockDigest.Row := ⟨10, "item-1", "h1", "landed", "verified", "", 1, 1, 0, 1000⟩
+    let out := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
+    let p := tracePorts (commitMetaRes := .ok (some { summary := "Ship item", filesChanged := ["a"] }))
+    let res := (recordLandings p.readCommitMeta p.recordDeliverable sampleWakeInput [item] [row] [out] [row] 0).run []
+    res.1 = .ok 1 ∧ res.2 = [.readCommitMeta "lung" "abc1234", .recordDeliverable "abc1234" []] := by
+  decide +kernel
 
 /-- Witness: `recordLandedDeliverables` inspects commit metadata, filters `docs_updated`, computes `unlocked_items`, and records deliverables only for landed outcomes with `landedSha`. -/
 theorem witness_recordLandedDeliverables :
