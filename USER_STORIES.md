@@ -69,6 +69,12 @@ On 2026-12-24 UTC, `serve-upgrade-0082` commissioned a correction to the operato
 
 Fresh wake 7878 (mcfeely) finished before spending permission was revoked. No further work was queued or archived. All six messages ran once. An external supervisor controlled host availability, checked the Git result and invoked the verifier and confirmation wake. This demonstrates stopping after acceptance, not an unattended verifier service or unrestricted planning.
 
+### Resumed conversation with corrected evidence
+
+On 2026-12-24, compiled `lung-agent` at `1fe67dca` and `prospecta-serve` at upstream `668b87a2d200` ran against disposable PostgreSQL 16 with pgvector. The operator supplied separate Alpha and Beta profiles, journals and banks. Both banks had a dynamic `dispatch.md` with a distinct random value. Alpha's first round cited Tuesday 09:00 UTC (revision 1); Beta's own round returned its private value. Prospecta accepted Alpha's `/docs/put` with `expected_rev: 1` and rejected a stale replay.
+
+A new process resumed Alpha's journal via `--session --continue`. The captured messages preserved the initial request as a prefix and the prior reply as history. The newly appended user context contained Thursday 14:00 UTC (revision 2), not the old value. Neither resumed request contained Beta's value. `round-end` returned `done_with_assumptions` naming Alpha's revision 2 and its corrected value, citing the fresh `doc_read` call. The loopback model copied the latest dynamic document; the check compared that result to the tool response. This tests context assembly and citation delivery, not model judgment, identity authentication, automatic profile selection or withdrawal.
+
 ## How to assess a story
 
 Start with the user's alternative today. Could they do it directly, use an existing Lung path, or do nothing? Count coordination, waiting, maintenance, risk and owner attention as costs alongside inference. A mechanism earns its keep by improving a named outcome or preserving a necessary constraint. A cheap implementation that loses authority or evidence is not a saving. A proved implementation of a capability nobody needs is still a cost.
@@ -92,7 +98,7 @@ Five questions organize the review: can I trust the work (M1), direct it (M2), o
 | M2 | KR2.2 One bounded goal reaches acceptance and stops without manual queue management. | Accepted deliverables / agreed deliverables; unplanned owner interventions and extra tasks after completion, target zero in the example. | [Fresh LAN run](#live-stop-at-value): one accepted deliverable, no recovery or extra work. External supervision controlled host availability. |
 | M2 | KR2.3 One operator can explain a busy worker, a blocked request and the project bill from the console. | Three answers reconciled with source records; count unmatched starts, outcomes and charges. | Fleet Health reconciled four priced and two unpriced assignments. This is neither a settled bill nor a complete activity census. |
 | M3. Deploy and operate Lung independently | KR3.1 A new operator runs one job from public inputs without a host checkout. KR3.2 A second operator installs a verified release and restores a compatible prior version. | Successful clean reproductions / attempts, undocumented steps, time to first result and recovery. Compare manifest, actual process and recipient. | Container agent smoke only; full worker and signed recovery run not established. |
-| M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | Individual boundaries exercised; joined journey open. |
+| M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | [Resumed Alpha session](#resumed-conversation-with-corrected-evidence): one correction cited, prior exchange retained, Beta's private value absent. |
 | M4 | KR4.2 One later task benefits from a retained lesson; a revoked lesson does not guide it. | Compare matched later tasks with and without the lesson. Count repeated errors, irrelevant injections and revoked uses, not notes stored. | An explicit note changed a scripted later action in isolation. Automatic learning and exclusion of withdrawn material are not established. |
 | M5. Build and operate applications | KR5.1 A new application delivers a useful domain interaction on an unmodified release. | Time from clean start to first useful result, required manual steps and upstream edits. | Two existing consumers, no clean-start measurement. |
 | M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | Shared UI imports do not establish runtime reuse. |
@@ -113,11 +119,11 @@ For ongoing use, define the observation window and eligible population **before*
 | M1 Trust | 5 | 3 | 0 | 2 | 0 | 10 |
 | M2 Direction | 5 | 6 | 0 | 1 | 0 | 12 |
 | M3 Operation | 1 | 3 | 0 | 2 | 0 | 6 |
-| M4 Continuity | 0 | 3 | 1 | 2 | 0 | 6 |
+| M4 Continuity | 1 | 2 | 1 | 2 | 0 | 6 |
 | M5 Applications | 0 | 3 | 0 | 3 | 0 | 6 |
 | Product | 9 | 20 | 1 | 10 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **13** | **18** | **1** | **11** | **0** | **43** |
+| **All** | **14** | **17** | **1** | **11** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -154,7 +160,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 3.3.1 | Satisfied | `c19b9b24` and `851fa65d`: one runner action, compiled CLI and one observed invocation for plain, JSON and error results. Keep this bounded claim only. |
 | 3.3.2 | Unverified | Component extraction is not a paired resident-memory measurement. No general rewrite. |
 | 3.3.3 | Satisfied | Consumer `b2d6da9` replayed the Markdown selection; changing the area map itself ran the full gate. Keep explicit dependencies. |
-| 4.1.1 | Partial | `cb6b1ab0` and recovery fixtures cover revisions, not a resumed, identity-scoped conversation. Preserve historical context. |
+| 4.1.1 | Satisfied | [Compiled session and Prospecta](#resumed-conversation-with-corrected-evidence), with operator-assigned scopes and a deterministic model. |
 | 4.1.2 | Unverified | Durable wake replay (`b7aef5de`) does not demonstrate per-round archival exactly once. Keep the existing journal. |
 | 4.1.3 | Unverified | Presence adapters and `0055` do not demonstrate one due event reaching the right conversation. Do not activate channels. |
 | 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
@@ -250,7 +256,7 @@ These constraints apply to every relevant journey. Retain the original 3.3 refer
 
 ### Epic 4.1. Continue the right conversation (D, P, I-21, I-23)
 
-- **4.1.1 Identity and correction.** As a returning user I can resume with the right being, history and permitted current context. **Done when** a resumed turn cites the corrected revision, preserves the prior exchange as history and excludes a private source belonging to someone else. **Partial:** session replay and dynamic document checks (`cb6b1ab0`, `scripts/test_core_recover.sh`). Missing or inaccessible is not retracted. Test the joined experience before claiming it.
+- **4.1.1 Identity and correction.** As a returning user I can resume with the right being, history and permitted current context. **Done when** a resumed turn cites the corrected revision, preserves the prior exchange as history and excludes a private source belonging to someone else. **Satisfied in isolation:** [the resumed turn](#resumed-conversation-with-corrected-evidence) cited the corrected document without changing the original exchange. Correction is not withdrawal.
 - **4.1.2 Round continuity.** As a user I can resume after interruption without losing or duplicating a turn. **Done when** one completed round is archived once and a retried delivery does not repeat it. **Open:** distinguish run-end retention, session wake replay and per-round archival. No separate agent kind or independent journal per channel.
 - **4.1.3 Presence and channels.** As a user I can receive a permitted response or scheduled message while away. **Done when** one due event reaches the intended conversation once and is reflected when I return. **Partial:** 0055, beats, mail, presence, attachments, voice and chat adapters are ingredients. No evidence here of a complete native path. Voice, text and other modalities share identity and context but require their own transport evidence; do not activate services for this review.
 
