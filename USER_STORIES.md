@@ -75,6 +75,14 @@ On 2026-12-24, compiled `lung-agent` at `1fe67dca` and `prospecta-serve` at upst
 
 A new process resumed Alpha's journal via `--session --continue`. The captured messages preserved the initial request as a prefix and the prior reply as history. The newly appended user context contained Thursday 14:00 UTC (revision 2), not the old value. Neither resumed request contained Beta's value. `round-end` returned `done_with_assumptions` naming Alpha's revision 2 and its corrected value, citing the fresh `doc_read` call. The loopback model copied the latest dynamic document; the check compared that result to the tool response. This tests context assembly and citation delivery, not model judgment, identity authentication, automatic profile selection or withdrawal.
 
+### Released domain specialist
+
+An isolated Node consumer used `GatewayClient.getDomainView` and `handleLungGateway` from signature-verified `v0.3.0` (`7f39abf5`). Its read-only operations view passed the user's question to `lung-agent chat --output-format ndjson`, built from the same tag. The app supplied a cost-analyst identity and instructions, an HTTP MCP service and a grant for one record. Lung handled discovery, tool calls, the model loop and usage. Plain `--session` with a prose reply failed the first probe; `chat` ended the round on that reply without a custom loop.
+
+- The question was “What cost and commit were recorded for job 7876?” The app received `pool:7876:1`, $0.048452775, three calls and the full `fc7545b4` commit, matching a read-only PostgreSQL snapshot. This is recorded usage, not a settled invoice.
+- The same specialist requested job 7874. The app's tool refused it, Lung emitted `ok=false`, and the client received “Access denied.” Neither the denied task name nor its cost appeared in captured requests, events or the reply. Only `inspect` was exposed from the service, not `export_all`. A foreign project returned 403 before app invocation.
+- Authentication was a fixture. The app owned record authorization, not the model. The deterministic loopback model formatted the tool result; each turn recorded two simulated $0.0001 calls under a $0.40 allowance and $0.75 fuse. No paid traffic. This tests a domain view invoking the agent, not a general domain-tool interface in the web chat runtime.
+
 ## How to assess a story
 
 Start with the user's alternative today. Could they do it directly, use an existing Lung path, or do nothing? Count coordination, waiting, maintenance, risk and owner attention as costs alongside inference. A mechanism earns its keep by improving a named outcome or preserving a necessary constraint. A cheap implementation that loses authority or evidence is not a saving. A proved implementation of a capability nobody needs is still a cost.
@@ -101,7 +109,7 @@ Five questions organize the review: can I trust the work (M1), direct it (M2), o
 | M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | [Resumed Alpha session](#resumed-conversation-with-corrected-evidence): one correction cited, prior exchange retained, Beta's private value absent. |
 | M4 | KR4.2 One later task benefits from a retained lesson; a revoked lesson does not guide it. | Compare matched later tasks with and without the lesson. Count repeated errors, irrelevant injections and revoked uses, not notes stored. | An explicit note changed a scripted later action in isolation. Automatic learning and exclusion of withdrawn material are not established. |
 | M5. Build and operate applications | KR5.1 A new application delivers a useful domain interaction on an unmodified release. | Time from clean start to first useful result, required manual steps and upstream edits. | Two existing consumers, no clean-start measurement. |
-| M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | Shared UI imports do not establish runtime reuse. |
+| M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | [Released specialist](#released-domain-specialist) reused the agent runtime. A recurring responsibility remains unverified. |
 | M5 | KR5.3 Two independent applications expose the same released capability through different domain experiences without app-specific branches in Lung. | Count independent consumers with an observed result on the same release, not package downloads. | Two source integrations at different pins; common-release behavior open. |
 | M5 | KR5.4 An owner-directed improvement reaches an application user. | Accepted improvements / commissioned improvements, manual engineering interventions and observed change in the app's own outcome measure. | A delegated repository edit is not a deployed product improvement. |
 | M5 | KR5.5 A consumer inherits a release improvement without losing state or local behavior. | Upgrade effort, local patches reapplied, failed compatibility cases, downtime and lost records. | [Vendor comparison](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) shows drift in one consumer; no upgrade run. |
@@ -120,10 +128,10 @@ For ongoing use, define the observation window and eligible population **before*
 | M2 Direction | 5 | 6 | 0 | 1 | 0 | 12 |
 | M3 Operation | 1 | 3 | 0 | 2 | 0 | 6 |
 | M4 Continuity | 1 | 2 | 1 | 2 | 0 | 6 |
-| M5 Applications | 0 | 3 | 0 | 3 | 0 | 6 |
+| M5 Applications | 1 | 3 | 0 | 2 | 0 | 6 |
 | Product | 9 | 20 | 1 | 10 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **14** | **17** | **1** | **11** | **0** | **43** |
+| **All** | **15** | **17** | **1** | **10** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -167,7 +175,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 4.2.2 | Missing | The examined automatic path writes run artifacts, not a formulated lesson. Keep explicit saving, not a claim of automatic reflection. |
 | 4.2.3 | Partial | `test_core_recover.sh` exercised unavailable recall and unretained notes. No complete operator recovery and privacy demonstration. |
 | 5.1.1 | Partial | [Signed-pin consumer](#five-journey-sweep-at-211ccea3) answered a fleet question from real measurements. Owner confirmation pending. |
-| 5.2.1 | Unverified | A repository scout is not an app specialist using an authorized domain tool. Require the application recipient. |
+| 5.2.1 | Satisfied | [Released specialist](#released-domain-specialist): the isolated app received a cited answer and a refusal through the same runtime. |
 | 5.3.1 | Partial | [Two source traces](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) share a decision contract. No common-release delivery observed. Keep shared components. |
 | 5.4.1 | Unverified | Steward wakes are not evidence of a recurring business responsibility. Do not build a second scheduler. |
 | 5.5.1 | Partial | An owner-directed edit landed and was inspected. No measured application-user improvement followed in this evidence. |
@@ -288,7 +296,7 @@ These constraints apply to every relevant journey. Retain the original 3.3 refer
 
 ### Epic 5.2. Inherit agent capabilities (KR5.2)
 
-**5.2.1 Domain specialist.** As a developer I can give an agent domain expertise, allowed tools and a bounded grant without building a harness. **Done when** the app's user asks a specialist to inspect an authorized domain record, the shared runtime invokes the app's tool, and the result identifies its source. **Open:** follow the actual app request, profile, identity, tool, model route and cost. The repository scout in 2.1 established an engineering workflow, not this in-app capability. No separate specialist engine.
+**5.2.1 Domain specialist.** As a developer I can give an agent domain expertise, allowed tools and a bounded grant without building a harness. **Done when** the app's user asks a specialist to inspect an authorized domain record, the shared runtime invokes the app's tool, and the result identifies its source. **Satisfied in isolation:** the [operations consumer](#released-domain-specialist) used its own tool and the released agent. No separate specialist engine.
 
 ### Epic 5.3. Compose the experience (KR5.3)
 
