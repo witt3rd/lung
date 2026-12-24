@@ -13,6 +13,25 @@ structure Balance where
   held : Nat
   floor : Nat
 
+/-- Story 1.2.2: an unconsumed hold already covers this job. The store
+    binds it to this delivery; preflight must not demand two fuses. No ledger
+    change or execution authority follows from this projection. -/
+def otherHolds (provider allowance : String) (amount : Nat) (b : Balance) : Balance :=
+  if b.provider == provider && b.allowance == allowance && amount ≤ b.held then
+    { b with held := b.held - amount }
+  else b
+
+theorem otherHolds_conservation (b : Balance) (amount : Nat) (h : amount ≤ b.held) :
+    (otherHolds b.provider b.allowance amount b).held + amount = b.held := by
+  simp [otherHolds, h, Nat.sub_add_cancel]
+
+theorem otherHolds_foreign (b : Balance) (p a : String) (amount : Nat)
+    (h : b.provider ≠ p ∨ b.allowance ≠ a) : otherHolds p a amount b = b := by
+  rcases h with hp | ha <;> simp_all [otherHolds]
+
+example : (otherHolds "p" "a" 4 ⟨"p","a",5,4,1⟩).held = 0 ∧
+    (otherHolds "p" "a" 4 ⟨"p","b",5,4,1⟩).held = 4 := by decide +kernel
+
 def eligible (balances : List Balance) (provider allowance : String) (exposure : Nat) : Bool :=
   match balances.filter (fun b => b.provider == provider && b.allowance == allowance) with
   | [b] => exposure > 0 && Spend.admit b.remaining (b.held + b.floor) exposure -- tier1-allow: Spend.admit checks the whole fuse
