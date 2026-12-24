@@ -58,6 +58,14 @@ def endNoPlan (item : Json) : PoolEnd := endFor item WorkSteps.badItem RunFailed
 /-- A run whose broker credential minting failed or was unreachable (`noAccess`). -/
 def endNoAccess (item : Json) : PoolEnd := endFor item "noAccess" RunFailedCause.noPlan
 
+/-- Uncertain execution is not an ordinary mechanical retry. -/
+def unconfirmed (_item : Json) : PoolEnd :=
+  { kind := "unconfirmedEffect", report := Json.mkObj [
+    ("outcome", Json.mkObj [("outcome", .str "needs_clarification"), ("citations", .arr #[]),
+      ("question", .str "Prior execution uncertain. Reconcile recipient and meter before retry."),
+      ("default", .str "Keep the hold; do not publish.")]),
+    ("landed", .null), ("spent", .null), ("spentExact", .bool false), ("recovered", .bool false)] }
+
 example : (endProjectOf (Json.mkObj []) "bad/name").map (·.kind) = some "badProject" := by decide
 example : (endProjectOf (Json.mkObj []) "lung").isNone := by decide
 

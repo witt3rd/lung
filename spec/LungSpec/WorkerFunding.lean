@@ -68,7 +68,7 @@ def decode (j : Json) : Except String Balance := do
     ← j.getObjValAs? Nat "remaining_pico", ← j.getObjValAs? Nat "held_pico", ← j.getObjValAs? Nat "floor_pico"⟩
 
 def resolve (host project : String) (prof item : Json) (lines : List String)
-    (scopeNames : String → Option (List String)) : Except String WorkSteps.ResolvedRoute := do
+    (scopeNames : String → Option (List String)) (pending : Option (String × String × Nat)) : Except String WorkSteps.ResolvedRoute := do
   let profile ← ProviderConfig.workerRouting host project lines
   let some cfg := profile | throw "missing worker profile"
   let [line] := lines | throw "missing worker snapshot"
@@ -81,6 +81,10 @@ def resolve (host project : String) (prof item : Json) (lines : List String)
   let _ ← (WorkProfile.profileForTask item prof (some cls)).mapError fun _ => "invalid worker limits"
   let ceiling ← (WorkProfile.fuseOf prof (some cls)).mapError fun _ => "invalid worker fuse"
   let some exposure := WorkPrompt.picoOfUsd ceiling | throw "invalid worker fuse"
+  let balances := match pending with
+    | some (provider, allowance, n) =>
+      if n == exposure then balances.map (otherHolds provider allowance n) else balances
+    | none => balances
   let obs := fun ref =>
     let ok := cfg.providers.any fun p => p.ref.val == ref && eligible balances ref p.allowance.id exposure
     (⟨none, if ok then .ok else .exhausted⟩ : ProviderFailover.ProviderObs)

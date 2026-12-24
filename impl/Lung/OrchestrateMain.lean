@@ -1,5 +1,7 @@
 import LeanJson.Compat
 import Lung.Orchestrate
+import Lung.PoolQueue
+import LungSpec.WorkerReservation
 import Lung.OrchestrateLander
 import Lung.CloudLander
 import Lung.OrchestrateTaskAgent
@@ -68,10 +70,17 @@ def main (args : List String) : IO UInt32 := do
     match gate with
     | none => ordinary
     | some g => assess g grant dir sha
+  let deliveryId ← IO.getEnv "LUNG_GIT_DELIVERY"
   let publish := fun (sha : String) (cmd : Array String) (send : Array String → IO Event) =>
+    let pin := fun d => do
+      let .ok conn ← Lung.PoolQueue.connFromEnvOnly | return false
+      let result ← Lung.PoolQueue.run conn LungSpec.WorkerReservation.pinSql [("delivery", d), ("candidate", sha)]
+      return result.toOption == some "t"
+    let issue := fun argv => LungSpec.WorkerReservation.withIntent deliveryId pin (send argv)
+      (pure (.pushed (.refused "publication intent not confirmed")))
     match gate with
-    | none => send cmd
-    | some g => push g (grant.swap none) sha send
+    | none => issue cmd
+    | some g => push g (grant.swap none) sha issue
   LungSpec.OrchestrateMainRead.ioMain
     Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
     Lung.OrchestrateTaskAgent.runPort

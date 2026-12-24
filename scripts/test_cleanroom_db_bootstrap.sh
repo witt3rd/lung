@@ -378,7 +378,7 @@ sha=$(git rev-parse "$2")
 test "$(git show "$sha:result")" = confirmed
 case $1 in
   --validate) result=validated;;
-  --push) git push -q origin "$sha:refs/heads/verified/$(git branch --show-current)"; result=landed;;
+  --push) printf '%s\n' "$sha" >> "$(git remote get-url origin)/pushes"; git push -q origin "$sha:refs/heads/verified/$(git branch --show-current)"; result=landed;;
   *) exit 2;;
 esac
 printf '{"result":"%s","exit":0,"sha":"%s"}\n' "$result" "$sha"
@@ -394,7 +394,7 @@ try:
     open("should-not-exist", "w")
 except OSError as e:
     print(int(e.errno == errno.EROFS))' '{tool_calls:[{name:"python",arguments:{code:$code}}]}')
-MOCK_BODIES="$T/requests" mock_serve "{\"replies\":[$round,$round,$read_round,\"The fixture checks result before publication.\"]}"
+MOCK_BODIES="$T/requests" mock_serve "{\"replies\":[$round,$round,$read_round,\"The fixture checks result before publication.\",$round,$round,$round]}"
 model_pid=$srv
 cat > "$T/tool/scripts/task" <<TASK
 #!/bin/bash
@@ -411,14 +411,15 @@ update lung.host_profiles set repo_urls=jsonb_build_object('other',:'repo'::text
  limits='{"calls_per_hour":60,"http_ms":90000,"py_ms":600000,"fuse_pico":1500000000000,"claim_reserve_gb":0}' where host_id='other';
 update lung.project_model_routes set model_id='mock' where project_id='00000000-0000-7000-8000-000000000002';
 update lung.allowances set grant_amount=2000000000000 where allowance_id='other-allowance';
-grant execute on function lung_worker.reserve_job(bigint,int,text,text,text,text,text,text,text,numeric) to h_other;
+grant execute on function lung_worker.reserve_job(bigint,int,text,text,text,text,text,text,text,numeric),
+ lung_worker.reserve_job_prepare, lung_worker.start_job, lung_worker.pin_job, lung_worker.prior_job to h_other;
 insert into lung_worker.meters select 'other-allowance',oid,rolname from pg_roles where rolname='fixture_meter';
 insert into lung.items(item_id,project_id,slug,title,status)
 values (gen_random_uuid(),'00000000-0000-7000-8000-000000000002','interrupted','Interrupted','ready'),
        (gen_random_uuid(),'00000000-0000-7000-8000-000000000002','question','Question','ready');
 select lung.open_queue('inbox_requester');
 insert into lung_acceptance.bindings(tenant_id,project_id,item_id,generation,owner_id,repository,target_ref,requirement,policy_id,revision,policy_digest)
-select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','main','exempt',gen_random_uuid(),1,'fixture'
+select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','verified/agent/'||i.slug,'exempt',gen_random_uuid(),1,'fixture'
 from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug in ('outside','interrupted','question');
 SQL
 worker_queue send pool outside '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":5,"intent":"write confirmed to result","done_when":"reported"}' >/dev/null
@@ -497,4 +498,61 @@ client pool/task --result question | jq -e --arg rev "$(git -C "$T/clone" rev-pa
 jq -e 'any(.messages[]; .role=="tool" and (.content|fromjson? == 1))' "$T/requests/6.json" >/dev/null && ran_case || fail 'read-only worktree check failed'
 client pool/inbox take requester | jq -e '.body.item_id=="question" and .body.outcome_kind=="finding"' >/dev/null && ran_case || fail 'missing reply wake'
 [ -z "$(git -C "$T/clone" for-each-ref refs/heads/verified/agent/question)" ] && ran_case || fail 'report published'
+question_msg=$(scoped "select msg_id from lung_worker.outcomes('pool') where id='question'")
+question_cost=$(meter "$T/requests/5.json" "$T/requests/6.json")
+[ "$(docker exec "$ID" psql -XAtq -U fixture_meter -d postgres -c "select lung_worker.settle_job($question_msg,'provider-question',$question_cost)")" = t ] || fail 'report settlement failed'
+# 0083. Exercise real generation-two selection after the losing host's deferral.
+# Give the supervisor a fresh home. It cannot see a previous scratch report.
+admin(){ docker exec "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$1"; }
+# Enough for one launch, not two. The transfer must not require another fuse.
+admin "update lung.allowances set grant_amount=2000000000000 where allowance_id='other-allowance'"
+for trial in fresh prepared started moved published; do
+  admin "insert into lung.items(item_id,project_id,slug,title,status) values(gen_random_uuid(),'00000000-0000-7000-8000-000000000002','$trial','Retry','ready');
+    insert into lung_acceptance.bindings(tenant_id,project_id,item_id,generation,owner_id,repository,target_ref,requirement,policy_id,revision,policy_digest)
+    select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','verified/agent/$trial','exempt',gen_random_uuid(),1,'fixture'
+    from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug='$trial';"
+  worker_queue send pool "$trial" '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"priority":5,"retries":1,"intent":"write confirmed to result","done_when":"reported"}' >/dev/null
+  scoped "select json_build_object('claimed','$trial','msg',msg_id,'gen',gen,'body',body) from lung_worker.claim('pool','$trial',120) where gen=1" >"$T/initial"
+  m=$(jq -er .msg "$T/initial"); d=$(jq -cn --arg t "$trial" --argjson m "$m" '{project:"other",task:$t,message:$m,generation:1}')
+  if [[ $trial = prepared || $trial = started || $trial = moved ]];then
+    scoped "select lung_worker.reserve_job_prepare($m,1,'$trial','other','other','fixture','mock','everyday','other-allowance',1500000000000)" |jq -e '.gen==1' >/dev/null || fail 'preparation failed'
+    if [[ $trial != prepared ]];then
+      [ "$(scoped "select lung_worker.start_job('$d')")" = t ] && [ "$(scoped "select lung_worker.start_job('$d')")" = f ] && ran_case || fail 'start was not one-shot'
+    fi
+    if [[ $trial = moved ]];then
+      git -C "$T/clone" update-ref refs/heads/verified/agent/moved HEAD
+      [ "$(scoped "select lung_worker.pin_job('$d','$effect')")" = t ] && [ "$(scoped "select lung_worker.pin_job('$d','$sha')")" = f ] && ran_case || fail 'intent was replaceable'
+    fi
+  elif [[ $trial = published ]];then
+    mkdir -p "$T/home/runs/$trial"
+    job_env env LUNG_CLAIM_FROM="$T/initial" LUNG_REPORT_FILE="$T/lost-reply" .lake/build/bin/lung-work run >"$T/out" 2>"$T/err" || fail 'first publication failed'
+    original=$(git -C "$T/clone" rev-parse "refs/heads/verified/agent/$trial")
+    [ "$(admin "select candidate from lung_worker.reservations where msg_id=$m")" = "$original" ] && ran_case || fail 'missing candidate binding'
+  fi
+  admin "update pgmq.q_pool set vt=clock_timestamp()+interval '1 hour' where message->>'kind'='outcome_wake';update pgmq.q_pool set vt=clock_timestamp()-interval '1 day' where msg_id=$m"
+  [ "$(scoped "select lung_worker.start_job('$d')")" = f ] || fail 'expired delivery could start'
+  mkdir -p "$T/next-$trial/home"
+  job_env env LUNG_HOME="$T/next-$trial/home" LUNG_KEEP_RUN="$T/next-$trial/kept" .lake/build/bin/lung-serve @db pool 120 30 >"$T/out" 2>"$T/err" || fail 'redelivery failed'
+  result=$(scoped "select body from lung_worker.outcomes('pool') where msg_id=$m and gen=2")
+  if [[ $trial = started || $trial = moved ]];then
+    jq -e '.recovery=="unconfirmedEffect" and .outcome=="needsClarification" and .spentPico==null and .landedCommit==null' <<<"$result" >/dev/null && ran_case || fail "ambiguous launch: $result"
+    [ -z "$(git -C "$T/clone" for-each-ref refs/heads/verified/agent/started)" ] || fail 'unconfirmed launch published'
+    if [[ $trial = moved ]];then git -C "$T/clone" diff --exit-code HEAD refs/heads/verified/agent/moved || fail 'moved ref overwritten';fi
+  else
+    seen=$(git -C "$T/clone" rev-parse "refs/heads/verified/agent/$trial")
+    jq -e --arg sha "$seen" '.landedCommit==$sha and .outcome=="landed"' <<<"$result" >/dev/null && [ "$(git -C "$T/clone" show "$seen:result")" = confirmed ] && ran_case || fail "missing recipient effect: $trial $result"
+    if [[ $trial = published ]];then
+      [ "$seen" = "$original" ] && jq -e '.recovery=="recipientObserved" and .spentPico==null and .spentExact==false' <<<"$result" >/dev/null && ran_case || fail 'lost effect or invented charge'
+    fi
+  fi
+  [ "$(admin "select count(*) from lung.allowance_ledger where item_id='worker:pool:$m' and entry_kind='reserve'")" = 1 ] || fail 'duplicate reservation'
+  [ "$(scoped "$balance_sql" |cut -d'|' -f3)" = 1500000000000 ] || fail 'unknown exposure released'
+  # Only the fixture meter observes the three paid pairs and the zero-call start.
+  case $trial in fresh) first=7;;prepared) first=9;;published) first=11;;started|moved) first=0;;esac
+  actual=0
+  if ((first));then actual=$(meter "$T/requests/$first.json" "$T/requests/$((first+1)).json");fi
+  if [[ $trial = started || $trial = moved ]];then [ ! -e "$T/requests/11.json" ] || fail 'cannot attest zero spend';fi
+  [ "$(docker exec "$ID" psql -XAtq -U fixture_meter -d postgres -c "select lung_worker.settle_job($m,'provider-$trial',$actual)")" = t ] && ran_case || fail 'independent settlement refused'
+done
+[ "$(wc -l <"$T/clone/pushes")" = 5 ] && jq -se 'length==12' "$T/requests"/*.json >/dev/null && ran_case || fail 'repeated model call or push'
 ran_done test_cleanroom_db_bootstrap

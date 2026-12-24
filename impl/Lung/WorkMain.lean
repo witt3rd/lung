@@ -275,6 +275,25 @@ def run (c : Ctx) : IO UInt32 := do
       return ← endWith c made (WorkEnd.endNoAccess c.item)
     | .independent => pure request
     | .ordinary => pure none
+  -- Recovery is observation only, before checkout, routing or funding. An
+  -- old grant with no publication evidence cannot authorize another attempt.
+  let deliveryId := InlineAcceptance.delivery c.claim project c.id
+  let mut pending := none
+  if c.profPath.isEmpty && !reportOnly && (c.claim.getObjValAs? Nat "gen").toOption != some 1 then
+    let prior ← match deliveryId, ← Lung.PoolQueue.connFromEnvOnly with
+      | some d, .ok db => do
+        let row ← Lung.PoolQueue.run db WorkerReservation.priorSql [("delivery", d)]
+        pure (WorkerReservation.prior (row.toOption.getD ""))
+      | _, _ => pure WorkerReservation.Prior.uncertain
+    match prior with
+    | .prepare held => pending := held.map fun r => (r.provider, r.allowance, r.pico)
+    | .uncertain => return ← endWith c made (WorkEnd.unconfirmed c.item)
+    | .observe url target oid =>
+      let (rc, output, _) ← sh "git" #["ls-remote", "--refs", "--", url, target]
+      unless WorkerReservation.observed target oid rc output do
+        return ← endWith c made (WorkEnd.unconfirmed c.item)
+      writeReport c (WorkerReservation.recovered oid)
+      return 0
   if c.profPath.isEmpty && !(System.FilePath.mk sp.tool).isAbsolute then
     say c "worker installation requires an absolute LUNG_TOOL_ROOT"
     return ← endWith c made (WorkEnd.endNoPlan c.item)
@@ -373,7 +392,7 @@ def run (c : Ctx) : IO UInt32 := do
     | .ok conn =>
       match ← Lung.PoolQueue.run conn WorkerFunding.sql [] with
       | .error e => pure (.error e.message)
-      | .ok raw => pure (WorkerFunding.resolve c.me project c.prof c.item (QueueCli.rows raw) scopeNames)
+      | .ok raw => pure (WorkerFunding.resolve c.me project c.prof c.item (QueueCli.rows raw) scopeNames pending)
   else do
     let dbProfile ← match ← Lung.PoolQueue.connFromProfile c.profPath with
       | .error e => pure (.error e)
@@ -390,12 +409,15 @@ def run (c : Ctx) : IO UInt32 := do
   if c.profPath.isEmpty then
     let some req := WorkerReservation.request c.claim c.prof c.id c.me project rr
       | return ← endWith c made (WorkEnd.endNoPlan c.item)
-    let receipt ← match ← Lung.PoolQueue.connFromEnvOnly with
-      | .error _ => pure none
-      | .ok conn =>
-        let reply ← Lung.PoolQueue.run conn WorkerReservation.sql req.vars
-        pure (reply.toOption.bind WorkerReservation.decode)
-    unless WorkerReservation.authorized req receipt do
+    let some d := deliveryId | return ← endWith c made (WorkEnd.endNoPlan c.item)
+    let .ok conn ← Lung.PoolQueue.connFromEnvOnly | return ← endWith c made (WorkEnd.endNoAccess c.item)
+    let reply ← Lung.PoolQueue.run conn WorkerReservation.sql req.vars
+    let receipt := reply.toOption.bind WorkerReservation.decode
+    let consumed ← if WorkerReservation.authorized req receipt then do
+        let started ← Lung.PoolQueue.run conn WorkerReservation.startSql [("delivery", d)]
+        pure (started.toOption == some "t")
+      else pure false
+    unless WorkerReservation.mayLaunch req receipt consumed do
       say c "worker funding reservation refused or unconfirmed"
       return ← endWith c made (WorkEnd.endNoAccess c.item)
   let rte := rr.route
@@ -456,7 +478,8 @@ def run (c : Ctx) : IO UInt32 := do
       let entries ← try pure (← AgentEnd.ioOpenReadOnly journal (some (scratch ++ "/home"))).2 catch _ => pure #[]
       pure (rc, (WorkSteps.textReport rc base entries.toList).compress, err)
     else
-      sh "timeout" (WorkSteps.orchestrateArgs scratch owall).toArray none ((penv ++ lenv).push ("LUNG_ACCEPTANCE_REQUEST", acceptance))
+      sh "timeout" (WorkSteps.orchestrateArgs scratch owall).toArray none (penv ++ lenv ++
+        #[("LUNG_ACCEPTANCE_REQUEST", acceptance), ("LUNG_GIT_DELIVERY", if c.profPath.isEmpty then deliveryId else none)])
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch-report.json") out
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch.err") err
     let mut report := WorkRun.reportOf out

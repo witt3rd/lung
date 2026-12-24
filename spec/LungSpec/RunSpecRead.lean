@@ -125,6 +125,10 @@ example : landingObservation ⟨.done [], some "abcdef012345"⟩ = .str "abcdef0
 
 def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json := Id.run do
   let body := (LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj).setObjVal! "landedCommit" (landingObservation r)
+  let body := match tj.bind (fun j => boolField j "recovered") with
+    | some true => body.setObjVal! "recovery" (.str "recipientObserved")
+    | some false => body.setObjVal! "recovery" (.str "unconfirmedEffect")
+    | none => body
   let some (reply,rev) := textResult r tj | return body
   let result := (body.setObjVal! "outcome" (.str "finding")).setObjVal! "kind" (.str "report")
   return ((result.setObjVal! "reply" (.str reply)).setObjVal! "revision" (.str rev)).setObjVal! "orchestrated" (.bool false)

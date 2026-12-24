@@ -26,7 +26,8 @@ case "$q" in
 esac
 [ -z "${PG_DOWN:-}" ] || exit 2
 case "$q" in
-  *lung_worker.reserve_job*)
+  *lung_worker.start_job*) printf 't\n';;
+  *lung_worker.reserve_job_prepare*)
     printf '{"msg":1,"gen":%s,"item":"%s","host":"db-host-01","project":"proj","provider":"or-primary","model":"routed/m","class":"everyday","allowance":"proj-usd","pico":1500000000000}\n' "${RECEIPT_GEN:-1}" "${RECEIPT_ID:-dbhost1}"
     ;;
   *lung_worker.routing*)

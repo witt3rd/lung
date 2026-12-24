@@ -28,7 +28,10 @@ def request (claim prof : Json) (id host project : String) (r : WorkSteps.Resolv
   return ⟨msg, gen, id, host, project, r.resolved.providerRef, r.route.model, r.cls,
           r.resolved.allowanceId, exposure⟩
 
-def sql : String := "select lung_worker.reserve_job(:'msg'::bigint, :'gen'::int, :'item', :'host', :'project', :'provider', :'model', :'class', :'allowance', :'pico'::numeric)::text"
+def priorSql := "select lung_worker.prior_job(:'delivery'::jsonb)::text"
+def startSql := "select lung_worker.start_job(:'delivery'::jsonb)"
+def pinSql := "select lung_worker.pin_job(:'delivery'::jsonb,:'candidate')"
+def sql : String := "select lung_worker.reserve_job_prepare(:'msg'::bigint, :'gen'::int, :'item', :'host', :'project', :'provider', :'model', :'class', :'allowance', :'pico'::numeric)::text"
 
 def Request.vars (r : Request) : List (String × String) :=
   [("msg", toString r.msg), ("gen", toString r.generation), ("item", r.item), ("host", r.host),
@@ -68,7 +71,7 @@ example : mayLaunch sample (some sample) true && !mayLaunch sample (some sample)
 /-- The authenticated store has already checked the current claim and binding.
     `prepare` still requires a new fenced grant, never a bearer capability. -/
 inductive Prior where
-  | prepare
+  | prepare (pending : Option Request)
   | observe (url target candidate : String)
   | uncertain
   deriving DecidableEq, Repr
@@ -77,7 +80,10 @@ def prior (raw : String) : Prior := Id.run do
   let .ok j := Json.parse raw | return .uncertain
   let field := fun k => (j.getObjValAs? String k).toOption
   match field "state" with
-  | some "prepare" => return .prepare
+  | some "prepare" => return .prepare none
+  | some "pending" =>
+    let some pending := decode raw | return .uncertain
+    return .prepare (some pending)
   | some "observe" =>
     let some url := field "url" | return .uncertain
     let some target := field "ref" | return .uncertain
