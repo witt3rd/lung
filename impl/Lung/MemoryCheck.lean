@@ -541,9 +541,36 @@ def docToolClauses : IO (List String) := do
   return bad
 
 
+/-- A real end-of-run port sequence with fixture writer, judge and provider.
+    Only an admitted note crosses the staging boundary, never on replay. -/
+private def reflectionBoundary : IO Bool := do
+  let g : MemoryStage.DomainGrant := ⟨"p", cfg, ⟨true, false, some "stage-", ["stage-b1"]⟩,
+    .default, MemoryRoute.RouteThresholds.default_wellFormed, ⟨2026, 1, 1, by decide⟩⟩
+  let f ← Fake.new .good
+  let log ← IO.mkRef ([] : List Entry)
+  let calls ← IO.mkRef 0
+  let writer := fun (_ : LeanJson.Compat.Json) => do
+    calls.modify (· + 1)
+    return some "{\"candidates\":[{\"statement\":\"A was accepted\",\"applies_when\":\"sending\",\"target_role\":\"worker\",\"do_differently\":\"send A\",\"kind\":\"observation\",\"bank\":\"domain\",\"confidence\":900,\"decays\":\"durable\",\"evidence\":[{\"run_id\":\"r\",\"what\":\"report\"}]}]}"
+  let pass : MemoryRoute.NoteJudgments := ⟨.answer 900,.answer 900,.answer 900,.answer 900,
+    .answer 50,.answer 50,some (.choice "domain" [("domain",1000)])⟩
+  let completed := [Entry.record "outcome" "{\"outcome\":\"done\",\"evidence\":[]}"]
+  let drive := fun es verdict => MemoryStage.reflectEnd g "r" "send" "p" "worker" "accepted A" es
+    writer (fun _ _ => pure verdict) (fun _ => pure 1) (fun e => log.modify (· ++ [e])) (callOf f)
+  unless (← drive [] (some pass)).isEmpty && (← calls.get) == 0 do return false
+  unless (← drive completed none).isEmpty && (← f.bodies.get).isEmpty do return false
+  log.set completed
+  let [(_, .retained _)] ← drive completed (some pass) | return false
+  unless (← drive (← log.get) (some pass)).isEmpty && (← calls.get) == 2 do return false
+  let [r] ← f.store.get | return false
+  let some n := MemoryNote.Note.decode r.text | return false
+  return r.bank == "stage-b1" && r.source == MemoryStage.stageKey "r" 0 &&
+    n.evidenceHead.runId == "r" && (← f.bodies.get).length == 1
+
 def selfTest : IO UInt32 := do
   let mut fails := 0
   let report (what : String) : IO Unit := IO.eprintln s!"[memory check] FAILED: {what}"
+  unless (← reflectionBoundary) do report "reflection staging or replay"; fails := fails + 1
   let goodBad ← conformance .good
   unless goodBad.isEmpty do report s!"the good provider fails {goodBad}"; fails := fails + 1
   let hb ← handlerClauses

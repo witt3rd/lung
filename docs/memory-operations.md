@@ -45,6 +45,12 @@ against older servers that ignore unknown fields or after a purge (see below).
 
 Lung builds and runs on a build host that reaches the memory service over the private network (the profile's URL). A workstation that is a no-build host never builds lung, and Tier 1 runs on the build host (`land-direct`). A run needs only the profile, the token variable in its environment and a route to the service. Egress: what leaves the host is the brief, the outcome and the report, and recall/search queries, to the service and onward to its model providers (the owner's decision, 0073).
 
+### Supervised reflection (embedding API only)
+
+`Lung.Memory.reflectEnd` stages domain observations. It is not a switch on `lung-agent`. A supervisor supplies an authorized `MemoryStage.DomainGrant`, a separate staging connection, the completed run's typed entries and attributed report, and independently budgeted writer and judge callbacks. The callbacks must return `none` on service failure. Use a dedicated staging bank outside all reader scopes. The supervisor must enforce project and credential isolation, serialize the run and persist the text handles and journal entries. Never pass raw traces or reasoning as the report.
+
+The return values are staging receipts, not authority to promote. Check evidence against the original pool record and recipient, and obtain independent review before any use. A recorded reflection stops another writer call. A crash before that record or an uncertain stage write requires reconciliation; do not blindly resubmit. This API does not enable automatic promotion, replace existing run-artifact retention or authorize new egress.
+
 ## 4. Testing: the scratch bank
 
 Never write test text into a real bank. Use `lung-scratch-<date or tag>`: `retain` an invented note (this creates the bank), `search`/`recall` it, run a lung turn with the scratch bank as `memory_banks` and `memory_write_bank`, then `delete_bank` it (the service answers `deleted` with the document count; afterwards the name is `unknown bank`). A capped lung turn: `LUNG_MAX_TASKS=1`, `LUNG_CALLS_PER_HOUR` small, `timeout`.

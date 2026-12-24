@@ -5,6 +5,7 @@ import LungSpec.QueryableMemory
 import LungSpec.MemoryObs
 import LungSpec.MemoryRecallJudge
 import LungSpec.MemoryPromote
+import LungSpec.MemoryStage
 import Lung.Http
 import Lung.Ports
 /-! `Lung.Memory`: the memory provider (`lung-memory/1`, `LungSpec.MemoryWire`) reached through the one HTTP request this repository has (`Lung.httpPost`, `substrate/http.c`): no new C, no new extern.
@@ -61,6 +62,18 @@ abbrev observePost : Bool → List String → (Entry → IO Unit) → Post → P
 /-- **The connection, with `memory.call` accounting**: reads the bearer, times each POST, and appends a `MemoryObs` record to the journal. -/
 abbrev connectObserved : Transport → Bool → List String → (Entry → IO Unit) → MemoryRun.Settings → IO Post :=
   MemoryRun.ioConnectObserved ioHooks
+
+/-- An embedding supervisor can stage a reflection after a completed run.
+    Supply the authorized staging endpoint, not the reader's credential. The
+    caller binds the writer and admission judge, including their accounting,
+    and serializes the journal. No approval or live-bank access is implied. -/
+def reflectEnd (settings : MemoryRun.Settings) (grant : MemoryStage.DomainGrant)
+    (runId brief project role report : String) (entries : List Entry)
+    (writer : LeanJson.Compat.Json → IO (Option String))
+    (judge : MemoryReflect.SessionFacts → MemoryNote.Note → IO (Option MemoryRoute.NoteJudgments))
+    (store : String → IO Nat) (append : Entry → IO Unit) : IO (List (String × MemoryWire.RetainOutcome)) := do
+  let post ← connectObserved http grant.stage.zdr grant.stage.stageBanks append settings
+  MemoryStage.reflectEnd grant runId brief project role report entries writer judge store append post
 
 /-- **The connection for an optional wiring**: records `memory.call` when `w` is present, otherwise plain `connect`. -/
 abbrev connectFor : Transport → Option MemoryWiring.Wiring → (Entry → IO Unit) → MemoryRun.Settings → IO Post :=
