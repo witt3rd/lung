@@ -89,6 +89,14 @@ An isolated consumer called `Lung.Memory.reflectEnd` after a compiled pool worke
 
 The consumer checked the staged text, used fixture judgments and `MemoryPromote.verdict` (hold without approval), then simulated owner approval and posted the reviewed text through conditional `/retain`. With the same task and fresh workspaces and journals, the compiled agent wrote `pending` while the note was staged, `confirmed` after promotion, and `received` after an operator correction using the prior `source_state`. A stale overwrite returned 409. The loopback model chose its tool argument from the quoted observation. This demonstrates a change in action, not the accuracy of independent model judgments. It does not establish withdrawal, crash recovery during reflection, or automatic invocation from the default agent.
 
+### Recurring event capacity check
+
+An isolated events app used signed `v0.3.0` (`7f39abf5`), PostgreSQL 16, the bundled pgmq SQL and migration 0055. Its synthetic coordinator and assistant used the released Lean `BeatPolicy`, `Spend` and `ChannelRouter`. Like steward timers, the app used `lung.send` with a delay and stable occurrence ID, then `claim` and `finish`. The app supplied the clock inputs, binding of beat rows to inboxes, domain grant, receipt handling and next send. No second scheduler ran. This is not a built-in `lung-serve` consumer of `agent_beats`.
+
+- **Read allowed:** after the due time and configured mail delay, one `lung-agent chat` run invoked the read-only availability tool once. The web client received “23 seats booked, 1 left” with the occurrence ID. Two loopback model calls reported $0.0002 simulated usage under a $0.40 allowance and $0.75 fuse. One next-day occurrence was pending, not executed. Early claims and duplicate sends did not produce another delivery.
+- **Change not granted:** the app paused the change duty and returned one open `lung.asks` question to the same user, with silence meaning wait. The capacity stayed 24. No inference or mutation of the event was needed. Separate policy controls suppressed the normal proactive route in quiet hours and refused a rate-limited pair and insufficient budget. These were policy calls, not overnight runs.
+- **Receipt:** the app logged one `utterance_log` entry per client-confirmed result, not per routing intent. A separate authorized SQL reader retrieved both; an unrelated role saw neither. This was not a second live chat channel or a crash-recovery test. The consumer supplied RLS policies and fixture authentication. A scoped member was denied a different project at the gateway. In the initial control an `owner` request for another project reached the provider and failed its project assertion (HTTP 500, not a gateway denial): `principalHasProjectScopeAccess` treats any owner or admin membership as global. Do not infer project isolation for those roles.
+
 ## How to assess a story
 
 Start with the user's alternative today. Could they do it directly, use an existing Lung path, or do nothing? Count coordination, waiting, maintenance, risk and owner attention as costs alongside inference. A mechanism earns its keep by improving a named outcome or preserving a necessary constraint. A cheap implementation that loses authority or evidence is not a saving. A proved implementation of a capability nobody needs is still a cost.
@@ -115,7 +123,7 @@ Five questions organize the review: can I trust the work (M1), direct it (M2), o
 | M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | [Resumed Alpha session](#resumed-conversation-with-corrected-evidence): one correction cited, prior exchange retained, Beta's private value absent. |
 | M4 | KR4.2 One later task benefits from a retained lesson; a revoked lesson does not guide it. | Compare matched later tasks with and without the lesson. Count repeated errors, irrelevant injections and revoked uses, not notes stored. | [Supervised reflection](#supervised-reflection-and-correction) changed a later action and correction changed it again. Revocation remains distinct and open. |
 | M5. Build and operate applications | KR5.1 A new application delivers a useful domain interaction on an unmodified release. | Time from clean start to first useful result, required manual steps and upstream edits. | Two existing consumers, no clean-start measurement. |
-| M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | [Released specialist](#released-domain-specialist) reused the agent runtime. A recurring responsibility remains unverified. |
+| M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | [Released specialist](#released-domain-specialist) and [recurring check](#recurring-event-capacity-check) used the same runtime. The consumer connected policy, inboxes and delivery. |
 | M5 | KR5.3 Two independent applications expose the same released capability through different domain experiences without app-specific branches in Lung. | Count independent consumers with an observed result on the same release, not package downloads. | Two source integrations at different pins; common-release behavior open. |
 | M5 | KR5.4 An owner-directed improvement reaches an application user. | Accepted improvements / commissioned improvements, manual engineering interventions and observed change in the app's own outcome measure. | A delegated repository edit is not a deployed product improvement. |
 | M5 | KR5.5 A consumer inherits a release improvement without losing state or local behavior. | Upgrade effort, local patches reapplied, failed compatibility cases, downtime and lost records. | [Vendor comparison](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) shows drift in one consumer; no upgrade run. |
@@ -133,11 +141,11 @@ For ongoing use, define the observation window and eligible population **before*
 | M1 Trust | 5 | 3 | 0 | 2 | 0 | 10 |
 | M2 Direction | 5 | 6 | 0 | 1 | 0 | 12 |
 | M3 Operation | 2 | 3 | 0 | 1 | 0 | 6 |
-| M4 Continuity | 1 | 3 | 0 | 2 | 0 | 6 |
-| M5 Applications | 1 | 3 | 0 | 2 | 0 | 6 |
+| M4 Continuity | 1 | 4 | 0 | 1 | 0 | 6 |
+| M5 Applications | 2 | 3 | 0 | 1 | 0 | 6 |
 | Product | 9 | 20 | 1 | 10 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **16** | **18** | **0** | **9** | **0** | **43** |
+| **All** | **17** | **19** | **0** | **7** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -176,14 +184,14 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 3.3.3 | Satisfied | Consumer `b2d6da9` replayed the Markdown selection; changing the area map itself ran the full gate. Keep explicit dependencies. |
 | 4.1.1 | Satisfied | [Compiled session and Prospecta](#resumed-conversation-with-corrected-evidence), with operator-assigned scopes and a deterministic model. |
 | 4.1.2 | Unverified | Durable wake replay (`b7aef5de`) does not demonstrate per-round archival exactly once. Keep the existing journal. |
-| 4.1.3 | Unverified | Presence adapters and `0055` do not demonstrate one due event reaching the right conversation. Do not activate channels. |
+| 4.1.3 | Partial | [A due message reached the web client](#recurring-event-capacity-check) and was read back under a separate role. A resumed conversation on another channel remains open. |
 | 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
 | 4.2.2 | Partial | [Supervised consumer](#supervised-reflection-and-correction) staged a formulated lesson. Admission and review used fixtures, not independently provisioned judges. |
 | 4.2.3 | Partial | `test_core_recover.sh` exercised unavailable recall and unretained notes. No complete operator recovery and privacy demonstration. |
 | 5.1.1 | Partial | [Signed-pin consumer](#five-journey-sweep-at-211ccea3) answered a fleet question from real measurements. Owner confirmation pending. |
 | 5.2.1 | Satisfied | [Released specialist](#released-domain-specialist): the isolated app received a cited answer and a refusal through the same runtime. |
 | 5.3.1 | Partial | [Two source traces](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) share a decision contract. No common-release delivery observed. Keep shared components. |
-| 5.4.1 | Unverified | Steward wakes are not evidence of a recurring business responsibility. Do not build a second scheduler. |
+| 5.4.1 | Satisfied | [Isolated events app](#recurring-event-capacity-check): one due report delivered, one out-of-grant change returned for decision. The app bound the released primitives. |
 | 5.5.1 | Partial | An owner-directed edit landed and was inspected. No measured application-user improvement followed in this evidence. |
 | 5.6.1 | Unverified | One exact vendor match and one drifted tree. Preserve local changes; no upgrade or data continuity demonstrated. |
 
@@ -310,7 +318,7 @@ These constraints apply to every relevant journey. Retain the original 3.3 refer
 
 ### Epic 5.4. Operate an autonomous application (KR5.2)
 
-**5.4.1 Recurring responsibility.** As an application owner I can entrust a recurring domain duty to the product. **Done when** one due occurrence produces a useful recorded result within the user's authority and budget, with a decision returned to the user when outside that authority. **Second consumer (4.1.3, 5.2.1, KR5.2–3):** alongside Spire, use synthetic Beings to demonstrate the same released runtime without application branches or a parallel daemon. Trace a due `0055` duty through `BeatPolicy` and `ChannelRouter`, including quiet and rate rules. Distinguish silence, execution and confirmed delivery; verify one logged utterance and authorized recall on another surface. **Open:** trace the application's own duty, not a code maintenance wake. Compare scheduling, inbox and audit behavior with the existing steward path. Do not assume a second scheduler or general workflow engine.
+**5.4.1 Recurring responsibility.** As an application owner I can entrust a recurring domain duty to the product. **Done when** one due occurrence produces a useful recorded result within the user's authority and budget, with a decision returned to the user when outside that authority. **Second consumer (4.1.3, 5.2.1, KR5.2–3):** alongside Spire, use synthetic Beings to demonstrate the same released runtime without application branches or a parallel daemon. Trace a due `0055` duty through `BeatPolicy` and `ChannelRouter`, including quiet and rate rules. Distinguish silence, execution and confirmed delivery; verify one logged utterance and authorized recall on another surface. **Satisfied for the [isolated consumer](#recurring-event-capacity-check).** A shared production channel deployment and cross-channel conversation continuity are not established.
 
 ### Epic 5.5. Improve the application (KR5.4)
 
