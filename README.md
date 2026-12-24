@@ -105,17 +105,34 @@ docs/        Architecture decisions (0001..0087), trust boundary & framework gui
 
 ## Quick Start
 
-### Prerequisites
+### Run a prebuilt agent on Linux x86_64
+
+For a standalone chat turn, use a fresh writable directory on a glibc system. No checkout, Lean, mise, database or worker pool is needed. Download both assets from [v0.3.0](https://github.com/witt3rd/lung/releases/tag/v0.3.0) or use the GitHub CLI:
+
+```bash
+gh release download v0.3.0 -R witt3rd/lung -p 'lung-v0.3.0-linux-x86_64.tar.gz' -p 'SHA256SUMS.txt'
+```
+
+Verify the archive and extract the binaries into the current directory:
+
+```bash
+sha256sum -c SHA256SUMS.txt && tar -xzf lung-v0.3.0-linux-x86_64.tar.gz
+```
+
+Use a streaming OpenAI-compatible Chat Completions endpoint. Set `LUNG_BASE_URL` to its API root (including `/v1`, not `/chat/completions`), `LUNG_MODEL` to the served model ID and `LUNG_WINDOW` to that model's context window in tokens. Supply `LUNG_API_KEY` through your secret manager. A paid endpoint may charge for this request.
+
+```bash
+LUNG_NO_PYTHON=1 ./lung-agent chat --output-format ndjson \
+  'What is the total number of seats requested? Reply with the total only: [7, 12, 4]'
+```
+
+Check the `assistant` text for 23 and the final `turn_end` for `outcome: "answered"`. This example disables the Python tool. The default session journal is `lung-agent.journal` in the current directory; keep it private.
+
+### Build & Verify from a source checkout instead
+
 - [mise](https://mise.jdx.dev/) (installs pinned **Lean 4.37.0** from `mise.toml` — no `elan` needed)
 - C23 compiler (`cc` / `clang`), `git`, `node` (for UI/gateway), `psql` (for pool DB)
 
-### Prebuilt Linux x86_64 Binaries ([GitHub Releases](https://github.com/witt3rd/lung/releases))
-```bash
-gh release download v0.1.6 -R witt3rd/lung -p 'lung-v0.1.6-linux-x86_64.tar.gz' -p 'SHA256SUMS.txt'
-sha256sum -c SHA256SUMS.txt && tar -xzf lung-v0.1.6-linux-x86_64.tar.gz
-```
-
-### Build & Verify
 ```bash
 # Build the native binaries (zero warnings)
 mise exec -- scripts/build-all.sh
