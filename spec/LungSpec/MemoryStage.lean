@@ -2,6 +2,8 @@ import LeanJson.Compat
 import LungSpec.MemoryBanks
 import LungSpec.MemoryNote
 import LungSpec.MemoryRoute
+import LungSpec.MemoryReflect
+import LungSpec.MemoryRun
 import LungSpec.MemoryPlan
 import LungSpec.MemoryWire
 import LungSpec.Policy
@@ -401,6 +403,86 @@ theorem stage_pending_complete (cfg : StageConfig) (runId : String) (idx : Nat) 
     cases ho : settleRetain cfg.zdr rep <;>
       simp [stageActs, hsn, ho, stagePending, StageAct.intent?, List.filterMap, StageAct.terminal, stageSettledFact]
 
+/-! ## Completed experience to domain staging (USER_STORIES 4.2.2; 0076 §§2–4)
+
+The trusted caller supplies the project binding and the write-only staging grant,
+not the writer. This step cannot promote, authorize another bank, or judge support
+by examining prose. A candidate must refer to the completed experience. -/
+
+structure DomainGrant where
+  project : String
+  reader : Config
+  stage : StageConfig
+  thresholds : MemoryRoute.RouteThresholds
+  valid : thresholds.WellFormed
+  today : Std.Time.PlainDate
+
+/-- A staging destination must be explicitly granted and outside recall. -/
+def destination (g : DomainGrant) (f : MemoryReflect.SessionFacts) : Option String := do
+  guard (g.project == f.project && wellFormed g.project && !f.runId.isEmpty)
+  guard (g.reader.on && g.stage.on && g.reader.zdr == g.stage.zdr)
+  let bank ← g.reader.writeBank
+  let p ← g.stage.stagePrefix
+  guard (wellFormed p && wellFormed bank && g.reader.banks.contains bank)
+  guard (g.stage.stageBanks.contains (stageBank p bank) && !g.reader.banks.contains (stageBank p bank))
+  return bank
+
+/-- The admitted note must survive redaction and canonical decoding unchanged.
+    This is an additional check, not a substitute for the judge's secret decision. -/
+def proposal (g : DomainGrant) (f : MemoryReflect.SessionFacts) (idx : Nat) (n : Note)
+    (js : MemoryRoute.NoteJudgments) : Option MemoryPlan.Note := do
+  let bank ← destination g f
+  guard (MemoryReflect.reflectDue true f && n.evidence.all f.toNoteFacts.has)
+  let v := MemoryRoute.verdict g.thresholds g.today [.domain] n js
+  let routed := { n with bank := Target.domain }
+  let sn ← stageNote? g.stage f.runId idx routed v (fun t => if t == .domain then some bank else none)
+  guard (!g.reader.banks.contains sn.bank && MemoryNote.Note.decode sn.text == some routed)
+  return sn
+
+theorem proposal_disjoint (g : DomainGrant) (f : MemoryReflect.SessionFacts) (i : Nat) (n : Note)
+    (js : MemoryRoute.NoteJudgments) (sn : MemoryPlan.Note) (h : proposal g f i n js = some sn) :
+    sn.bank ∉ g.reader.banks ∧ MemoryNote.Note.decode sn.text = some {n with bank := Target.domain} := by
+  simp [proposal, Option.bind_eq_some_iff, guard] at h
+  grind
+
+/-- Supervised end-of-run hook. The caller binds separately funded writer and
+    judge ports and owns the run's exclusive journal. No direct live-bank write.
+    A failed or undecodable answer cannot produce a write. A recorded reflection
+    is never regenerated. Recovery of pending intents is a separate operation. -/
+def reflectEnd {m : Type → Type} [Monad m] (g : DomainGrant)
+    (runId brief project role report : String) (es : List Entry)
+    (reflect : Json → m (Option String))
+    (judge : MemoryReflect.SessionFacts → Note → m (Option MemoryRoute.NoteJudgments))
+    (store : String → m Nat) (append : Entry → m Unit)
+    (post : MemoryRun.PostM m) : m (List (String × RetainOutcome)) := do
+  let f := MemoryReflect.factsOf runId brief project role report es
+  if (destination g f).isNone || (MemoryReflect.replayReflectEffs true f es).isEmpty then return []
+  let reply ← reflect (MemoryReflect.factsJson f)
+  let notes := MemoryReflect.candidatesOf f (reply.getD "")
+  let kind := if reply.isSome then MemoryReflect.reflectedKind else MemoryReflect.reflectFailedKind
+  append (.record kind (Json.mkObj [("run_id", .str runId), ("candidates", toJson notes.length)]).compress)
+  let mut results := []
+  for (n, i) in notes.zipIdx do
+    let some js ← judge f n | continue
+    let some sn := proposal g f i n js | continue
+    append (stageIntentRec sn (← store sn.text))
+    let result ← MemoryRun.retain post ⟨true, g.stage.zdr, [sn.bank], some sn.bank⟩ sn
+    append (stageSettledRec sn.key result)
+    results := (sn.key, result) :: results
+  return results.reverse
+
+/-- No writer, judge or transport effect on replay after a recorded result. -/
+theorem reflectEnd_recorded {m : Type → Type} [Monad m] [LawfulMonad m] (g : DomainGrant)
+    (id brief project role report : String) (es : List Entry)
+    (reflect : Json → m (Option String))
+    (judge : MemoryReflect.SessionFacts → Note → m (Option MemoryRoute.NoteJudgments))
+    (store : String → m Nat) (append : Entry → m Unit) (post : MemoryRun.PostM m)
+    (h : MemoryReflect.hasReflectedFact es = true) :
+    reflectEnd g id brief project role report es reflect judge store append post = pure [] := by
+  simp [reflectEnd, MemoryReflect.replay_never_reflects _ _ _ h]
+
+example : MemoryReflect.hasReflectedFact [.record MemoryReflect.reflectedKind "{}"] = true := by decide
+
 /-! ## Non-vacuity witnesses -/
 
 private def wRule : StageRule :=
@@ -429,6 +511,20 @@ private def wCfg : StageConfig :=
     zdr := false
     stagePrefix := some "lung-stage-"
     stageBanks := ["lung-stage-lung-class-coder", "lung-stage-lung-domain-lung"] }
+
+private def wGrant : DomainGrant :=
+  ⟨"p", ⟨true, false, ["domain-p"], some "domain-p"⟩, ⟨true, false, some "stage-", ["stage-domain-p"]⟩,
+    .default, MemoryRoute.RouteThresholds.default_wellFormed, ⟨2026, 1, 1, by decide⟩⟩
+private def wFacts : MemoryReflect.SessionFacts :=
+  ⟨"run-7", "job", "p", "engineer", some .done, none, "", [⟨"tier1", false⟩], [], [], []⟩
+private def wAnswers : MemoryRoute.NoteJudgments :=
+  ⟨.answer 900, .answer 900, .answer 900, .answer 900, .answer 50, .answer 50,
+    some (.choice "domain" [("domain", 1000)])⟩
+#guard (proposal wGrant wFacts 0 wNote wAnswers).isSome
+#guard (proposal wGrant {wFacts with runId := "other"} 0 wNote wAnswers).isNone
+#guard (proposal wGrant wFacts 0 wNote {wAnswers with secret := .failed}).isNone
+#guard (proposal {wGrant with reader := {wGrant.reader with banks := ["domain-p", "stage-domain-p"]}}
+  wFacts 0 wNote wAnswers).isNone
 
 #guard wRule.ok == true
 
