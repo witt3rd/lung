@@ -54,4 +54,69 @@ example : authorized sample (some sample) = true ∧ authorized sample none = fa
     authorized sample (some {sample with generation := 1}) = false ∧
     authorized sample (some {sample with allowance := "other"}) = false := by decide +kernel
 
+/-- USER_STORIES 1.2.2: before mint or launch consume a prepared grant once.
+    An old receipt alone never authorizes a replacement. -/
+def mayLaunch (r : Request) (receipt : Option Request) (consumed : Bool) : Bool :=
+  authorized r receipt && consumed
+
+theorem launch_iff (r : Request) (receipt : Option Request) (consumed : Bool) :
+    mayLaunch r receipt consumed = true ↔ receipt = some r ∧ 0 < r.pico ∧ consumed = true := by
+  simp [mayLaunch, authorized_iff, and_assoc]
+
+example : mayLaunch sample (some sample) true && !mayLaunch sample (some sample) false := by decide +kernel
+
+/-- The authenticated store has already checked the current claim and binding.
+    `prepare` still requires a new fenced grant, never a bearer capability. -/
+inductive Prior where
+  | prepare
+  | observe (url target candidate : String)
+  | uncertain
+  deriving DecidableEq, Repr
+
+def prior (raw : String) : Prior := Id.run do
+  let .ok j := Json.parse raw | return .uncertain
+  let field := fun k => (j.getObjValAs? String k).toOption
+  match field "state" with
+  | some "prepare" => return .prepare
+  | some "observe" =>
+    let some url := field "url" | return .uncertain
+    let some target := field "ref" | return .uncertain
+    let some oid := field "oid" | return .uncertain
+    if url.isEmpty || !target.startsWith "refs/heads/" || !(oid.length == 40 || oid.length == 64) ||
+        !oid.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then return .uncertain
+    return .observe url target oid
+  | _ => return .uncertain
+
+/-- Only a successful exact singleton Git ls-remote record counts. An absent,
+    moved or unreachable ref is not permission to publish. -/
+def observed (target candidate : String) (exit : UInt32) (stdout : String) : Bool :=
+  exit == 0 && stdout == candidate ++ "\t" ++ target ++ "\n"
+
+theorem observed_iff (target candidate : String) (exit : UInt32) (stdout : String) :
+    observed target candidate exit stdout = true ↔ exit = 0 ∧ stdout = candidate ++ "\t" ++ target ++ "\n" := by
+  simp [observed]
+
+example : observed "refs/heads/main" "C" 0 "C\trefs/heads/main\n" &&
+    !observed "refs/heads/main" "C" 0 "B\trefs/heads/main\n" := by decide +kernel
+
+/-- A successful recovery observes a prior publication, not its price. -/
+def recovered (oid : String) : Json := Json.mkObj [
+  ("outcome", Json.mkObj [("outcome", .str "done"), ("citations", .arr #[])]),
+  ("landed", .str oid), ("spent", .null), ("spentExact", .bool false), ("recovered", .bool true)]
+
+/-- The ordinary acceptance gate is still necessary. The DB publication
+    intent is an additional precondition, never a replacement approval. -/
+def withIntent {m : Type → Type} [Monad m] {α : Type} (delivery : Option String)
+    (pin : String → m Bool) (send refuse : m α) : m α := do
+  match delivery with
+  | none => send
+  | some d => if ← pin d then send else refuse
+
+theorem refused_no_send (d : String) (pin : String → Id Bool) (h : pin d = false) :
+    withIntent (some d) pin (pure true) (pure false) = false := by
+  simp [withIntent, bind, h, pure]
+
+example : withIntent (m := Id) (some "d") (fun _ => false) true false = false := rfl
+example : withIntent (m := Id) (some "d") (fun _ => true) true false = true := rfl
+
 end LungSpec.WorkerReservation
