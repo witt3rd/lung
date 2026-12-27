@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chatImages, generateChatTitle, runChatTurn, type ChatRuntimeEvent } from "../ui/src/lib/server/chat-runtime.ts";
-import { handleLungGateway, type EdgeGatewayConfig } from "../ui/src/lib/server/edge-gateway.ts";
+import { bindDomainQuery, handleLungGateway, type EdgeGatewayConfig } from "../ui/src/lib/server/edge-gateway.ts";
 import crypto from "node:crypto";
 import http from "node:http";
 import { execFile, spawn } from "node:child_process";
@@ -8156,11 +8156,18 @@ select jsonb_build_object(
         });
       }
       const projVal = project === null ? null : project.trim();
-      if (currentPrincipal && projVal) {
-        const hasProjectAccess = (currentPrincipal.memberships ?? []).some(
-          (m) => m.scope_slug === projVal || m.scope_id === projVal || m.scope_slug === "fleet",
+      if (currentPrincipal) {
+        if (!projVal || url.searchParams.getAll("project").length !== 1 ||
+            url.searchParams.getAll("tenant").some(t => t !== cfg.defaultTenant)) {
+          return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", view: viewName });
+        }
+        // Resolve the same read grant as the edge gateway, before the cache.
+        const access = await runPsql(
+          "select to_json(public.lung_gateway_project_read(:'actor'::uuid, :'project'))",
+          [["actor", currentPrincipal.principal_id], ["project", projVal]],
         );
-        if (!hasProjectAccess && !principalMeetsRole(currentPrincipal, "admin")) {
+        if (!access.ok) return failClosed(res, headers, "domain-project-read", access);
+        if (access.json !== true) {
           return sendJson(res, 403, headers, {
             error: "forbidden",
             refusal: "unauthorized",
@@ -8181,16 +8188,7 @@ select jsonb_build_object(
       }
 
       const targetUrl = new URL(providerBase);
-      for (const [k, v] of url.searchParams.entries()) {
-        if (k === "refresh") continue;
-        targetUrl.searchParams.append(k, v);
-      }
-      if (!targetUrl.searchParams.has("tenant")) {
-        targetUrl.searchParams.set("tenant", tenant);
-      }
-      if (projVal !== null && !targetUrl.searchParams.has("project")) {
-        targetUrl.searchParams.set("project", projVal);
-      }
+      bindDomainQuery(targetUrl, url, tenant, projVal);
 
       const actorKey = currentPrincipal ? currentPrincipal.principal_id : "local";
       const cacheKey = JSON.stringify(["domain", actorKey, viewName, targetUrl.toString()]);

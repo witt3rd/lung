@@ -97,6 +97,12 @@ An isolated events app used signed `v0.3.0` (`7f39abf5`), PostgreSQL 16, the bun
 - **Change not granted:** the app paused the change duty and returned one open `lung.asks` question to the same user, with silence meaning wait. The capacity stayed 24. No inference or mutation of the event was needed. Separate policy controls suppressed the normal proactive route in quiet hours and refused a rate-limited pair and insufficient budget. These were policy calls, not overnight runs.
 - **Receipt:** the app logged one `utterance_log` entry per client-confirmed result, not per routing intent. A separate authorized SQL reader retrieved both; an unrelated role saw neither. This was not a second live chat channel or a crash-recovery test. The consumer supplied RLS policies and fixture authentication. A scoped member was denied a different project at the gateway. In the initial control an `owner` request for another project reached the provider and failed its project assertion (HTTP 500, not a gateway denial): `principalHasProjectScopeAccess` treats any owner or admin membership as global. Do not infer project isolation for those roles.
 
+### Scoped domain reads
+
+The [recurring duty](#recurring-event-capacity-check) exposed a difference between the released gateway and `LungSpec.Authz.scope_bounded`: a role on one project was treated as a grant to unrelated projects. Both authenticated domain-view paths now use the read decision from `lung.check_access` through [0084](pool/README.md#authenticated-domain-views-0084) for database principals. No global privilege follows from a role name. Custom edge authentication supplies effective scopes.
+
+In disposable PostgreSQL, the same active principal held owner on one project and admin on a parent of another. `GatewayClient` through `handleLungGateway` and a loopback service checking `lung.check_access` under a separate login both returned 200 for direct and inherited reads, 403 for an unrelated project. The gateway forwarded zero denied requests. Authentication and the REST transport were fixtures; the SQL calls were real. The service used the same fixed test principal, not delegated end-user authentication. The LAN process test separately revoked a fixture grant between successful and cached reads and got 403. No production deployment, command authorization or unauthenticated local-mode claim.
+
 ## How to assess a story
 
 Start with the user's alternative today. Could they do it directly, use an existing Lung path, or do nothing? Count coordination, waiting, maintenance, risk and owner attention as costs alongside inference. A mechanism earns its keep by improving a named outcome or preserving a necessary constraint. A cheap implementation that loses authority or evidence is not a saving. A proved implementation of a capability nobody needs is still a cost.
@@ -140,12 +146,12 @@ For ongoing use, define the observation window and eligible population **before*
 |---|---:|---:|---:|---:|---:|---:|
 | M1 Trust | 5 | 3 | 0 | 2 | 0 | 10 |
 | M2 Direction | 5 | 6 | 0 | 1 | 0 | 12 |
-| M3 Operation | 2 | 3 | 0 | 1 | 0 | 6 |
+| M3 Operation | 3 | 3 | 0 | 0 | 0 | 6 |
 | M4 Continuity | 1 | 4 | 0 | 1 | 0 | 6 |
 | M5 Applications | 2 | 3 | 0 | 1 | 0 | 6 |
 | Product | 9 | 20 | 1 | 10 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **17** | **19** | **0** | **7** | **0** | **43** |
+| **All** | **18** | **19** | **0** | **6** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -177,7 +183,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 3.1.2 | Partial | Signed `v0.2.0` exists. No clean compatible restore of the current path observed. Preserve prior releases. |
 | 3.1.3 | Satisfied | [Prebuilt Quick Start](README.md#run-a-prebuilt-agent-on-linux-x86_64) run verbatim with an isolated model service. No source checkout or fleet configuration. |
 | 3.2.1 | Partial | ACP and interrupted provider controls (`00461229`, `f2b4fdf5`) are separate. Keep ports; no joined external client replay. |
-| 3.2.2 | Unverified | Gateway checks exist; no paired permit/deny result at both boundaries on the intended deployment. Keep actor scope. |
+| 3.2.2 | Satisfied | [Isolated domain reads](#scoped-domain-reads): matching permit and deny at gateway and service; LAN cache checked separately. |
 | 3.4.1 | Partial | [Interrupted checkout replay](docs/mission-reconciliation.md#resource-retirement-341) failed on the installed worker and passed on the corrected build. Dirty removal failed visibly and remained recoverable. `bff96786` and `78309307` concern separate PostgreSQL fixtures. |
 | 3.3.1 | Satisfied | `c19b9b24` and `851fa65d`: one runner action, compiled CLI and one observed invocation for plain, JSON and error results. Keep this bounded claim only. |
 | 3.3.2 | Unverified | Component extraction is not a paired resident-memory measurement. No general rewrite. |
@@ -256,7 +262,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 ### Epic 3.2. Operate client and channel connections (I-20, I-22, I-26)
 
 - **3.2.1 Embedded agent.** As a client developer I can stream a turn, invoke an allowed tool and distinguish completion from interruption. **Done when** one external client observes consistent messages and effects across a normal and interrupted turn. **Partial:** ACP, NDJSON, MCP, gateway and jail surfaces exist. Check the actual client's chosen path, not just encoder fixtures. Preserve ordinary chat and provider compatibility.
-- **3.2.2 Gateway operation.** As an operator I can connect a client to the intended project without exposing another project's data. **Done when** a permitted request and a denied cross-project request agree at the gateway and service. **Open across deployments:** compare `gateway/`, `ui/`, `cloud/` and downstream bindings. Whether two products can reuse the experience is a different question (5.3).
+- **3.2.2 Gateway operation.** As an operator I can connect a client to the intended project without exposing another project's data. **Done when** a permitted request and a denied cross-project request agree at the gateway and service. **Satisfied for [isolated project reads](#scoped-domain-reads).** Downstream deployment and multi-user identity propagation are separate claims.
 
 ### Epic 3.4. Operate continuously without manual cleanup
 

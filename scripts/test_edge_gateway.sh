@@ -265,6 +265,54 @@ await test('views_standard', async () => {
   assert.deepEqual(await errRes.json(), { error: 'gateway_view_error', detail: 'unknown view' });
 });
 
+// 3.2.2: scope, not highest role, determines which domain provider gets a read.
+await test('domain_project_authority', async () => {
+  const view = 'domain.ops.health.v1';
+  const seen = [];
+  const request = (query, auth) => handleLungGateway(
+    req(`/v1/views/${view}?${query}`, { headers: { authorization: 'Bearer fixture' } }),
+    baseCfg({
+      domainViewProviders: { [view]: 'https://provider.test/read' },
+      fetch: async (url) => {
+        const project = new URL(url).searchParams.get('project');
+        seen.push(project);
+        return Response.json({ view, tenant: 'acme', project, freshness: 'live', data: {} });
+      }, ...auth
+    }));
+  for (const role of ['owner', 'admin', 'viewer']) {
+    const auth = { authenticate: approvedAuth({ memberships: [{ role, scope_slug: 'proj-a' }] }) };
+    assert.equal((await request('project=proj-a', auth)).status, 200);
+    for (const query of ['project=proj-b', '', 'project=proj-a&project=proj-b', 'project=proj-a&tenant=other']) {
+      assert.equal((await request(query, auth)).status, 403);
+    }
+  }
+  assert.deepEqual(seen, ['proj-a', 'proj-a', 'proj-a']);
+  for (const memberships of [[], [null], [{ role: 'owner', scope_slug: 'fleet' }]]) {
+    assert.equal((await request('project=proj-b', { authenticate: approvedAuth({ memberships }) })).status, 403);
+  }
+  assert.equal(seen.length, 3);
+
+  // DB-backed principals need the service's typed read grant, not a role fallback.
+  for (const grant of [false, null, 'true', true]) {
+    const cfg = {
+      fetch: async (url) => {
+        if (url.endsWith('/auth/v1/user')) return Response.json({ id: 'u', email: 'u@example.com' });
+        if (url.endsWith('/rpc/lung_gateway_auth_me')) return Response.json({ approved: true,
+          principal: { principal_id: 'actor', memberships: [{ role: 'owner', scope_slug: 'parent' }] } });
+        seen.push(new URL(url).searchParams.get('project'));
+        return Response.json({ view, tenant: 'acme', project: 'child', freshness: 'live', data: {} });
+      },
+      rpc: async (name, payload) => {
+        assert.equal(name, 'lung_gateway_project_read');
+        assert.deepEqual(payload, { p_principal_id: 'actor', p_project: 'child' });
+        return { ok: true, data: grant };
+      }
+    };
+    assert.equal((await request('project=child', cfg)).status, grant === true ? 200 : 403);
+  }
+  assert.deepEqual(seen.slice(3), ['child']);
+});
+
 // 6. GET /v1/views/domain.<ns>.<name>.v<N>
 await test('domain_views', async () => {
   const badName = await handleLungGateway(

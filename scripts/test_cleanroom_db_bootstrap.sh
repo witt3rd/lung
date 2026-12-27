@@ -555,4 +555,29 @@ for trial in fresh prepared started moved published; do
   [ "$(docker exec "$ID" psql -XAtq -U fixture_meter -d postgres -c "select lung_worker.settle_job($m,'provider-$trial',$actual)")" = t ] && ran_case || fail 'independent settlement refused'
 done
 [ "$(wc -l <"$T/clone/pushes")" = 5 ] && jq -se 'length==12' "$T/requests"/*.json >/dev/null && ran_case || fail 'repeated model call or push'
+# Authz.scope_bounded: inherited reads are scoped, not global. Exercise the
+# actual gateway RPC under a login with no direct access to the tables.
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL' >/dev/null && ran_case || fail 'project read authority'
+begin;
+create role fixture_reader login;
+select 1/(not has_function_privilege('fixture_reader','public.lung_gateway_project_read(uuid,text)','execute'))::int;
+grant execute on function public.lung_gateway_project_read(uuid,text) to fixture_reader;
+insert into lung.projects(project_id,slug,name,problem_statement)
+  select gen_random_uuid(),x,x,'read control' from unnest(array['direct','inherited','unrelated']) x;
+insert into lung.scopes(scope_id,kind,project_id,slug,title)
+  select project_id,'project',project_id,slug,name from lung.projects where slug in ('direct','inherited','unrelated');
+insert into lung.scopes(kind,slug,title) values ('portfolio','parent','Parent') returning scope_id as root \gset
+insert into lung.scope_edges(parent_scope_id,child_scope_id) select :'root',scope_id from lung.scopes where slug='inherited';
+insert into lung.principals(tenant_id,kind,status,display_name) values(gen_random_uuid(),'human','active','Reader') returning principal_id as actor,tenant_id as tenant \gset
+insert into lung.scope_memberships(tenant_id,principal_id,scope_id,role)
+ select :'tenant',:'actor',scope_id,case slug when 'direct' then 'owner' else 'admin' end from lung.scopes where slug in ('direct','parent');
+set local role fixture_reader;
+select 1/(public.lung_gateway_project_read(:'actor','direct') and public.lung_gateway_project_read(:'actor','inherited')
+ and not public.lung_gateway_project_read(:'actor','unrelated') and not public.lung_gateway_project_read(:'actor','unknown'))::int;
+reset role;
+update lung.principals set status='suspended' where principal_id=:'actor';
+set local role fixture_reader;
+select 1/(not public.lung_gateway_project_read(:'actor','direct'))::int;
+rollback;
+SQL
 ran_done test_cleanroom_db_bootstrap

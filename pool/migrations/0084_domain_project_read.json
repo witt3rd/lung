@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- Bind the gateway's slug or UUID to one active project before applying 0015.\ncreate or replace function public.lung_gateway_project_read(p_principal_id uuid, p_project text)\nreturns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$\n  select count(*) = 1 and bool_and(s.kind = 'project' and s.status = 'active' and lung.check_access(p_principal_id, s.scope_id, 'read')) is true\n  from lung.scopes s where s.slug = p_project or s.scope_id::text = p_project\n$$;\nrevoke all on function public.lung_gateway_project_read(uuid,text) from public;",
+        "down": "drop function if exists public.lung_gateway_project_read(uuid,text);"
+      }
+    }
+  ]
+}

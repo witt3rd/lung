@@ -1005,6 +1005,8 @@ else:
     print(json.dumps(db))
 PY
 ;;
+  *"public.lung_gateway_project_read("*)
+    if [ -e "$T/read-grant" ]; then echo true; else echo false; fi ;;
   *"from lung.principals p"*) LUNG_MOCK_SQL="\$q" python3 - "$T/principals_db" "$T/rls_log" "\$@" <<'PY'
 import json, sys
 db = json.load(open(sys.argv[1]))
@@ -2080,7 +2082,7 @@ stop_gateway
 
 # 9. Supabase JWT auth, fail-closed approved-only gate, RLS actor binding, and Users & Roles endpoints
 start_auth_gateway() {
-  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home" \
+  env -i LUNG_DOMAIN_VIEWS="${DOMAIN_MAP:-}" PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home" \
     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters" \
     LUNG_POOL_PSQL="$T/bin/psql" LUNG_QUEUE_BIN="$Q" \
     LUNG_AGENT_BIN="$T/bin/mock-agent" LUNG_SSH_BIN="$T/bin/mock-ssh" \
@@ -2323,6 +2325,16 @@ for bad_v in domain.field_ops.mismatch.v1 domain.field_ops.tenant_bad.v1 domain.
   [ "$code" = 503 ] && jq -e '.error == "store_unreachable"' "$T/body" >/dev/null && ran_case || fail "domain view $bad_v did not fail closed 503 ($code): $(cat "$T/body")"
 done
 
+stop_gateway
+# A role alone never authorizes an authenticated read, including a cached one.
+start_auth_gateway
+url="http://127.0.0.1:$PORT/v1/views/domain.field_ops.parcel_status.v1?project=p"
+touch "$T/read-grant"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $OWNER_JWT" "$url")
+[ "$code" = 200 ] && ran_case || fail "granted owner read failed ($code)"
+unlink "$T/read-grant"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $OWNER_JWT" "$url")
+[ "$code" = 403 ] && ran_case || fail "revoked read still allowed ($code)"
 kill "$DOM_PID" 2>/dev/null || true
 wait "$DOM_PID" 2>/dev/null || true
 stop_gateway

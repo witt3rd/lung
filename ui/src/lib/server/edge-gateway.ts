@@ -150,22 +150,32 @@ function resolveCanonicalScopeOrProjectId(
 	return null;
 }
 
-function principalHasProjectScopeAccess(
-	principal: Record<string, unknown>,
-	projectOrScope: string
-): boolean {
-	const memberships = Array.isArray(principal.memberships)
-		? (principal.memberships as Array<Record<string, unknown>>)
-		: [];
-	const hasProjectAccess = memberships.some(
-		(m) =>
-			m.scope_slug === projectOrScope ||
-			m.scope_id === projectOrScope ||
-			m.project_id === projectOrScope ||
-			m.scope_slug === 'fleet'
-	);
-	const isAdmin = memberships.some((m) => m.role === 'admin' || m.role === 'owner');
-	return hasProjectAccess || isAdmin;
+/** Authz.scope_bounded: custom authenticators supply effective read scopes
+ * (including inherited ones). DB principals use the scope graph, not role rank. */
+async function domainReadAllowed(cfg: EdgeGatewayConfig, principal: Record<string, unknown>, project: string): Promise<boolean> {
+	if (principal.status !== undefined && principal.status !== 'active') return false;
+	if (cfg.authenticate) {
+		return Array.isArray(principal.memberships) && principal.memberships.some((m) =>
+			m && typeof m === 'object' && ['viewer', 'member', 'operator', 'admin', 'owner'].includes(m.role) &&
+			(m.scope_slug === project || m.scope_id === project || m.project_id === project)
+		);
+	}
+	if (typeof principal.principal_id !== 'string') return false;
+	const result = await callRpc(cfg, 'lung_gateway_project_read', {
+		p_principal_id: principal.principal_id, p_project: project
+	});
+	return result.ok && result.data === true;
+}
+
+/** Send exactly the checked scope, never a second copy from the request or provider URL. */
+export function bindDomainQuery(target: URL, request: URL, tenant: string, project: string | null): void {
+	for (const [key, value] of request.searchParams) {
+		if (key !== 'refresh' && key !== 'token' && key !== 'tenant' && key !== 'project') {
+			target.searchParams.append(key, value);
+		}
+	}
+	target.searchParams.set('tenant', tenant);
+	if (project !== null) target.searchParams.set('project', project);
 }
 
 /** Verify a Supabase Auth JWT by calling Supabase Auth `/auth/v1/user` (fails closed). */
@@ -1039,7 +1049,9 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				detail: 'project must be a valid non-empty identifier'
 			});
 		}
-		if (projVal && !principalHasProjectScopeAccess(me.principal, projVal)) {
+		if (!projVal || url.searchParams.getAll('project').length !== 1 ||
+			url.searchParams.getAll('tenant').some(t => t !== cfg.tenant) ||
+			!(await domainReadAllowed(cfg, me.principal, projVal))) {
 			return jsonResp(403, {
 				error: 'forbidden',
 				refusal: 'unauthorized',
@@ -1075,16 +1087,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			});
 		}
 
-		for (const [k, v] of url.searchParams.entries()) {
-			if (k === 'refresh' || k === 'token') continue;
-			targetUrl.searchParams.append(k, v);
-		}
-		if (!targetUrl.searchParams.has('tenant')) {
-			targetUrl.searchParams.set('tenant', cfg.tenant);
-		}
-		if (projVal !== null && !targetUrl.searchParams.has('project')) {
-			targetUrl.searchParams.set('project', projVal);
-		}
+		bindDomainQuery(targetUrl, url, cfg.tenant, projVal);
 
 		const fx = cfg.fetch ?? globalThis.fetch;
 		const ac = new AbortController();

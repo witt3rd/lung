@@ -1,5 +1,11 @@
 # pool/: the fleet work queue and agent inbox (Postgres + pgmq)
 
+## Authenticated domain views (0084)
+
+Before upgrading the LAN or edge gateway, apply [0084](migrations/0084_domain_project_read.json) after 0052 and grant `EXECUTE` on `public.lung_gateway_project_read(uuid,text)` only to the trusted gateway database role. Check deployment-specific default privileges; do not expose this principal lookup to application users. Without the RPC or its grant, database-backed reads fail closed. Roll back callers before removing the RPC.
+
+Send exactly one `project` (active project scope slug or UUID) in the gateway's configured tenant. The gateway checks `lung.check_access` for `read` before fetching or serving cached data. A portfolio grant reaches its descendants, not unrelated projects. No role or scope name is a wildcard. A custom edge `authenticate` adapter supplies approved, effective read memberships for that tenant, including inherited projects. The gateway does not expand that adapter's graph. An upstream application must independently enforce the requested scope; the domain proxy does not forward end-user credentials.
+
 ## Exhausted deliveries
 
 Apply [0081](migrations/0081_retire_exhaustion_reset.json) before enabling the updated dispatcher. It removes the 0053 outcome trigger that reset delivery counts, not dependency pruning. An operator-profile dispatch tick runs `lung.reap` before reading the pool, including when no job can be selected. A scoped worker cannot do global maintenance; scoped-only installations still need an authorized operator to reap.
