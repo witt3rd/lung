@@ -510,6 +510,40 @@
           </dl>
         </section>
 
+        {#if itemDetail.follow_up}
+          <section class="drawer-section" aria-label="Follow-up wake">
+            <div class="row-between">
+              <div class="section-label">Follow-up wake</div>
+              <div class="badge-row">
+                {#if itemDetail.follow_up.outcome}
+                  <span class="badge {itemDetail.follow_up.outcome === 'blocked' ? 'blocked' : itemDetail.follow_up.outcome === 'done' ? 'ready' : 'warn'}">
+                    {itemDetail.follow_up.outcome}
+                  </span>
+                {/if}
+                {#if itemDetail.follow_up.generation}
+                  <span class="badge mono">gen {itemDetail.follow_up.generation}</span>
+                {/if}
+              </div>
+            </div>
+            <dl class="detail-kv">
+              <dt>Outcome</dt>
+              <dd>{itemDetail.follow_up.outcome ?? "—"}</dd>
+              {#if itemDetail.follow_up.what}
+                <dt>Explanation</dt>
+                <dd>{itemDetail.follow_up.what}</dd>
+              {/if}
+              {#if itemDetail.follow_up.host}
+                <dt>Host</dt>
+                <dd class="mono">{itemDetail.follow_up.host}</dd>
+              {/if}
+              {#if itemDetail.follow_up.at != null}
+                <dt>At</dt>
+                <dd class="mono">{formatFlightTime(itemDetail.follow_up.at)}</dd>
+              {/if}
+            </dl>
+          </section>
+        {/if}
+
         {#if itemDetail.incident && onSelectIncident}
           <section class="drawer-section">
             <div class="section-label">Linked Incident Case</div>

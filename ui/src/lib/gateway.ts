@@ -1045,6 +1045,21 @@ export interface ItemOutcomeDetail {
   cause: unknown;
 }
 
+export interface ItemFollowUpDetail {
+  msg_id: number;
+  kind: string | null;
+  item_id: string | null;
+  project: string | null;
+  generation: string | null;
+  enqueued_at: number | null;
+  archived_at: number | null;
+  host: string | null;
+  at: number | null;
+  outcome: string | null;
+  what: string | null;
+  cause: unknown;
+}
+
 export interface ItemLinkedIncident {
   incident_id: string;
   pattern_key: string;
@@ -1095,6 +1110,7 @@ export interface ItemDetailData {
     lease_age_seconds?: number | null;
   };
   outcome: ItemOutcomeDetail | null;
+  follow_up?: ItemFollowUpDetail | null;
   lineage: ItemLineageEntry[];
   incident: ItemLinkedIncident | null;
   case_narrative?: CaseNarrative | null;
@@ -2779,6 +2795,26 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
       created_at: asNum(entry.created_at, `lineage[${idx}].created_at`),
     };
   });
+  const follow_up: ItemFollowUpDetail | null = raw.follow_up == null
+    ? null
+    : (() => {
+        if (!isObj(raw.follow_up)) throw new GatewayError(502, "decode_error", "item.v1 follow_up invalid");
+        const fw = raw.follow_up;
+        return {
+          msg_id: fw.msg_id === undefined ? 0 : (asOptNum(fw.msg_id, "follow_up.msg_id") ?? 0),
+          kind: fw.kind === undefined ? null : asOptStr(fw.kind, "follow_up.kind"),
+          item_id: fw.item_id === undefined ? null : asOptStr(fw.item_id, "follow_up.item_id"),
+          project: fw.project === undefined ? null : asOptStr(fw.project, "follow_up.project"),
+          generation: fw.generation === undefined ? null : asOptStr(fw.generation, "follow_up.generation"),
+          enqueued_at: fw.enqueued_at === undefined ? null : asOptNum(fw.enqueued_at, "follow_up.enqueued_at"),
+          archived_at: fw.archived_at === undefined ? null : asOptNum(fw.archived_at, "follow_up.archived_at"),
+          host: fw.host === undefined ? null : asOptStr(fw.host, "follow_up.host"),
+          at: fw.at === undefined ? null : asOptNum(fw.at, "follow_up.at"),
+          outcome: fw.outcome === undefined ? null : asOptStr(fw.outcome, "follow_up.outcome"),
+          what: fw.what === undefined ? null : asOptStr(fw.what, "follow_up.what"),
+          cause: fw.cause ?? null,
+        };
+      })();
   const incident = raw.incident == null
     ? null
     : (() => {
@@ -2813,6 +2849,7 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
       lease_age_seconds: it.lease_age_seconds === undefined ? null : asOptNum(it.lease_age_seconds, "item.lease_age_seconds"),
     },
     outcome,
+    follow_up,
     lineage,
     incident,
     case_narrative: raw.case_narrative === undefined || raw.case_narrative === null ? null : decodeCaseNarrative(raw.case_narrative),
