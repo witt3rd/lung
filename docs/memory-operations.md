@@ -8,8 +8,8 @@ Words: **proved** = a theorem in `spec/`; **tested** = Tier 1 against a stand-in
 
 | Need | Requirement |
 |---|---|
-| The wire | `POST` to standalone REST endpoints derived from `memory_url` (`MemoryWire.stripMemoryBaseUrl` strips any trailing `/` or legacy `/lung-memory/1` suffix, then `MemoryWire.nativeMemoryCall` routes each operation): `POST /lookup` (`recall` with `task: {title, ask}`, `search` with `questions: [q]`), `POST /retain` (`bank, source, content, create: true`), Zero-Disk Docs `POST /docs/{get,put,list,history}` (section 10), and Queryable Memory `POST /epochs/put` & `POST /ghost-probe` (section 11). |
-| Replies | Every reply carries `retention: attested\|unattested` (absent or another word = malformed, proved). A memory record carries `bank, id, text, source, date`; `doc_*` replies carry `DocRecord`, `DocMeta`, or `DocVersion` (section 10). A failure is `{"status":"unavailable","reason":<word>,"detail":...}`; reasons: `transport timeout malformed scope cost provider retention conflict`. |
+| The wire | `POST` to standalone REST endpoints derived from `memory_url` (`MemoryWire.stripMemoryBaseUrl` strips any trailing `/` or legacy `/lung-memory/1` suffix, then `MemoryWire.nativeMemoryCall` routes each operation): `POST /lookup` (`questions: [q]` for both recall and search), `POST /retain` (`bank, source, content, create: true, expected_state: "absent"`), Zero-Disk Docs `POST /docs/{get,put,list,history}` (section 10), and Queryable Memory `POST /epochs/put` & `POST /ghost-probe` (section 11). |
+| Replies | The normalized reply carries `retention: attested\|unattested`. Native lookup requires one group, with matching `outcome` and `degraded` at both levels. Missing status is not an empty search. A memory record carries `bank, id, text, source, date`; `doc_*` replies carry `DocRecord`, `DocMeta`, or `DocVersion` (section 10). A failure is `{"status":"unavailable","reason":<word>,"detail":...}`; reasons: `transport timeout malformed scope cost provider retention conflict`. |
 | Idempotent retain | `source` is the key (`lung:<run id>:<part>`); a resend returns the same id (observed). The service refuses the same text under another key (HTTP 409 in the service log, `provider` to lung); lung's texts name the run, so this does not collide. |
 | Unknown bank | The whole request is `unavailable`, reason `scope`, detail `unknown bank: <name>` (observed). A bank is created by its first `retain`, so a profile whose bank was never written to starts as `scope` until then. |
 | Auth | `Authorization: Bearer <token>`; no or a wrong token is HTTP 401 with a body that is not the wire's shape, so lung reports it as `transport` (observed). |
@@ -32,6 +32,8 @@ Prospecta must support conditional `/retain` (`af6db8c` or compatible). Lung sen
 `expected_state: "absent"` for immutable note keys: matching content can replay, but an
 intervening change produces a conflict rather than an overwrite. Do not rely on this
 against older servers that ignore unknown fields or after a purge (see below).
+
+**Version check before rollout:** test one known note through `/lookup` and confirm it reaches the first agent request, not just that storage or `/healthz` works. With identical synthetic data, Prospecta `9339b086ce2c` returned hits without the required status fields and Lung reported `malformed`. Prospecta `668b87a2d200` returned the typed result and the installed worker recalled the note. Check migration and scheduled-caller compatibility before changing a shared service; this isolated comparison does not authorize a cutover.
 
 ## 2. Configuration (names only)
 

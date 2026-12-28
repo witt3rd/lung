@@ -175,6 +175,9 @@ def handlerClauses : IO (List String) := do
   -- envelope bypassed both REST translation and normalization.
   let found := r#"{"outcome":"evidence","degraded":false,"results":[{"question":"AX77","outcome":"evidence","degraded":false,"results":[{"document_id":"d","source":"run:report","created_on":"2026-01-02","content":"Dry run only"}]}]}"#
   let empty := r#"{"outcome":"empty","degraded":false,"results":[{"outcome":"empty","degraded":false,"results":[]}]}"#
+  -- Prospecta 9339b08 returned real hits but no typed search status. Do not
+  -- present that response as a clean miss or assume successful retrieval.
+  let untyped := r#"{"results":[{"question":"AX77","results":[{"document_id":"d","source":"run:report","content":"Dry run only"}]}]}"#
   for req in [Request.recallTask "AX77" ["b1"], Request.search "AX77" ["b1"]] do
     let (op, bank, url, body) := nativeMemoryCall "base" req.toJson.compress
     let sent := (LeanJson.Compat.Json.parse body).toOption
@@ -185,6 +188,7 @@ def handlerClauses : IO (List String) := do
       | .found [r] => r.bank == "b1" && r.source == "run:report" && r.date == "2026-01-02" && r.text == "Dry run only"
       | _ => false) bad
     bad := chk "lookup-empty" (read empty == .empty) bad
+    bad := chk "lookup-untyped" (read untyped == .unavailable .malformed) bad
     for raw in ["{}", r#"{"task":{"results":[]}}"#, found.replace "content" "missing",
         empty.replace "empty" "incomplete", empty.replace "false" "true"] do
       bad := chk "lookup-unavailable" (match read raw with | .unavailable _ => true | _ => false) bad
