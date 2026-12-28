@@ -18,7 +18,7 @@ namespace LungSpec.Preamble
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
   "PYTHON-MODE-NATIVE. The `python` sandbox keeps variables between calls. Compute there; return only decisive evidence. " ++
-  "Use `grep` (literal=True for exact text), `find`, `ls` and `par` for independent reads. " ++
+  "Use `rg` (ripgrep, literal=True for exact text), `find`, `ls` and `par` for independent reads. " ++
   "`read(path, offset=1, limit=None)` takes a starting line and a line count, not an end line. " ++
   "`read_many(items)` takes paths or inclusive (path, start, end) ranges in one call. " ++
   "Use `recall` for stored text. Use `edit`, `write` and `sh` only as authorized.\n\n"
@@ -36,7 +36,7 @@ def ticks (s : String) : List String := quoted (s.splitOn "`")
 
 /-- The quoted words of `nativePreamble`, in order: the tool it runs, the helpers it names, and the arguments it tells the model to pass. -/
 def nativeTicks : List String :=
-  ["python", "grep", "find", "ls", "par", "read(path, offset=1, limit=None)", "read_many(items)", "recall", "edit", "write", "sh"]
+  ["python", "rg", "find", "ls", "par", "read(path, offset=1, limit=None)", "read_many(items)", "recall", "edit", "write", "sh"]
 
 /-- **Every quoted word is one word**: it carries no backtick and is not empty, so `ticks` cannot have glued two names into one. -/
 theorem ticks_clean : ∀ w ∈ nativeTicks, w ≠ "" ∧ '`' ∉ w.toList := by decide

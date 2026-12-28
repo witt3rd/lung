@@ -89,7 +89,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       gnupg \
       jq \
       procps \
-      python3 \
+      python3 ripgrep \
       postgresql-client \
       util-linux \
       xz-utils \

@@ -46,7 +46,7 @@ _spill_n = 0
 _told: set[str] = set()   # unpicklable names already reported (say it once, not every strike)
 _lock = threading.Lock()  # par() runs helpers in threads: the spill counter and the once-only AGENTS.md notice are the only shared state
 
-PAR_ALLOWED = ("read", "read_many", "grep", "find", "ls", "sh")
+PAR_ALLOWED = ("read", "read_many", "rg", "grep", "find", "ls", "sh")
 
 
 def _spill(text: str) -> str:
@@ -281,9 +281,9 @@ def edit(path: str, old: str, new: str, replace_all: bool = False) -> str:
     return note + _head(d, "diff")
 
 
-def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,
-         literal: bool = False, context: int = 0) -> str:
-    """Search file contents (ripgrep if present, honouring .gitignore). Returns `path:line:text` rows."""
+def rg(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,
+       literal: bool = False, context: int = 0) -> str:
+    """Search with ripgrep. Exit 1 is a clean miss; other errors must reach the caller."""
     args = ["rg", "-n", "--no-heading", "--color", "never"]
     if ignore_case:
         args.append("-i")
@@ -294,9 +294,17 @@ def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bo
     if glob:
         args += ["-g", glob]
     args += ["--", pattern, path]
+    r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+    if r.returncode not in (0, 1):
+        raise RuntimeError(f"rg exited {r.returncode}: {_tail(r.stderr, 'rg diagnostic')}")
+    return _head(r.stdout, "matches") or "(no matches)"
+
+
+def grep(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,
+         literal: bool = False, context: int = 0) -> str:
+    """Compatibility for older callers and installations without ripgrep."""
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=60)
-        out = r.stdout
+        return rg(pattern, path, glob, ignore_case, literal, context)
     except FileNotFoundError:
         rx = re.compile(re.escape(pattern) if literal else pattern, re.I if ignore_case else 0)
         rows = []
@@ -403,7 +411,7 @@ def _par_call(call: Any) -> str:
 
 def par(calls: Any) -> ParResults:
     """Run independent read-only calls CONCURRENTLY and return all results together, in call order, each with its own record.
-    par([("read", "a.py"), ("grep", "foo", "src", {"glob": "*.py"}), "git status"]). Only read, grep, find, ls and sh (a bare string is
+    par([("read", "a.py"), ("rg", "foo", "src", {"glob": "*.py"}), "git status"]). Only read, read_many, rg, grep, find, ls and sh (a bare string is
     sh) are allowed: they must not depend on each other nor write to the same files. An item that fails (or is not allowed) is one error
     record and hides nothing else. Every item runs; each result is bounded the way the helper bounds its own output."""
     items = list(calls)
@@ -429,7 +437,7 @@ def par(calls: Any) -> ParResults:
     return res
 
 
-HELPERS = {"read": read, "read_image": read_image, "read_many": read_many, "recall": recall, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
+HELPERS = {"read": read, "read_image": read_image, "read_many": read_many, "recall": recall, "write": write, "edit": edit, "rg": rg, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
 
 NS: dict[str, Any] = {"__name__": "__guest__"}
 

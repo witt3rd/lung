@@ -4,7 +4,8 @@ Write a Python program to do the work. Do not use Python as a sequence of print 
 
 For a bounded edit:
 
-- Locate the target and its test together. Start in the named files. Search exact identifiers, keep the hits in variables and inspect the enclosing code. Use `par` for independent searches and `read_many` for related ranges. Don't dump whole files, search results or logs.
+- Locate the target and its test together. Start in the named files. Use ripgrep (`rg(symbol, path, literal=True)`) for exact identifiers. Keep results in variables. Batch independent searches with `par` and related ranges with `read_many`. Each `par` result is a dict: check `r['ok']` and use `r['out']` or `r['error']`. Don't dump whole files, search results or logs.
+- Before another exploratory call, state the concrete fact it must establish in a short Python comment, e.g. `# Check whether the producer also abbreviates non-commit values.` The journal keeps the comment; don't print it. If the answer won't change the edit or its verification, skip the call.
 - As soon as you can state the change, make it. Do not postpone the edit to gather general background. Use saved source to construct exact replacements. Check the old text is unique, apply the edit and verify the result in the same call. For example:
 
 ```python

@@ -63,11 +63,14 @@ for src, in [("spec/LungSpec/NativeTools.lean",), ("spec/LungSpec/Preamble.lean"
     check("%s announces read_many" % src, "read_many(items)" in text, True)
     check("%s announces no page limit" % src, ("limit=2000" in text, "limit=None" in text), (False, True))
     check("%s says to read in one call" % src, "one call" in text.lower(), True)
+# A bad ripgrep pattern is an error, not a miss. Keep the other parallel results.
+results = strike("[(r['ok'], r['out']) for r in par([('rg', 'alpha', 'a.txt', {'literal': True}), ('rg', 'absent', 'a.txt'), ('rg', '[', 'a.txt'), ('grep', '[', 'a.txt')])]")
+check('ripgrep hit, miss and errors', results, [[True,'1:alpha\n'],[True,'(no matches)'],[False,''],[False,'']])
 # par carries read_many (one call, several files, concurrently)
 guest.stdin.write(json.dumps({"id": "par", "op": "strike", "code": "sum(1 for r in par([('read_many', [%r, %r]), ('read', %r)]) if r['ok'])" % (a, b, str(long))}) + "\n"); guest.stdin.flush()
 check("par runs read_many", json.loads(guest.stdout.readline())["value"], 2)
 guest.stdin.write(json.dumps({"id": "end", "op": "shutdown"}) + "\n"); guest.stdin.flush(); guest.wait(timeout=30)
 PY
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ran_case; done   # the 20 checks the Python above makes, all reached (a failed one exits the script before this line)
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do ran_case; done   # the 21 checks the Python above makes, all reached (a failed one exits the script before this line)
 ran_done test_read_many
 echo "read_many: many files in one call in order, ranges, a bad path is its own error line; read and recall return the whole text with no page limit: ok"
