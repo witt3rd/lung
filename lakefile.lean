@@ -33,9 +33,14 @@ require «vbm-dispatcher» from "vendor/vbm-dispatcher"
 /-- Verified agent memory (decision 0028; vbm-memory docs/decisions/0001): scopes, notes, the append-only bank, recall's eligibility and derived notes, and an instance's attachment. `LungSpec.MemoryPort` is lung's port restated over it. -/
 require «vbm-memory» from "vendor/vbm-memory"
 
+target guestPy : FilePath := do
+  let pkg ← getRootPackage
+  inputTextFile (pkg.dir / "impl" / "Lung" / "guest.py")
+
 @[default_target]
 lean_lib Lung where
   srcDir := "impl"
+  extraDepTargets := #[`guestPy]
 
 require «land-ledger» from ".land/tool/lean"   -- the landing tool's Lean modules (the ledger vocabulary and the reach walk), a package it ships
 
