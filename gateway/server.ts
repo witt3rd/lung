@@ -4790,7 +4790,13 @@ select case
     'outcome', (select jsonb_build_object(
       'msg_id', lo.msg_id, 'host', lo.host, 'at', lo.at,
       'outcome', lo.body->>'outcome', 'kind', lo.body->>'kind',
-      'what', lo.body->>'what', 'landed_sha', lo.body->>'landedSha',
+      'what', lo.body->>'what', 'landed_sha', case
+        when (lo.body->>'landedCommit') ~ '^[0-9a-fA-F]{40}$' or (lo.body->>'landedCommit') ~ '^[0-9a-fA-F]{64}$'
+          then lo.body->>'landedCommit'
+        when nullif(lo.body->>'landedSha', '') in ('plan_wave', 'plan_wa')
+          then null
+        else nullif(lo.body->>'landedSha', '')
+      end,
       'spent_pico', lo.body->>'spentPico', 'wall_seconds', lo.body->>'wallS',
       'stages_s', lo.body->'stagesS',
       'cause', lo.body->'cause'

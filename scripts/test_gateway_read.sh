@@ -12,9 +12,15 @@ cd "$(dirname "$0")/.."
 Q=$PWD/.lake/build/bin/lung-queue
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-gateway-test.XXXXXX")
 SRV_PID=""
+PG_ID=""
+PG_CID=""
 cleanup() {
   trap - EXIT INT TERM HUP
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
+  if [ -n "$PG_CID" ]; then
+    docker rm -f -v "$PG_ID" >/dev/null 2>&1 || true
+    docker volume rm "$PG_ID-data" >/dev/null 2>&1 || true
+  fi
   rm -rf -- "$T"
 }
 trap cleanup EXIT
@@ -2385,4 +2391,80 @@ for (const [id,expected] of [['plain','ready\n'],['json','{"state":"ready"}\n'],
 }
 server.close();
 JS
+
+# 10. Real Postgres SQL check for item.v1 landed_sha (full landedCommit vs legacy landedSha vs plan_wave sentinel)
+IMG=$(cat pool/PGIMAGE)
+IMG_PLAIN=$(cat pool/PGIMAGE.plain)
+PG_ID="lung-gateway-item-pg-$$"
+USE_IMG=
+if command -v docker >/dev/null 2>&1; then
+  if docker image inspect "$IMG" >/dev/null 2>&1; then
+    USE_IMG="$IMG"
+  elif docker image inspect "$IMG_PLAIN" >/dev/null 2>&1; then
+    USE_IMG="$IMG_PLAIN"
+  else
+    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector|spire-postgres)@sha256:' | head -n1 || true)
+  fi
+fi
+[ -n "$USE_IMG" ] || fail "docker or pinned Postgres image not available for item.v1 real-DB check"
+
+pg_pw=$(openssl rand -hex 16)
+umask 077; echo "POSTGRES_PASSWORD=$pg_pw" > "$T/pg.env"
+docker volume create "$PG_ID-data" >/dev/null || fail "docker volume create failed"
+docker run -d --name "$PG_ID" --env-file "$T/pg.env" --memory 512m --cpus 2 --shm-size 128m -v "$PG_ID-data:/var/lib/postgresql/data" "$USE_IMG" >/dev/null || fail "docker run failed"
+PG_CID=1
+for _ in $(seq 120); do
+  if docker exec "$PG_ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1; then
+    sleep 0.5
+    docker exec "$PG_ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break
+  fi
+  sleep 0.5
+done
+docker exec "$PG_ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || fail "scratch postgres failed to become ready"
+
+cat > "$T/bin/psql-real" <<PSQL
+#!/bin/sh
+exec docker exec -i "$PG_ID" psql -U postgres -d postgres "\$@"
+PSQL
+chmod +x "$T/bin/psql-real"
+
+LUNG_POOL_HOST=localhost LUNG_POOL_DB=postgres LUNG_POOL_USER=postgres LUNG_POOL_PSQL="$T/bin/psql-real" pool/db-bootstrap >/dev/null || fail "pool/db-bootstrap failed"
+
+FULL_SHA="0123456789abcdef0123456789abcdef01234567"
+FULL_SHA256="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+"$T/bin/psql-real" -X -qtA -v ON_ERROR_STOP=1 >/dev/null <<SQL
+insert into pgmq.a_pool (msg_id, read_ct, enqueued_at, archived_at, vt, message) values
+  (9001, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-full-40","project":"p","intent":"full 40"}'::jsonb),
+  (9002, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-full-64","project":"p","intent":"full 64"}'::jsonb),
+  (9003, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-legacy","project":"p","intent":"legacy"}'::jsonb),
+  (9004, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-plan","project":"p","intent":"plan wave"}'::jsonb),
+  (9005, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-invalid-commit","project":"p","intent":"invalid commit"}'::jsonb);
+
+insert into lung.outcome (q, msg_id, host, gen, at, body) values
+  ('pool', 9001, 'h1', 1, now() - interval '4 minutes', jsonb_build_object('id','item-full-40','outcome','landed','kind','verified','what','landed full 40','landedSha','0123456','landedCommit','$FULL_SHA')),
+  ('pool', 9002, 'h1', 1, now() - interval '3 minutes', jsonb_build_object('id','item-full-64','outcome','blocked','kind','checksFailed','what','blocked with 64','landedSha','0123456','landedCommit','$FULL_SHA256')),
+  ('pool', 9003, 'h1', 1, now() - interval '2 minutes', jsonb_build_object('id','item-legacy','outcome','landed','kind','verified','what','legacy short','landedSha','abcdef1')),
+  ('pool', 9004, 'h1', 1, now() - interval '1 minutes', jsonb_build_object('id','item-plan','outcome','landed','kind','verified','what','plan wave','landedSha','plan_wa','landedCommit','plan_wave')),
+  ('pool', 9005, 'h1', 1, now(), jsonb_build_object('id','item-invalid-commit','outcome','landed','kind','verified','what','bad commit falls back','landedSha','fedcba9','landedCommit','not-a-git-sha'));
+SQL
+
+start_gateway "$T/bin/psql-real"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-full-40")
+[ "$code" = 200 ] && jq -e --arg sha "$FULL_SHA" '.data.outcome.outcome == "landed" and .data.outcome.landed_sha == $sha' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB full 40 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-full-64")
+[ "$code" = 200 ] && jq -e --arg sha "$FULL_SHA256" '.data.outcome.outcome == "blocked" and .data.outcome.landed_sha == $sha' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB full 64 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-legacy")
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.landed_sha == "abcdef1"' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB legacy failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-plan")
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.landed_sha == null' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB plan_wave failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-invalid-commit")
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.landed_sha == "fedcba9"' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB invalid landedCommit fallback failed ($code): $(cat "$T/body")"
+
+stop_gateway
 ran_done test_gateway_read
