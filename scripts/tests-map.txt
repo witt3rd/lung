@@ -24,7 +24,7 @@ scripts/test_edge_gateway.sh: .land/tool/lib/ran.sh cloud/channels/telegram/src/
 scripts/test_flag_check.sh: .land/tool/lib/ran.sh bin:lung-check lean:*
 scripts/test_fleet_publish.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/mock-serve.sh
 scripts/test_fleet_view.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/golden/ scripts/golden/fleet_view.json
-scripts/test_gateway_read.sh: .land/tool/lib/ran.sh README.md bin:lung-queue docs/plan.md gateway/server.ts pool/sql/plan.sql scripts/task scripts/validate ui/src/lib/GoalDetailView.svelte
+scripts/test_gateway_read.sh: .land/tool/lib/ran.sh README.md bin:lung-queue docs/plan.md gateway/server.ts pool/PGIMAGE pool/PGIMAGE.plain pool/db-bootstrap pool/sql/plan.sql scripts/task scripts/validate ui/src/lib/GoalDetailView.svelte
 scripts/test_heartbeat.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py scripts/mock-serve.sh
 scripts/test_host.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_host_gw.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-check scripts/mock-serve.sh

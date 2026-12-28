@@ -13,14 +13,10 @@ Q=$PWD/.lake/build/bin/lung-queue
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-gateway-test.XXXXXX")
 SRV_PID=""
 PG_ID=""
-PG_CID=""
 cleanup() {
   trap - EXIT INT TERM HUP
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
-  if [ -n "$PG_CID" ]; then
-    docker rm -f -v "$PG_ID" >/dev/null 2>&1 || true
-    docker volume rm "$PG_ID-data" >/dev/null 2>&1 || true
-  fi
+  if [ -n "$PG_ID" ]; then docker rm -fv "$PG_ID" >/dev/null 2>&1 || true; fi
   rm -rf -- "$T"
 }
 trap cleanup EXIT
@@ -2393,34 +2389,11 @@ server.close();
 JS
 
 # 10. Real Postgres SQL check for item.v1 landed_sha (full landedCommit vs legacy landedSha vs plan_wave sentinel)
-IMG=$(cat pool/PGIMAGE)
-IMG_PLAIN=$(cat pool/PGIMAGE.plain)
-PG_ID="lung-gateway-item-pg-$$"
-USE_IMG=
-if command -v docker >/dev/null 2>&1; then
-  if docker image inspect "$IMG" >/dev/null 2>&1; then
-    USE_IMG="$IMG"
-  elif docker image inspect "$IMG_PLAIN" >/dev/null 2>&1; then
-    USE_IMG="$IMG_PLAIN"
-  else
-    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector|spire-postgres)@sha256:' | head -n1 || true)
-  fi
-fi
-[ -n "$USE_IMG" ] || fail "docker or pinned Postgres image not available for item.v1 real-DB check"
-
-pg_pw=$(openssl rand -hex 16)
-umask 077; echo "POSTGRES_PASSWORD=$pg_pw" > "$T/pg.env"
-docker volume create "$PG_ID-data" >/dev/null || fail "docker volume create failed"
-docker run -d --name "$PG_ID" --env-file "$T/pg.env" --memory 512m --cpus 2 --shm-size 128m -v "$PG_ID-data:/var/lib/postgresql/data" "$USE_IMG" >/dev/null || fail "docker run failed"
-PG_CID=1
-for _ in $(seq 120); do
-  if docker exec "$PG_ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1; then
-    sleep 0.5
-    docker exec "$PG_ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break
-  fi
-  sleep 0.5
-done
-docker exec "$PG_ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || fail "scratch postgres failed to become ready"
+IMG=$(<pool/PGIMAGE)
+docker image inspect "$IMG" >/dev/null 2>&1 || IMG=$(<pool/PGIMAGE.plain)
+PG_ID=$(docker run -d --rm --network none -e POSTGRES_HOST_AUTH_METHOD=trust "$IMG")
+# Wait for the final server, not the temporary initdb socket.
+timeout 60 docker exec "$PG_ID" sh -ec 'until pg_isready -q -U postgres -h 127.0.0.1; do sleep 0.2; done' || fail 'scratch postgres not ready'
 
 cat > "$T/bin/psql-real" <<PSQL
 #!/bin/sh
@@ -2428,7 +2401,7 @@ exec docker exec -i "$PG_ID" psql -U postgres -d postgres "\$@"
 PSQL
 chmod +x "$T/bin/psql-real"
 
-LUNG_POOL_HOST=localhost LUNG_POOL_DB=postgres LUNG_POOL_USER=postgres LUNG_POOL_PSQL="$T/bin/psql-real" pool/db-bootstrap >/dev/null || fail "pool/db-bootstrap failed"
+LUNG_HOME="$T/home" LUNG_POOL_HOST=localhost LUNG_POOL_DB=postgres LUNG_POOL_USER=postgres LUNG_POOL_PSQL="$T/bin/psql-real" pool/db-bootstrap >/dev/null || fail "pool/db-bootstrap failed"
 
 FULL_SHA="0123456789abcdef0123456789abcdef01234567"
 FULL_SHA256="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
