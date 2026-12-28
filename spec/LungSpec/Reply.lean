@@ -62,7 +62,7 @@ def toolsOffK (keep : Bool) (r : LlmReq) : Bool := (r.final && !keep) || r.hando
 
 /-- What the model is shown on the final call under the contract: a tail of this request only (never in the context), from the machine's state. -/
 def finalEditText : String :=
-  "This is your last call. If you have not made the edit the task asks for, make your best edit now with the python tool. Then call `finish` with your outcome: done, done_with_assumptions (state each assumption), " ++
+  "This is your last call. Report what you actually achieved. Call `finish` with your outcome: done, done_with_assumptions (state each assumption), " ++
   "blocked (its kind and why) or needs_clarification (the question, and what you would do if no one answers). There is no further call."
 
 /-- `requestTail` under the contract: the final call's tail is `finalEditText`. -/

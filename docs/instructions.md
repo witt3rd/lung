@@ -4,6 +4,10 @@ Implemented in `impl/Lung/Instructions.lean`, `impl/Lung/guest.py` and `impl/Lun
 (`scripts/test_instructions.sh`) and by the `lung-check` suites (`impl/Lung/InstructionsCheck.lean`,
 `impl/Lung/JailGolden.lean`).
 
+## Profile instructions
+
+Use the existing `settings.instructions` field on the mesh profile to select an operator-trusted instruction file by absolute path. For implementation work, point it at [profiles/coder.md](../profiles/coder.md) in the installed release. Do not attach it to every agent that can use Python. The profile instructions follow workspace orientation; `LUNG_INSTRUCTIONS` is an explicit launch override. New sessions pick up the change, existing journals retain their original system text.
+
 ## AGENTS.md: stacked along the path tree
 - **Above and at the workspace:** every `AGENTS.md` from the filesystem root down to the workspace, **outermost first**, is
   appended to the agent's system text (so `~/AGENTS.md` sets the machine's rules, a repo's file its own, and the more specific

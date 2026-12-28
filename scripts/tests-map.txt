@@ -37,7 +37,7 @@ scripts/test_judge_report.sh: .land/tool/lib/ran.sh bin:lung-judge-report script
 scripts/test_lean_free.sh: .land/tool/lib/ran.sh lean:* scripts/ClosureGate.lean
 scripts/test_limits.sh: .land/tool/lib/ran.sh bin:lung-agent impl/Lung/guest.py scripts/mock-serve.sh
 scripts/test_mcp.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-check lean:* scripts/mock-serve.sh
-scripts/test_mesh_boot.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
+scripts/test_mesh_boot.sh: .land/tool/lib/ran.sh bin:lung-agent profiles/coder.md scripts/mock-serve.sh
 scripts/test_models.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_multimodal_image.sh: .land/tool/lib/ran.sh bin:lung-agent lean:* scripts/mock-serve.sh
 scripts/test_off_switch.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock_llm.py

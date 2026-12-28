@@ -432,11 +432,10 @@ def enabled (solo : Bool) : Bool := solo
 
 theorem enabled_iff (solo : Bool) : enabled solo = true ↔ solo = true := Iff.rfl
 
-/-- What the crew's system text adds under the contract (after the preamble that says to answer in plain text): the run ends by calling `finish`, and the work is the edit. -/
+/-- Every task with this contract ends by calling `finish`. Its profile sets the work. -/
 def preambleNote : String :=
   "OUTCOME CONTRACT. You end the run by calling the `finish` tool with one outcome (done, done_with_assumptions, blocked or needs_clarification), never by answering in plain text: plain text does not end it. " ++
-  "The edit is the work: make it early, check it, then finish. If the task cannot be done (a path you may not write, a missing input, a contradiction) say so with `finish(blocked)` at once; do not keep probing. " ++
-  "If the allowance runs out, your last call still has the python tool: make your best edit and finish. " ++
+  "Act within your grant, verify the requested result and finish. If a missing prerequisite prevents completion, call `finish(blocked)` with the reason. " ++
   "Evidence is optional: omit it unless a tool result proves a claim; if you cite one, `call` is the id of that tool call's result, never the tool's name, and an unknown id refuses the finish.\n\n"
 
 /-- The crew's system text under the switch: the contract's note when on, nothing when off (so the system text of a run with the contract off is byte for byte as before). -/
