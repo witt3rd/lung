@@ -863,4 +863,54 @@ theorem no_terms_no_send (row body : Json) (h : commissionTerms row = none) :
 
 example : commissionBody operatorSample (Json.mkObj []) = none := by decide +kernel
 
+/-- Supervised LAN commissioning (USER_STORIES 2.3.2). A per-job fuse is
+    not a fresh grant for every successor. The existing pool send key consumes
+    each named assignment once; its lease must not fund another delivery. -/
+def assignments (row : Json) : Option Json := do
+  let terms ← (row.getObjVal? "task_budget").toOption
+  (terms.getObjVal? "assignments").toOption
+
+/-- A standing budget can fund mechanical remediation. A named grant cannot. -/
+def mayRemediate (row : Json) : Bool :=
+  (assignments row).isNone && (commissionTerms row).isSome
+
+/-- The operator supplies the exact project, revision, purpose and amounts.
+    Implementation grants match the DB item binding, not a model's title. -/
+def fundedBody (row : Json) (queue id : String) (target : Option String) (body : Json) : Option Json := do
+  let some grants := assignments row | commissionBody row body
+  guard (queue == "pool" && !id.isEmpty)
+  let grant ← (grants.getObjVal? id).toOption
+  let text := fun (j : Json) (k : String) => (j.getObjValAs? String k).toOption
+  let project ← text grant "project"
+  let rev ← text grant "criterion_revision"
+  guard (!project.isEmpty && !rev.isEmpty && text body "project" == some project &&
+    text body "criterion_revision" == some rev)
+  match text grant "kind" with
+  | some "plan_wave" => guard (text body "task_kind" == some "plan_wave")
+  | some "impl" =>
+    let d ← text grant "deliverable_id"
+    guard (!d.isEmpty && target == some d && (body.getObjVal? "task_kind").toOption.isNone &&
+      (body.getObjVal? "retry_of").toOption.isNone)
+  | _ => none
+  let funded ← commissionBody (Json.mkObj [("task_budget", grant)]) body
+  return funded.setObjVal! "retries" (toJson (0 : Nat))
+
+theorem unlisted_refused (row grants body : Json) (q id : String) (d : Option String)
+    (h : assignments row = some grants) (miss : (grants.getObjVal? id).toOption = none) :
+    fundedBody row q id d body = none := by
+  simp [fundedBody, h, miss, guard]
+
+theorem named_no_remediation (row grants : Json) (h : assignments row = some grants) :
+    mayRemediate row = false := by simp [mayRemediate, h]
+
+private def pilotBody := Json.mkObj [("project", .str "p"), ("criterion_revision", .str "r")]
+private def pilotGrant := Json.mkObj [("task_budget", Json.mkObj [("assignments", Json.mkObj
+  [("a", Json.mkObj [("kind", .str "impl"), ("deliverable_id", .str "d"), ("project", .str "p"),
+    ("criterion_revision", .str "r"), ("allowance_usd", .str "0.40"), ("fuse_usd", .str "0.75")])])])]
+#guard (assignments pilotGrant).isSome && !mayRemediate pilotGrant
+#guard (fundedBody pilotGrant "pool" "a" (some "d") pilotBody).isSome
+#guard (fundedBody pilotGrant "pool" "a-retry" (some "d") pilotBody).isNone
+#guard (fundedBody pilotGrant "pool" "a" (some "other") pilotBody).isNone
+#guard (fundedBody pilotGrant "pool" "a" (some "d") (pilotBody.setObjVal! "criterion_revision" (.str "new"))).isNone
+
 end LungSpec.WorkProfile
