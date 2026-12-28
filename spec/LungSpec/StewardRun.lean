@@ -1479,7 +1479,8 @@ def incidentRowsToRecord (cursor : Nat × Nat) (allBlocked : List BlockDigest.Ro
 
 /-- Sync fresh pool outcomes into `lung.items`, self-heal mechanical blocks via `item_lineage`, and group repeated patterns in `lung.incidents`. -/
 def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (items : List ItemMeta) (allBlocked allLanded : List BlockDigest.Row) (lapsed : List Nat) (cursor : Nat × Nat := (0, 0)) :
+    (items : List ItemMeta) (allBlocked allLanded : List BlockDigest.Row) (lapsed : List Nat) (cursor : Nat × Nat := (0, 0))
+    (remediation : Bool) :
     List BlockDigest.Row → List String → m (Except (String × Nat) (List String))
   | [], healed => pure (.ok healed)
   | r :: rest, healed => do
@@ -1490,9 +1491,9 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
         if itm.status != "landed" then
           match ← p.updateItemStatus wi.projectId r.id "landed" with
           | .error e => pure (.error (e.message, e.exit))
-          | .ok () => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
-        else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
-      | none => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
+          | .ok () => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor remediation rest healed
+        else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor remediation rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor remediation rest healed
     else if BlockDigest.isBlocked r then
       match itemOpt with
       | some itm =>
@@ -1517,7 +1518,7 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
           | .ok () =>
             let retrySlug := Requeue.retryId r.id
             let alreadyRetried := Requeue.isRetry r.id || items.any (·.entry.id == retrySlug)
-            if mechanicalRetry r.kind alreadyRetried (lapsed.contains r.msgId) then
+            if remediation && mechanicalRetry r.kind alreadyRetried (lapsed.contains r.msgId) then
               if itm.entry.doneWhen.isEmpty then
                 return .error (s!"lung-steward: {r.id}: no unique deliverable criterion", QueueCli.exitRefused)
               let newItemId := uuidFromTag s!"retry:{wi.projectId}:{itm.itemId}:{r.msgId}"
@@ -1532,10 +1533,10 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
                 let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts (some priorFail) itm.entry.doneWhen
                 match ← p.sendPool wi.poolQueue retrySlug body.compress (mechanicalRetryDelaySec r.kind) with
                 | .error e => pure (.error (e.message, e.exit))
-                | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest (healed ++ [retrySlug])
-            else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
-      | none => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
-    else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor rest healed
+                | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor remediation rest (healed ++ [retrySlug])
+            else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor remediation rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor remediation rest healed
+    else syncOutcomesAndHeal p wi items allBlocked allLanded lapsed cursor remediation rest healed
 
 /-- Auto-drain worker hosts that hit `>= hostSetupTimeoutThreshold` (3) consecutive `setupStep` exit-124 timeouts. -/
 def autoDrainTimeoutHosts {m : Type → Type} [Monad m] (p : Ports m)
@@ -2008,14 +2009,25 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     let slug ← (j.getObjValAs? String "slug").toOption
     let rev ← (j.getObjValAs? String "criterion_revision").toOption
     return (slug, rev)
+  let funding := budgetRow.getD .null
+  let remediation := WorkProfile.mayRemediate funding
+  let bindingsOf := fun (rows : List String) => rows.filterMap fun line => do
+    let j ← (Json.parse line).toOption
+    let item ← (j.getObjValAs? String "item_id").toOption
+    let target ← (j.getObjValAs? String "deliverable_id").toOption
+    guard (!target.isEmpty)
+    return (item, target)
   -- One boundary for planning, implementation, decomposition and retries.
-  let p : Ports m := { p with sendPool := fun q id raw delay => do
-    let some body := (Json.parse raw).toOption.bind (WorkProfile.commissionBody (budgetRow.getD .null))
-      | return .error (.refused "steward dispatch requires valid project task_budget allowance_usd and fuse_usd")
+  let fundedPorts := fun (bindings : List (String × String)) => { p with sendPool := fun q id raw delay => do
+    let .ok body := Json.parse raw | return .error (.refused "invalid commission")
     let body := match revisions.lookup (strOr body "initiative" "") with
       | some rev => body.setObjVal! "criterion_revision" (.str rev)
       | none => body
-    p.sendPool q id body.compress delay }
+    let target := bindings.lookup (strOr body "item_id" "")
+    let some funded := WorkProfile.fundedBody funding q id target body
+      | return .error (.refused s!"steward dispatch requires a valid project task_budget grant for {id}")
+    p.sendPool q id funded.compress delay }
+  let p := fundedPorts (bindingsOf itemLines)
   let freeSlots ← match wi.freeSlots with
     | some n => pure n
     | none =>
@@ -2076,7 +2088,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let (itemMetas, initiatives, healed, drainedHosts, decomposePlans, retryEscalations, importedPlans, planAssessments, plannerOutcomeAsksRaw, deliverablesRecorded) ← match mode with
     | .shadow => pure (itemMetas, initiatives, [], [], [], [], [], [], [], 0)
     | .live =>
-      let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded leaseLapsedIds (curAtUs, curMsgId) freshRows [] with
+      let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded leaseLapsedIds (curAtUs, curMsgId) remediation freshRows [] with
         | .ok hs => pure hs
         | .error (msg, code) => do p.errLine msg; return code
       let dh ← match ← autoDrainTimeoutHosts p allDecodedRows freshRows timeoutMsgIds with
@@ -2087,7 +2099,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
         if freshRows.any fun r => r.id == m.entry.id && BlockDigest.isLanded r then { m with status := "landed" }
         else if freshRows.any fun r => r.id == m.entry.id && BlockDigest.isBlocked r && m.status != "landed" then { m with status := "blocked" }
         else m
-      let (cancelledSlugs, decPlans, escPairs) ← match ← triageBlockedAfterRetry p wi initiatives syncedMetas0 snapQueued leaseLapsedIds freshRows [] [] [] with
+      let (cancelledSlugs, decPlans, escPairs) ← match ← triageBlockedAfterRetry p wi initiatives syncedMetas0 snapQueued leaseLapsedIds (if remediation then freshRows else []) [] [] [] with
         | .ok res => pure res
         | .error (msg, code) => do p.errLine msg; return code
       let syncedMetas := syncedMetas0.map fun m =>
@@ -2104,15 +2116,19 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     match ← p.queryItems wi.projectId with
     | .ok rows => pure rows
     | .error e => do p.errLine e.message; return e.exit
-  let bindings := bindingRows.filterMap fun line => do
-    let j ← (Json.parse line).toOption
-    let item ← (j.getObjValAs? String "item_id").toOption
-    let target ← (j.getObjValAs? String "deliverable_id").toOption
-    guard (!target.isEmpty)
-    return (item, target)
+  let bindings := bindingsOf bindingRows
+  let p := fundedPorts bindings
   let awaiting := initLines.filterMap fun line => (Json.parse line).toOption.bind (awaitingEvidence itemMetas bindings)
+  let allOutcomeIds := allDecodedRows.map (·.id)
   let initiatives := initiatives.map fun ini =>
-    if awaiting.contains ini.initiativeId then {ini with nextStep := "none"} else ini
+    -- Avoid starting a recovery plan (or cancelling its parent) when the
+    -- operator has not funded another plan for this initiative.
+    let canPlan := match WorkProfile.assignments funding with
+      | none => true
+      | some grants =>
+        let count := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
+        (grants.getObjVal? (planTaskId ini count)).toOption.isSome
+    if !canPlan || awaiting.contains ini.initiativeId then {ini with nextStep := "none"} else ini
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
   let freshEndedIds := freshRows.filterMap fun r => if BlockDigest.isLanded r || BlockDigest.isBlocked r then some r.id else none
@@ -2179,7 +2195,6 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   ]
 
   let landedIds := StewardPlan.landedIds planInputs
-  let allOutcomeIds := allDecodedRows.map (·.id)
   let planSlots := freeSlots - queued.length
   let initStats : EffectStats := { planDispatched := decomposePlans }
   let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 initStats effects planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows with
@@ -2711,8 +2726,8 @@ theorem witness_sync_outcomes_self_heal :
     let metas := [m1, m2]
     let b1 : BlockDigest.Row := ⟨1, "it1", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 1000⟩
     let b2 : BlockDigest.Row := ⟨2, "it2", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 2000⟩
-    let log := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] [2] (0, 0) [b1, b2] []).run []).2
-    let logAfter := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] [2] (1000, 1) [b2] []).run []).2
+    let log := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] [2] (0, 0) true [b1, b2] []).run []).2
+    let logAfter := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] [2] (1000, 1) true [b2] []).run []).2
     Seen.updateItemStatus "it2" "blocked" ∈ log ∧
     Seen.createRetryItem "it2-retry" "u2" ∉ log ∧
     Seen.sendPool "pool" "it2-retry" ∉ log ∧

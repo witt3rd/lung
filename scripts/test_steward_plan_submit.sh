@@ -335,6 +335,27 @@ for fixture in clear pending unfinished; do
   [ "$(probe_sql -c "select status from lung.initiatives where initiative_id='$iid'")" = "$expected" ] && ran_case || fail "wrong final mark disposition: $fixture"
 done
 
+# A supervised commission buys the named job only. A failed job stays
+# blocked for review; neither a retry nor a new wave inherits its grant.
+probe_sql <<SQL
+update lung.initiatives set status='paused' where status='active';
+insert into lung.initiatives(initiative_id,project_id,goal_id,slug,title,status,next_step,priority,deliverables)
+values(gen_random_uuid(),'$PROJ','$GOAL','bounded','Bounded job','active','plan_items',1,'[{"id":"result","status":"open","done_when":"original criterion"}]');
+insert into lung.items(item_id,project_id,initiative_id,slug,title,status,files,priority,deliverable_id)
+select gen_random_uuid(),project_id,initiative_id,'one-job','Deliver','ready',array['a'],1,'result' from lung.initiatives where slug='bounded';
+insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
+select gen_random_uuid(),project_id,'operator','upsert_provider',jsonb_build_object('task_budget',jsonb_build_object('assignments',jsonb_build_object('one-job',jsonb_build_object('project','lung','criterion_revision',criterion_revision,'kind','impl','deliverable_id','result','allowance_usd','0.40','fuse_usd','0.75')))),2 from lung.initiatives where slug='bounded';
+SQL
+jq '.item_id="bounded-start" | .free_slots=22' "$T/wake_done.json" >"$T/bounded"
+runs --wake-file "$T/bounded" || fail 'authorized dispatch refused'
+job=$(runq claim pool one-job 30)
+jq -e '.body.retries==0 and .body.fuse_usd=="0.75" and .body.done_when=="original criterion"' <<<"$job" >/dev/null && ran_case || fail 'bad one-use terms'
+runq finish pool "$(jq -er .msg_id <<<"$job")" 1 '{"id":"one-job","project":"lung","outcome":"blocked","kind":"runFailed"}' >/dev/null
+jq '.item_id="one-job" | .outcome_kind="blocked"' "$T/bounded" >"$T/blocked"
+runs --wake-file "$T/blocked" || fail 'failed outcome not processed'
+[ "$(probe_sql -c "select status,deliverable_id from lung.items where slug in ('one-job','one-job-retry')")" = 'blocked|result' ] &&
+  jq -e '.plan_dispatched==0 and .dispatched==0 and .healed==0' "$T/out" >/dev/null && ran_case || fail 'unauthorized successor'
+
 # 7. Unreachable Postgres fails closed with exit 3 and empty stdout
 printf '#!/bin/sh\ncat > /dev/null; exit 2\n' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql.down" "$S" --wake-file "$T/wake_plan.json" > "$T/out" 2> "$T/err" || rc=$?
