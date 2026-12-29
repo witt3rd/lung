@@ -2,6 +2,8 @@
 
 Status: proposed (2026-11-22). Builds on 0026 (Judge), 0032 (Spend), 0053 (project steward), 0059 (stewardship theory), 0062 (placement questions), 0070 (self-healing), 0075 (flags have exits), 0080 (state lives in the database). Studies: `docs/studies/impact/model.md`, `docs/studies/impact/learning.md`, `docs/studies/impact/libraries.md`.
 
+> **Rollout correction:** The [operating mandate](../../MISSION.md#operating-mandate-learn-from-real-work) supersedes the proposed parallel shadow scoring and shadow-first rollout below. Keep consequential decisions with the authorized person until delegation is justified. Required approvals, safety floors and the ability to stop remain binding.
+
 ## Decision
 For every action any agent (worker, steward, investigator, or being) proposes, **who decides** (`agent`, `delegate`, or `human`) is determined by a proved specification of consequence-gated risk and adaptive learning from human feedback:
 

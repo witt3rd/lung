@@ -69,6 +69,8 @@ Before inspecting the implementation, name the feature, who benefits and how, th
 - **Acceptance:** Does it do what was asked? Cite the proof or observed result at the promised boundary. Landing a change alone does not establish the outcome.
 - **Necessity:** If we omitted this or used the simplest existing alternative, which acceptance case or binding obligation would fail, and how do we know? Prefer a concrete counterexample, comparison or proof. Privacy, safety, recovery, compatibility and verification count. A useful capability does not justify every mechanism implementing it.
 
+- **Learning from use:** At commissioning, ask what real action the Captain and supervising agent will observe, how they will recognize failure and what they can tune. At review, compare the recipient's result and total cost with the baseline. What should the next run do differently, and how will we know it helped? Use the existing `done_when` and evidence. No shadow deliverable, compulsory lesson or automatic follow-up. Keep tuning supervised until a specific adjustment has demonstrated value, an authorized scope and a safe stopping condition.
+
 The worker supplies evidence. The Captain or an independent reviewer challenges the alternative against the mission, not just the worker's explanation. Use deterministic evidence where available and independent judgment for meaning. Use the existing review, not a new service or gate.
 
 | Acceptance | Necessity | Action |

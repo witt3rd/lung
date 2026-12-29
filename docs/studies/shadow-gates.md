@@ -1,6 +1,6 @@
 # Shadow Gates: Evidence-Gated Decisions, Never Calendar Windows
 
-Status: operative rule (2026-11-23, owner ruling). Supersedes all fixed calendar windows (e.g. "14 days", `by <YYYY-MM-DD>`) for promoting, retaining, or deleting shadow modes.
+Status: **superseded** by the [operating mandate](../../MISSION.md#operating-mandate-learn-from-real-work). The 2026-11-23 ruling below replaced calendar windows with evidence. Keep that distinction when delegating tuning decisions; do not introduce or maintain a parallel shadow path.
 
 ## 1. The Rule
 

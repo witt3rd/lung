@@ -2,6 +2,8 @@
 
 Status: **proposed** (2026-11-22; for the owner). Documents only: no spec, no code and no profile changes with this decision. It supersedes, in part, 0073 items 2 and 3 (recall "merged by the provider's score, no judgement of ours" and "what is retained: the brief, the outcome and the report") and 0073's slices 8 and 9 as far as they write to a bank. The rest of 0073 stands (the provider, the banks as scopes, ZDR, the switch, the money recorded apart). The design, precise enough to write specs from: `docs/studies/memory-integration/redesign.md`.
 
+> **Rollout correction:** The [operating mandate](../../MISSION.md#operating-mandate-learn-from-real-work) supersedes the shadow-first instruction in item 10. Stage real lessons for independent review. This does not authorize automatic promotion or change access to any bank.
+
 ## The owner's requirement (2026-11-22) and the finding
 
 1. **Auto-recall**: given the TASK the agent is about to do, recall whatever from memory might be useful; if something is found AND THE JUDGE AGREES it is useful, it is injected.

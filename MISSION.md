@@ -2,6 +2,20 @@
 
 > **To let people and organizations delegate real, consequential work to autonomous agents they can trust - and verify what happened.**
 
+## Operating mandate: learn from real work
+
+**Commit to a capability or leave it out. When we commit, make improvement part of how it works.** This applies to Lung, the factory that builds it, and our own engineering and operating practices. It is not a separate objective or a later project.
+
+**Activate → observe → tune → learn → delegate tuning.** Start with the smallest useful action we can safely authorize and verify. The Captain and supervising agent watch what actually happens, compare it with the intended result and the prior baseline, and tune the capability together. Preserve what changed, why, the evidence, and where the lesson applies. Check the next real outcome. Keep a change that helps; correct or reverse one that hurts.
+
+- **Self-improve:** Apply verified experience to the next relevant decision. Correct superseded advice. A stored note alone is not learning.
+- **Self-heal:** Detect a failed or uncertain effect, establish what already happened before retrying, and verify recovery. Stop and escalate when recovery is unsafe or the same fault persists.
+- **Self-optimize:** Reduce the time, money and human attention needed for a verified result. Faster activity or lower cost at the expense of correctness, safety or usefulness is not an improvement.
+
+Delegate a tuning decision to Lung only when we can explain when it helps, how to detect harm and when to stop or restore the previous behavior. Delegate that decision within explicit authority, not the power to expand authority, spending or access, weaken verification, or declare its own work accepted. If the evidence is inconclusive, keep the decision supervised.
+
+**One real path.** Do not build a parallel shadow capability or require a shadow phase. Proofs, tests and bounded rehearsals establish readiness; they do not stand in for use. Staging a real proposal for a required decision is useful work. Computing what we *would* have decided instead of making that decision is not delivery. If safe activation is blocked, name the blocker. Use existing evidence and recovery mechanisms; do not add a learning subsystem to every feature or invent work to keep one busy.
+
 ## Why this framing
 
 - **People and organizations as beneficiaries.** Software only counts when it improves real outcomes for the people and organizations using it - an operator, a Captain, or a downstream application.
