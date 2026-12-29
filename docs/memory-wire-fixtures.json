@@ -13,6 +13,31 @@
       {"patch":{"actual_rev":null},"expect":"malformed"}
     ]
   },
+  "authority_epoch_read": {
+    "status": "unsigned synthetic claims for review, not credentials or executable grants",
+    "protected": {"typ":"prospecta-authority+jwt","alg":"Ed25519","kid":"key-a"},
+    "claims": {
+      "iss":"issuer-a","aud":"store-a","jti":"example-a","iat":100,"nbf":100,"exp":200,
+      "agent_identity":"being-a","authenticated_actor":"being-a","speaker":"person-a",
+      "audience":"self:being-a","surface":"private-reflection","authority":"grant-a",
+      "bank":"private-a","operation":"epochs.get",
+      "target":{"agent_id":"being-a","session_id":"session-a","epoch_seq":0}
+    },
+    "cases": [
+      {"now":150,"valid_signature":true,"current_grant":true,"source_permits":true,"expect":"found"},
+      {"service_bearer_only":true,"expect":"denied"},
+      {"change":"different_agent_same_bank","expect":"denied"},
+      {"change":"different_session_same_sequence","expect":"denied"},
+      {"change":"same_speaker_group_audience","expect":"denied"},
+      {"change":"archive_automation_as_actor","expect":"denied"},
+      {"change":"docs.put_instead_of_epochs.get","expect":"denied"},
+      {"now":200,"expect":"denied"},
+      {"now":150,"current_grant":false,"expect":"denied"},
+      {"change":"issuer_key_revoked","expect":"denied"},
+      {"change":"current_policy_unavailable","expect":"unavailable"},
+      {"change":"source_withdrawn","expect":"not_found"}
+    ]
+  },
   "private_retrospection": {
     "cases": [
       {"source":"founding","audience":"self","use":"private_reflection","current_grant":true,"source_permits":true,"expect":"allow"},
