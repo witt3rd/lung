@@ -10,10 +10,8 @@ import LungSpec.ToolPorts
 Pure Lean 4.36.0 specification for integrating Lung with a memory provider's standalone
 Queryable Memory REST endpoints (`POST /epochs/put` and `POST /ghost-probe`):
 
-1. **Write-time Epoch Archival (`epochsOfJournal`, `epochPutRequestsOf`):**
-   Deterministically splits a session's journal entries on compaction/handoff boundaries into
-   orthogonal `(epoch_seq, turns)` pairs (0-compaction swarm transcript = 1 epoch `seq=0`;
-   k-compaction long-running session = `k+1` epochs `seq=0..k`). No LLM calls, no heuristics.
+1. **Write-time Epoch Archival:** `RoundArchive` projects completed chat events
+   into confined epochs using `EpochTurn`. No LLM calls, no heuristics.
 2. **Query-time `memory_probe` tool (`probePortM`):**
    Lets an active agent interrogate archived epochs via `POST /ghost-probe` using either
    Approach A (open-ended `query`) or Approach C (2-4 structured multiple-choice `questions`
@@ -49,96 +47,10 @@ def EpochTurn.toJson (t : EpochTurn) : Json :=
     ("turn_index", (t.turnIndex : Json))
   ]
 
-/-- Request payload for `POST /epochs/put` (carried through `MemoryWire.nativeMemoryCall` via `op = "epoch_put"`). -/
-structure EpochPutRequest where
-  bank       : String
-  agentId    : String
-  sessionId  : String
-  epochSeq   : Nat
-  rawWireUri : String
-  turns      : List EpochTurn
-  deriving DecidableEq, Repr
-
-def EpochPutRequest.toJson (r : EpochPutRequest) : Json :=
-  Json.mkObj [
-    ("op", "epoch_put"),
-    ("bank", .str r.bank),
-    ("agent_id", .str r.agentId),
-    ("session_id", .str r.sessionId),
-    ("epoch_seq", (r.epochSeq : Json)),
-    ("raw_wire_uri", .str r.rawWireUri),
-    ("turns", Json.arr (r.turns.map EpochTurn.toJson).toArray)
-  ]
-
 private def entryFieldStr (j : Json) (k : String) : Option String :=
   match j.getObjVal? k with
   | .ok (.str s) => if s != "" then some s else none
   | _ => none
-
-/-- Typed classification of a journal record for epoch splitting. -/
-inductive ClassifiedEntry where
-  | boundary
-  | turn (role content : String)
-  deriving DecidableEq, Repr
-
-/-- Classify a journal record `(kind, json)` as a compaction boundary, primary turn, or non-turn metadata. -/
-def classifyRecord (kind : String) (j : Json) : Option ClassifiedEntry :=
-  let k := if kind != "" then kind
-           else (entryFieldStr j "k").getD ((entryFieldStr j "kind").getD ((entryFieldStr j "type").getD ""))
-  if k == "handoff" || k == "compact" || k == "compaction" then
-    some .boundary
-  else if k == "user" || k == "deliver" || k == "commission" then
-    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map (.turn "user")
-  else if k == "assistant" || k == "reply" || k == "say" then
-    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map (.turn "assistant")
-  else if k == "tool" || k == "tool_result" then
-    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map (.turn "tool")
-  else
-    none
-
-/-- Pure structural epoch splitter over classified items:
-    splits on `.boundary` compaction entries and numbers turns within each epoch starting at 0. -/
-def splitClassifiedEpochs (items : List ClassifiedEntry) : List (Nat × List EpochTurn) :=
-  let rec go (rest : List ClassifiedEntry) (seq : Nat) (curRev : List EpochTurn) (accRev : List (Nat × List EpochTurn)) :
-      List (Nat × List EpochTurn) :=
-    match rest with
-    | [] =>
-      let finalAcc := if curRev.isEmpty then accRev else (seq, curRev.reverse) :: accRev
-      finalAcc.reverse
-    | .boundary :: tl =>
-      if curRev.isEmpty then
-        go tl seq [] accRev
-      else
-        go tl (seq + 1) [] ((seq, curRev.reverse) :: accRev)
-    | .turn role content :: tl =>
-      let t : EpochTurn := { role := role, content := content, turnIndex := curRev.length }
-      go tl seq (t :: curRev) accRev
-  go items 0 [] []
-
-/-- Extract orthogonal `(epoch_seq, turns)` pairs from a journal's entries. -/
-def epochsOfJournal (es : List LungSpec.Entry) : List (Nat × List EpochTurn) :=
-  let items := es.filterMap fun
-    | .record k body =>
-      match Json.parse body with
-      | .ok j => classifyRecord k j
-      | .error _ => if k == "handoff" || k == "compact" || k == "compaction" then some .boundary else none
-    | _ => none
-  splitClassifiedEpochs items
-
-/-- Build all `EpochPutRequest`s for a finished run's journal. Returns `[]` when bank is empty or no turns exist. -/
-def epochPutRequestsOf (bank agentId sessionId rawWireUri : String) (es : List LungSpec.Entry) : List EpochPutRequest :=
-  if bank == "" || agentId == "" || sessionId == "" then []
-  else
-    (epochsOfJournal es).map fun (seq, turns) =>
-      { bank := bank, agentId := agentId, sessionId := sessionId, epochSeq := seq, rawWireUri := rawWireUri, turns := turns }
-
-theorem splitClassifiedEpochs_nil : splitClassifiedEpochs [] = [] := rfl
-
-theorem epochsOfJournal_nil : epochsOfJournal [] = [] := rfl
-
-theorem epochPutRequestsOf_empty_bank (agentId sessionId uri : String) (es : List LungSpec.Entry) :
-    epochPutRequestsOf "" agentId sessionId uri es = [] := by
-  simp [epochPutRequestsOf]
 
 /-! ## 2. Query-time Ghost Probe (`POST /ghost-probe`) -/
 
@@ -434,18 +346,6 @@ theorem ambientProbeBank_none (mo : Moment) (msg : String) : ambientProbeBank no
 theorem ambientProbeBank_commission (w : Option Wiring) (msg : String) : ambientProbeBank w .commission msg = none := rfl
 
 /-! ## Non-vacuity witnesses (`decide +kernel`) -/
-
-example :
-    splitClassifiedEpochs [.turn "user" "hi", .turn "assistant" "hello"]
-      = [(0, [{ role := "user", content := "hi", turnIndex := 0 },
-              { role := "assistant", content := "hello", turnIndex := 1 }])] := by
-  decide +kernel
-
-example :
-    splitClassifiedEpochs [.turn "user" "a", .boundary, .turn "user" "b"]
-      = [(0, [{ role := "user", content := "a", turnIndex := 0 }]),
-         (1, [{ role := "user", content := "b", turnIndex := 0 }])] := by
-  decide +kernel
 
 example :
     renderGhostProbe { engine := "C", visibleEpochCount := 2, answers := [], clues := [], escalated := [], citations := [], degraded := true, reason := "feature_disabled" }

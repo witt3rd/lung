@@ -27,6 +27,7 @@ import LungSpec.MemoryPlan
 import LungSpec.MemoryTools
 import LungSpec.MemoryWiring
 import LungSpec.MemoryRetain
+import LungSpec.RoundArchive
 import LungSpec.MemoryRecallJudge
 import LungSpec.MemoryPromote
 import LungSpec.RecoverPlan
@@ -160,11 +161,7 @@ abbrev retainWith (w : Option LungSpec.MemoryWiring.Wiring) (ctx : Option (Strin
 def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (jpath : String) (ctx : Option (String × String)) (requireSig : Bool := true) : IO Unit :=
   LungSpec.CoreMainRead.ioRetainFront Lung.Interp.onlyIf (LungSpec.MemoryRetain.owesRetain w)
     (fun p req => do pure (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog p) (some p) (writer := false) (requireSig := req)).2)
-    (fun es hook => do
-      retainWith w ctx es (Lung.Interp.put env) (journalNote env.journal) hook
-      let sid := (← IO.getEnv LungSpec.MemoryRetain.runIdVar).getD jpath
-      let aid := (← IO.getEnv "LUNG_IDENTITY").getD sid
-      Lung.Memory.archiveEpochs Lung.Memory.http w aid sid jpath es (journalNote env.journal))
+    (fun es hook => retainWith w ctx es (Lung.Interp.put env) (journalNote env.journal) hook)
     env.persisted env.crashAfter Lung.Interp.die jpath requireSig
 
 /-- **The resend of a recovery of a finished run**: guarded by `resendOwed`, under `unfailing`. -/
@@ -477,6 +474,10 @@ private def mkHooksWithAcp (continueJournal : Option String)
     hydrateStaticFront
     hydrateDynamicFront
     (fun jr w es => Lung.Memory.resendDocWrites Lung.Memory.http w (append jr) es)
+    (fun jr path w chat signed prior => do
+      RoundArchive.prepare prior chat signed w (← IO.getEnv MemoryWiring.profileVar)
+        (do return (← openReadOnly path signed).toList) (append jr)
+        (Lung.Memory.connect Lung.Memory.http) IO.eprintln)
 
 private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :
     LungSpec.CoreMainRead.CoreMainHooks IO

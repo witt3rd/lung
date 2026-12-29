@@ -105,6 +105,11 @@ theorem confirmed_not_pending (es : List Entry) (rs : List Round) (r : Round) :
     r ∉ pending (es ++ [.record "archive.confirmed" (toString r.seq)]) rs := by
   simp [pending, List.filterMap_append]
 
+/-- 4.1.2: recording uncertainty never discharges an obligation or changes its payload. -/
+theorem pending_retry (es : List Entry) (rs : List Round) (seq : String) :
+    pending (es ++ [.record "archive.pending" seq]) rs = pending es rs := by
+  simp [pending, List.filterMap_append]
+
 inductive Phase where
   | fresh
   | resume (entries : List Entry)
@@ -122,12 +127,23 @@ example : aligned [] (some "new") = false := by decide
 
 /-- Only transport uncertainty is replayed, using the memory port's existing
 classification. Refused or malformed receipts never count as successful storage. -/
-def disposition (g : Grant) (r : Round) (cfg : MemoryPlan.Config) (response : Except String String) : String :=
+def disposition (g : Grant) (r : Round) (cfg : MemoryPlan.Config) (response : Except String (Option Json)) : String :=
   match response with
-  | .ok text => if ((Json.parse text).toOption.any (confirmed g r)) then "archive.confirmed" else "archive.refused"
+  | .ok receipt => if receipt.any (confirmed g r) then "archive.confirmed" else "archive.refused"
   | .error err => match MemoryRetain.delivery cfg (.error err) with
     | .error _ => "archive.pending"
     | .ok _ => "archive.refused"
+
+/-- Only a decoded matching storage receipt can be recorded as confirmation. -/
+theorem confirmation_requires_receipt (g : Grant) (r : Round) (cfg : MemoryPlan.Config)
+    (response : Except String (Option Json)) (h : disposition g r cfg response = "archive.confirmed") :
+    ∃ j, response = .ok (some j) ∧ confirmed g r j = true := by
+  cases response with
+  | error err => simp only [disposition] at h; split at h <;> contradiction
+  | ok receipt => cases receipt <;> simp [disposition] at h ⊢; exact h
+
+example : disposition ⟨"b","a","s","p"⟩ ⟨0,"q","a"⟩ ⟨true,false,["b"],none⟩
+    (.ok (some sample)) = "archive.confirmed" := by decide +kernel
 
 def checkpoint {m : Type → Type} [Monad m] (phase : Phase) (chat signed : Bool)
     (w : Option MemoryWiring.Wiring) (profile : Option String) (read : m (List Entry))
@@ -150,9 +166,22 @@ def checkpoint {m : Type → Type} [Monad m] (phase : Phase) (chat signed : Bool
     unless aligned es (some key) do return denied
     let post ← connect x.settings
     for r in pending es (rounds (ChatTrace.events es)) do
-      let outcome := disposition g r x.config (← post (request g r).compress)
+      let response ← post (request g r).compress
+      let outcome := disposition g r x.config (response.map fun text => (Json.parse text).toOption)
       append (.record outcome (toString r.seq))
       if outcome != "archive.confirmed" then warn s!"[memory] {outcome} epoch={r.seq}"
   return .ok ()
+
+/-- Capture one immutable grant for both sides of the turn. An unbound journal
+can continue without archival, but cannot acquire a grant after the fact. -/
+def prepare {m : Type → Type} [Monad m] (prior : Option (List Entry)) (chat signed : Bool)
+    (w : Option MemoryWiring.Wiring) (profile : Option String) (read : m (List Entry))
+    (append : Entry → m Unit) (connect : MemoryRun.Settings → m (MemoryRun.PostM m))
+    (warn : String → m Unit) : m (Except String (m Unit)) := do
+  let run := fun phase => checkpoint phase chat signed w profile read append connect warn
+  match ← run (prior.map Phase.resume |>.getD .fresh) with
+  | .error msg => return .error msg
+  | .ok () => return .ok (do
+      if let .error msg ← run .flush then warn msg)
 
 end LungSpec.RoundArchive

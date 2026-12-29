@@ -283,27 +283,6 @@ def probePortsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (append : Ent
       let conn := connectObserved tr x.config.zdr x.config.banks append x.settings
       #[ QueryableMemory.probePortM conn x.config append IO.eprintln ]
 
-/-- Archive orthogonal session epochs (`POST /epochs/put`) at the end of a run.
-    Best-effort & unfailing: never throws and never alters the run's outcome or exit code. -/
-def archiveEpochs (tr : Transport) (w : Option MemoryWiring.Wiring)
-    (agentId sessionId rawWireUri : String) (es : List Entry) (append : Entry → IO Unit) : IO Unit := do
-  match w with
-  | none => pure ()
-  | some x =>
-    match x.config.writeBank with
-    | none => pure ()
-    | some bank =>
-      if !x.config.on then pure ()
-      else
-        let reqs := QueryableMemory.epochPutRequestsOf bank agentId sessionId rawWireUri es
-        if reqs.isEmpty then pure ()
-        else
-          try
-            let post ← connectFor tr w append x.settings
-            for r in reqs do
-              let _ ← post r.toJson.compress
-          catch _ => pure ()
-
 /-- Pre-turn ambient Ghost Rehydration (`POST /ghost-probe`, Approach A).
     Returns `some fencedClues` only when the provider replies with non-degraded, non-empty clues;
     never throws and returns `none` on any failure or degraded response. -/

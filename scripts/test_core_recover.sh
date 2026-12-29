@@ -478,5 +478,26 @@ PY
   env_ timeout 60 .lake/build/bin/lung-agent --recover "$j" > "$T/out2" 2>&1 && grep -q 'settled as interrupted; none is run again. External effects are unknown' "$T/out2" && ran_case || fail "effect: $phase not settled"
   if [ "$phase" = before ]; then [ ! -e "$T/effect" ]; else [ "$(cat "$T/effect")" = x ]; fi && [ "$(calls)" = "$n" ] && ran_case || fail "effect: recovery changed recipient or called provider"
 done
+# The real chat journal, not synthetic user records. Only the first response is lost.
+docmock '{"replies":["answer one","answer two"],"memory":{"token":"mt","records":[],"epoch_receipts":[null,
+  {"outcome":"replayed","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question one\n[assistant#1] answer one"},
+  {"outcome":"created","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":1,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question two\n[assistant#1] answer two"}]}}'
+j="$T/chat-archive"
+prof=$(mem_profile "$port" | jq -c '.round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
+chat_archive() { wenv archive "$1" LUNG_NO_PYTHON=1 LUNG_JOURNAL="$j" timeout 60 .lake/build/bin/lung-agent chat "${@:2}" >"$T/out1" 2>&1; }
+chat_archive "$prof" 'question one' && jq -se 'any(.kind=="archive.pending") and all(.kind!="archive.confirmed")' "$j" >/dev/null && ran_case || fail 'lost archive acknowledgement not pending'
+for other in "$(jq -c '.round_archive.principal="other"' <<<"$prof")" "$(mem_profile "$port")"; do
+  rc=0; chat_archive "$other" --continue "$j" --message 'must not reach model' || rc=$?
+  [ "$rc" = 2 ] && ran_case || fail 'changed or removed archive grant allowed'
+done
+chat_archive "$prof" --recover "$j" && chat_archive "$prof" --recover "$j" && chat_archive "$prof" --continue "$j" --message 'question two' || fail 'archive replay/continuation'
+jq -se 'length==3 and .[0]==.[1] and .[2].epoch_seq==1 and all(.visibility_scope=="confined" and .acl_principals==["reader"] and (.turns|length)==2 and (.provenance_refs|length)==1 and (has("raw_wire_uri")|not))' "$T/held" >/dev/null && ran_case || fail 'archive replay changed scope, payload or count'
+jq -se '[.[]|select(.kind=="archive.confirmed")|.j]==["0","1"]' "$j" >/dev/null && [ ! -e "$T/bo/3.json" ] && ran_case || fail 'archive recovery repeated inference or acknowledgement'
+# A 200 with a different visibility is not a receipt for this round.
+docmock '{"replies":["answer"],"memory":{"token":"mt","epoch_receipts":[{"outcome":"created","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"shared","skeletal_text":"[user#0] question\n[assistant#1] answer"}]}}'
+prof=$(mem_profile "$port" | jq -c '.round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
+j="$T/chat-wrong-receipt"
+chat_archive "$prof" question && chat_archive "$prof" --recover "$j" || fail 'wrong receipt altered chat outcome'
+jq -se 'any(.kind=="archive.refused") and all(.kind!="archive.confirmed")' "$j" >/dev/null && [ "$(wc -l < "$T/held")" = 1 ] && ran_case || fail 'foreign receipt confirmed or retried'
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

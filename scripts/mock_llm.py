@@ -194,7 +194,16 @@ class H(BaseHTTPRequestHandler):
                         ms.append(m)
                 out = json.dumps({"status": "ok", "docs": ms, "retention": att})
         elif op == "epoch_put":
-            out = json.dumps({"status": "ok", "epoch_id": f"{req.get('session_id', 's')}:{req.get('epoch_seq', 0)}"})
+            if "epoch_receipts" in mem:
+                with open(HELD, "a") as f:
+                    print(json.dumps(req), file=f)
+                receipt = mem["epoch_receipts"].pop(0)
+                if receipt is None:
+                    self.close_connection = True  # lost acknowledgement
+                    return
+                out = json.dumps(receipt)
+            else:
+                out = json.dumps({"status": "ok", "epoch_id": f"{req.get('session_id', 's')}:{req.get('epoch_seq', 0)}"})
         elif op == "ghost_probe":
             out = json.dumps({"engine": req.get("engine", "A"), "visible_epoch_count": 0, "answers": [], "clues": [], "escalated": [], "citations": [], "degraded": False})
         elif op == "doc_history":
