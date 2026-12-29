@@ -145,6 +145,13 @@ theorem confirmation_requires_receipt (g : Grant) (r : Round) (cfg : MemoryPlan.
 example : disposition ⟨"b","a","s","p"⟩ ⟨0,"q","a"⟩ ⟨true,false,["b"],none⟩
     (.ok (some sample)) = "archive.confirmed" := by decide +kernel
 
+/-- Removing a story grant must not reopen the same journal with unrestricted
+writes, including replay. Preserve the original non-story binding. -/
+def scopeKey (g : Grant) (x : MemoryWiring.Wiring) : String :=
+  match x.stories with
+  | none => binding g x.settings
+  | some s => (Json.arr #[.str (binding g x.settings), toJson s.paths]).compress
+
 def checkpoint {m : Type → Type} [Monad m] (phase : Phase) (chat signed : Bool)
     (w : Option MemoryWiring.Wiring) (profile : Option String) (read : m (List Entry))
     (append : Entry → m Unit) (connect : MemoryRun.Settings → m (MemoryRun.PostM m))
@@ -157,11 +164,7 @@ def checkpoint {m : Type → Type} [Monad m] (phase : Phase) (chat signed : Bool
     return .ok ()
   let some x := w | return denied
   unless chat && signed do return denied
-  -- Removing a story grant must not reopen the same journal with unrestricted
-  -- document writes, including replay. Preserve the original non-story binding.
-  let key := match x.stories with
-    | none => binding g x.settings
-    | some s => (Json.arr #[.str (binding g x.settings), toJson s.paths]).compress
+  let key := scopeKey g x
   match phase with
   | .fresh => append (.record "archive.binding" key)
   | .resume es => unless aligned es (some key) do return denied
