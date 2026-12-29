@@ -54,7 +54,7 @@ def AuthVerb.word : AuthVerb → String
   | .login => "login" | .importPi => "import-pi" | .status => "status"
 
 /-- The commands that refuse a line they do not understand, each with its own usage text. -/
-inductive Usage | stop | auth | judge | route | chat | acp | messageFile
+inductive Usage | stop | auth | judge | route | chat | acp | messageFile | archiveBind
   deriving DecidableEq
 
 /-- **The names the question table has a row for**: `Questions.setNames`, the table's own list (`setNames_eq`), so the usage
@@ -89,6 +89,7 @@ def Usage.text : Usage → String
   | .chat => "usage: lung-agent chat-events JOURNAL [--after N]"
   | .acp => "usage: lung-agent --acp [--continue JOURNAL]"
   | .messageFile => "usage: lung-agent [chat] --message-file PATH|-"
+  | .archiveBind => "usage: lung-agent archive-bind JOURNAL REVIEWED_HEAD"
 
 /-- **`judge`'s refusal lists the table's sets and only them**: the `SET:` words are `setNames`, which is `Questions.set`'s
 rows (`verb_mem_iff`), so the usage text has no second copy of the table to fall out of step. -/
@@ -109,6 +110,7 @@ inductive Command
   | models
   | limits
   | verifyJournal (path : String)
+  | archiveBind (path head : String)
   | numbers (path : String)      -- `usage JOURNAL`: the per-call numbers of a journal (`LungSpec.CallNumbers`)
   | outcome (path : String)      -- `outcome JOURNAL`: the run's typed end, one JSON line (`LungSpec.Outcome.outcomeOf`); a journal with no outcome record says `none`
   | roundEnd (path : String)     -- `round-end JOURNAL`: the LAST round end's typed payload, one JSON line (`LungSpec.SessionRound.roundOutcomeOf`): what a harness reads a session's item from; a journal with no round end says `none`
@@ -132,7 +134,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "chat-events", "review", "close", "--continue", "--message-file", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--acp", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "archive-bind", "usage", "outcome", "round-end", "chat-events", "review", "close", "--continue", "--message-file", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--acp", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -187,6 +189,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "models" => .models
   | "limits" => .limits
   | "verify-journal" => .verifyJournal (r.getD 0 defaultJournal)
+  | "archive-bind" => match r with | [p, head] => .archiveBind p head | _ => .usage .archiveBind
   | "usage" => .numbers (r.getD 0 defaultJournal)
   | "outcome" => .outcome (r.getD 0 defaultJournal)
   | "round-end" => .roundEnd (r.getD 0 defaultJournal)
@@ -467,6 +470,7 @@ def Command.render : Command → List String
   | .models => ["models"]
   | .limits => ["limits"]
   | .verifyJournal p => ["verify-journal", p]
+  | .archiveBind p h => ["archive-bind", p, h]
   | .numbers p => ["usage", p]
   | .outcome p => ["outcome", p]
   | .roundEnd p => ["round-end", p]
@@ -494,6 +498,7 @@ def Command.render : Command → List String
   | .usage .chat => ["chat-events", "a", "b", "c"]
   | .usage .acp => ["--acp", "--bad"]
   | .usage .messageFile => ["--message-file"]
+  | .usage .archiveBind => ["archive-bind"]
 
 /-- The commands whose rendering is read back as themselves: a run whose prompt is not a verb (it would be read as that verb). Every other command is canonical as it stands. -/
 def Command.Canonical : Command → Prop
@@ -515,6 +520,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | models => rfl
   | limits => rfl
   | verifyJournal p => rfl
+  | archiveBind p head => rfl
   | numbers p => rfl
   | outcome p => rfl
   | roundEnd p => rfl

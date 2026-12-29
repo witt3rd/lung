@@ -493,6 +493,30 @@ done
 chat_archive "$prof" --recover "$j" && chat_archive "$prof" --recover "$j" && chat_archive "$prof" --continue "$j" --message 'question two' || fail 'archive replay/continuation'
 jq -se 'length==3 and .[0]==.[1] and .[2].epoch_seq==1 and all(.visibility_scope=="confined" and .acl_principals==["reader"] and (.turns|length)==2 and (.provenance_refs|length)==1 and (has("raw_wire_uri")|not))' "$T/held" >/dev/null && ran_case || fail 'archive replay changed scope, payload or count'
 jq -se '[.[]|select(.kind=="archive.confirmed")|.j]==["0","1"]' "$j" >/dev/null && [ ! -e "$T/bo/3.json" ] && ran_case || fail 'archive recovery repeated inference or acknowledgement'
+# Forward handoff: preserve an unbound signed conversation. The new archive
+# must start at the marker, not at the first delivery in the chat journal.
+docmock '{"replies":["old answer","new answer"],"memory":{"token":"mt","records":[],"epoch_receipts":[null]}}'
+j="$T/pre-grant"
+chat_archive "$(mem_profile "$port")" 'old question' || fail 'pre-grant conversation'
+cp "$j" "$T/prior"; cp "$j.sig" "$T/prior.sig"
+head_id=$(jq -er .head "$j.sig")
+forward=$(mem_profile "$port" | jq -c --arg h "$head_id" '.story_paths=[] | .round_archive={bank:"b1",agent_id:"a",principal:"reader",session_id:("forward-"+$h)}')
+bind_chat() { wenv archive "$1" timeout 60 .lake/build/bin/lung-agent "${@:2}" >"$T/out1" 2>&1; }
+rc=0; bind_chat "$forward" --no-sig archive-bind "$j" "$head_id" || rc=$?
+[ "$rc" = 2 ] && cmp "$j" "$T/prior" && ran_case || fail 'unsigned handoff allowed'
+rc=0; bind_chat "$(jq -c '.round_archive.session_id="forward-stale"' <<<"$forward")" archive-bind "$j" stale || rc=$?
+[ "$rc" = 2 ] && cmp "$j" "$T/prior" && cmp "$j.sig" "$T/prior.sig" && ran_case || fail 'stale handoff altered journal'
+printf 'partial' >> "$j"
+rc=0; bind_chat "$forward" archive-bind "$j" "$head_id" || rc=$?
+[ "$rc" = 2 ] && [ "$(tail -c 7 "$j")" = partial ] && cmp "$j.sig" "$T/prior.sig" && ran_case || fail 'handoff repaired torn history'
+cp "$T/prior" "$j"
+bind_chat "$forward" archive-bind "$j" "$head_id" && [ "$(recs "$j" archive.binding)" = 1 ] && [ ! -e "$T/held" ] && [ ! -e "$T/bo/2.json" ] && ran_case || fail 'handoff did not bind offline'
+rc=0; bind_chat "$forward" archive-bind "$j" "$head_id" || rc=$?
+[ "$rc" = 2 ] && [ "$(recs "$j" archive.binding)" = 1 ] && ran_case || fail 'repeated handoff'
+chat_archive "$forward" --continue "$j" --message 'new question' || fail 'adopted continuation'
+cmp -n "$(wc -c < "$T/prior")" "$T/prior" "$j" && bind_chat "$forward" verify-journal "$j" && ran_case || fail 'history or signature changed'
+jq -e '.messages | tostring | contains("old answer")' "$T/bo/2.json" >/dev/null && ran_case || fail 'prior context lost'
+jq -se --arg id "forward-$head_id" 'length==1 and .[0].session_id==$id and .[0].epoch_seq==0 and [.[0].turns[].content]==["new question","new answer"]' "$T/held" >/dev/null && ran_case || fail 'prior history exported or new round missing'
 # A 200 with a different visibility is not a receipt for this round.
 docmock '{"replies":["answer"],"memory":{"token":"mt","epoch_receipts":[{"outcome":"created","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"shared","skeletal_text":"[user#0] question\n[assistant#1] answer"}]}}'
 prof=$(mem_profile "$port" | jq -c '.round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')

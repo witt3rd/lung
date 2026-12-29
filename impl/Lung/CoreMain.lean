@@ -28,6 +28,7 @@ import LungSpec.MemoryTools
 import LungSpec.MemoryWiring
 import LungSpec.MemoryRetain
 import LungSpec.RoundArchive
+import LungSpec.ArchiveHandoff
 import LungSpec.MemoryRecallJudge
 import LungSpec.MemoryPromote
 import LungSpec.RecoverPlan
@@ -399,6 +400,25 @@ private def runAcpServer (continueJournal : Option String := none) : IO UInt32 :
     }
   Lung.AcpPort.serveStdio handlers
 
+/-- Offline handoff. Hold the file fence across read-only signature and tail
+inspection, grant validation and the single durable append. No model or provider. -/
+private def bindArchive (path expected : String) : IO Bool := do
+  let .ok (some w) ← memoryWiring | return false
+  let profile ← IO.getEnv MemoryWiring.profileVar
+  let raw ← Lung.Jnl.fileLogFenced path
+  raw.acquire
+  try
+    let mac := VbmJournal.macReal (Lung.Jnl.asciiOf (← Lung.Sign.keyFor none))
+    ArchiveHandoff.bindM expected (some w) profile
+      (Lung.Jnl.run (VbmJournal.readSigned Lung.Jnl.params mac raw.sh))
+      (fun head marker => do
+        -- The writer shares the already-held fence. Never reset the journal.
+        let (jr, _) ← Lung.Jnl.Journal.open { raw with acquire := pure () } (some path)
+        unless (← Lung.Jnl.Journal.head jr) == head do return false
+        Lung.Jnl.Journal.append jr marker
+        return true)
+  finally raw.release
+
 private def mkHooksWithAcp (continueJournal : Option String)
     (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :
     LungSpec.CoreMainRead.CoreMainHooks IO
@@ -475,9 +495,12 @@ private def mkHooksWithAcp (continueJournal : Option String)
     hydrateDynamicFront
     (fun jr w es => Lung.Memory.resendDocWrites Lung.Memory.http w (append jr) es)
     (fun jr path w chat signed prior => do
-      RoundArchive.prepare prior chat signed w (← IO.getEnv MemoryWiring.profileVar)
-        (do return (← openReadOnly path signed).toList) (append jr)
+      let profile ← IO.getEnv MemoryWiring.profileVar
+      let project := ArchiveHandoff.project w profile
+      RoundArchive.prepare (prior.map project) chat signed w profile
+        (do return project (← openReadOnly path signed).toList) (append jr)
         (Lung.Memory.connect Lung.Memory.http) IO.eprintln)
+    bindArchive
 
 private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :
     LungSpec.CoreMainRead.CoreMainHooks IO

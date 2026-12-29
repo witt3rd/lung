@@ -379,6 +379,7 @@ structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef 
   resendEnded      : String → Option Wiring → List Entry → Bool → m Unit
   registerInstance : Option String → String → Option String → m Unit
   runVerify        : String → m UInt32
+  bindArchive      : String → String → m Bool
   runUsage         : String → Bool → m UInt32
   runOutcome       : String → Bool → m UInt32
   runRoundEnd      : String → Bool → m UInt32
@@ -615,6 +616,12 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
     match ← h.resolveLimits base key route none with
     | .ok l => out := CliPlan.limitsSay route.model route.copilot.isSome base l.describe
     | .error line => out := refusalOut line
+  if let some (path, head) := p.archiveBind then
+    if requireSig then
+      if ← h.bindArchive path head then
+        h.println "archive bound for future rounds only"
+        return 0
+    return ← emitM h.println h.eprintln (refusalOut "archive handoff refused")
   if let some path := p.verify then return ← h.runVerify path
   if let some path := p.numbers then return ← h.runUsage path requireSig
   if let some path := p.outcome then return ← h.runOutcome path requireSig
@@ -801,6 +808,7 @@ private def sampleCoreMainHooks
     resendEnded := fun _ _ _ _ => ()
     registerInstance := fun _ _ _ => ()
     runVerify := fun _ => 0
+    bindArchive := fun _ _ => false
     runUsage := fun _ _ => 0
     runOutcome := fun _ _ => 0
     runRoundEnd := fun _ _ => 0
@@ -1027,7 +1035,8 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
     (hydrateDynamic : Env → Option Wiring → (String → m (Option String)) → Bool → Nat → m (Option (SEvent × Option String)) := fun _ _ _ _ _ => pure none)
     (resendDocWrites : Jr → Option Wiring → List Entry → m Unit := fun _ _ _ => pure ())
     (archive : Jr → String → Option Wiring → Bool → Bool → Option (List Entry) → m (Except String (m Unit)) :=
-      fun _ _ _ _ _ _ => pure (.ok (pure ()))) :
+      fun _ _ _ _ _ _ => pure (.ok (pure ())))
+    (bindArchive : String → String → m Bool := fun _ _ => pure false) :
     CoreMainHooks m Wiring Jr Vars Setup Env ReportRef where
   println := println
   eprintln := eprintln
@@ -1081,6 +1090,7 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
     let k ← thisKind
     registerInst home (Mesh.indexName instOpt k.name) jpath (Instances.inboxOf inboxOpt jpath)
   runVerify := runVerify
+  bindArchive := bindArchive
   runUsage := runUsage
   runOutcome := runOutcome
   runRoundEnd := runRoundEnd
@@ -1790,7 +1800,8 @@ def ioCoreMainHooks
     (hydrateDynamic : Env → Option Wiring → (String → IO (Option String)) → Bool → Nat → IO (Option (SEvent × Option String)) := fun _ _ _ _ _ => pure none)
     (resendDocWrites : Jr → Option Wiring → List Entry → IO Unit := fun _ _ _ => pure ())
     (archive : Jr → String → Option Wiring → Bool → Bool → Option (List Entry) → IO (Except String (IO Unit)) :=
-      fun _ _ _ _ _ _ => pure (.ok (pure ()))) :
+      fun _ _ _ _ _ _ => pure (.ok (pure ())))
+    (bindArchive : String → String → IO Bool := fun _ _ => pure false) :
     CoreMainHooks IO Wiring Jr Vars Setup Env (IO.Ref (Option String)) :=
   mkCoreMainHooks
     IO.println IO.eprintln (fun k => (IO.getEnv k : IO (Option String))) ioReadWhole
@@ -1811,7 +1822,7 @@ def ioCoreMainHooks
     runJudge runRoute lsRows retireInst stopInst stopAllInst
     (@watchM IO _ listInstances (@ioReadJournal openReadOnly))
     runLogin runImportPi loadCopilot loginToString runAcp
-    docHydrationActive hydrateStatic hydrateDynamic resendDocWrites archive
+    docHydrationActive hydrateStatic hydrateDynamic resendDocWrites archive bindArchive
 
 /-- Run `lung-agent ARGS` in `IO` via `runH` and `finally leaving.set true`. -/
 def ioMain {Wiring Jr Vars Setup Env ReportRef : Type}
