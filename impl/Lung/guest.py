@@ -203,11 +203,16 @@ def recall(handle: int, offset: int = 1, limit: int | None = None) -> str:
     return read(str(p), offset, limit)
 
 
+def _read_lines(path: str, offset: int = 1, limit: int | None = None) -> str:
+    body = _lines(path, offset, limit)
+    return _nested(path) + body
+
+
 def _read_item(item: Any) -> str:
     """One `read_many` item: a path (the whole file) or a (path, start, end) range of 1-based lines, both ends included. Anything
     else is an error line for THAT item. The only parsing is of the path and the line numbers the caller states."""
     if not isinstance(item, (tuple, list)):
-        return _lines(os.fspath(item))
+        return _read_lines(os.fspath(item))
     if len(item) not in (2, 3):
         return f"[read_many: {item!r} is not (path, start, end)]"
     path, start = item[0], item[1]
@@ -217,10 +222,10 @@ def _read_item(item: Any) -> str:
     if not isinstance(start, int) or isinstance(start, bool) or (end is not None and (not isinstance(end, int) or isinstance(end, bool))):
         return f"[read_many: {os.fspath(path)}: {start!r}..{end!r} is not a line range]"
     if end is None:
-        return _lines(os.fspath(path), start)
+        return _read_lines(os.fspath(path), start)
     if end < start:
         return f"[read_many: {os.fspath(path)}: the range {start}..{end} ends before it starts]"
-    return _lines(os.fspath(path), start, end - start + 1)
+    return _read_lines(os.fspath(path), start, end - start + 1)
 
 
 def _item_head(item: Any) -> str:

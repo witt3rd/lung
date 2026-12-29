@@ -66,11 +66,40 @@ for src, in [("spec/LungSpec/NativeTools.lean",), ("spec/LungSpec/Preamble.lean"
 # A bad ripgrep pattern is an error, not a miss. Keep the other parallel results.
 results = strike("[(r['ok'], r['out']) for r in par([('rg', 'alpha', 'a.txt', {'literal': True}), ('rg', 'absent', 'a.txt'), ('rg', '[', 'a.txt'), ('grep', '[', 'a.txt')])]")
 check('ripgrep hit, miss and errors', results, [[True,'1:alpha\n'],[True,'(no matches)'],[False,''],[False,'']])
+# nested AGENTS.md: read_many on full paths and valid line ranges shows nested guidance once, shares once-only state with read,
+# and isolates failures so a missing file does not consume the notice for a later valid file in the same subtree
+sub1 = ws / "sub1"
+sub2 = ws / "sub2"
+sub3 = ws / "sub3"
+sub4 = ws / "sub4"
+for d, text in [(sub1, "S1"), (sub2, "S2"), (sub3, "S3"), (sub4, "S4")]:
+    d.mkdir()
+    (d / "AGENTS.md").write_text(f"Rule {text}\n")
+(sub1 / "full.txt").write_text("f1\nf2\n")
+(sub2 / "rng.txt").write_text("r1\nr2\nr3\n")
+(sub3 / "valid.txt").write_text("v1\n")
+(sub4 / "first.txt").write_text("x1\n")
+(sub4 / "second.txt").write_text("x2\n")
+# 1) missing file then valid file in sub3: failure must not consume the once-only notice
+sub3_res = strike("read_many([%r, %r])" % (str(sub3 / "missing.txt"), str(sub3 / "valid.txt")))
+check("missing file does not consume nested AGENTS.md", (sub3_res.count("Rule S3"), "cannot read it" in sub3_res, "v1" in sub3_res), (1, True, True))
+# 2) full path then second access via read: notice shown once on read_many, not repeated on read
+sub1_many = strike("read_many([%r])" % str(sub1 / "full.txt"))
+sub1_read = strike("read(%r)" % str(sub1 / "full.txt"))
+check("read_many full path shows nested AGENTS.md once and shares state with read", (sub1_many.count("Rule S1"), sub1_read.count("Rule S1")), (1, 0))
+# 3) valid line range: notice shown once, range boundaries preserved
+sub2_rng = strike("read_many([(%r, 2, 3)])" % str(sub2 / "rng.txt"))
+sub2_again = strike("read_many([(%r, 1, 1)])" % str(sub2 / "rng.txt"))
+check("read_many line range shows nested AGENTS.md once and keeps range", (sub2_rng.count("Rule S2"), "r2" in sub2_rng, "r1" in sub2_rng, sub2_again.count("Rule S2")), (1, True, False, 0))
+# 4) read first, then read_many in same subtree: read_many does not repeat notice
+sub4_read = strike("read(%r)" % str(sub4 / "first.txt"))
+sub4_many = strike("read_many([%r])" % str(sub4 / "second.txt"))
+check("read consumes nested AGENTS.md before read_many", (sub4_read.count("Rule S4"), sub4_many.count("Rule S4")), (1, 0))
 # par carries read_many (one call, several files, concurrently)
 guest.stdin.write(json.dumps({"id": "par", "op": "strike", "code": "sum(1 for r in par([('read_many', [%r, %r]), ('read', %r)]) if r['ok'])" % (a, b, str(long))}) + "\n"); guest.stdin.flush()
 check("par runs read_many", json.loads(guest.stdout.readline())["value"], 2)
 guest.stdin.write(json.dumps({"id": "end", "op": "shutdown"}) + "\n"); guest.stdin.flush(); guest.wait(timeout=30)
 PY
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do ran_case; done   # the 21 checks the Python above makes, all reached (a failed one exits the script before this line)
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do ran_case; done   # the 25 checks the Python above makes, all reached (a failed one exits the script before this line)
 ran_done test_read_many
 echo "read_many: many files in one call in order, ranges, a bad path is its own error line; read and recall return the whole text with no page limit: ok"
