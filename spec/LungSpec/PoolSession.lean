@@ -1,5 +1,6 @@
 import LungSpec.Outcome
 import LungSpec.SessionRound
+import LungSpec.DispatchRunRead
 /-! # PoolSession: a task's repair rounds as ONE session (decision 0030, the pool's step 2)
 
 A task runs in rounds: the worker's round, then — when the lander refuses, the finish check fails or the change conflicts with
@@ -68,6 +69,38 @@ def closeJson (o : VbmWork.Outcome) : String := o.toJson.compress
 /-- **The JSON handed to `close` is the outcome's own**, `Outcome.toJson`'s compressed form and nothing else: no sentence of the
 harness's is ever the run end's data. -/
 theorem closeJson_eq (o : VbmWork.Outcome) : closeJson o = o.toJson.compress := rfl
+
+/-- `pool/README.md`, session rounds: “when the item reaches its terminal state the harness
+writes the run's end ONCE”. Use the final dispatcher report, not the last agent round or
+an inference from a commit. The dispatcher carries `citations`, the journal `evidence`.
+Only a session awaiting closure may accept this record. This is not recipient acceptance. -/
+def terminalRecord (log : List Entry) (report : Option LeanJson.Compat.Json) : Option Entry := do
+  let r ← (DispatchRunRead.reportOf (← report)).toOption
+  guard (r.outcome.ok && Session.phase log == .roundEnded && (Outcome.outcomeOf log).isNone)
+  return Outcome.record r.outcome
+
+/-- A write always carries exactly the reported outcome, including citations. A missing
+report, ongoing round or previously closed journal cannot produce a write. -/
+theorem terminalRecord_origin (es : List Entry) (j : Option LeanJson.Compat.Json) (e : Entry)
+    (h : terminalRecord es j = some e) :
+    ∃ r, (j.bind fun raw => (DispatchRunRead.reportOf raw).toOption) = some r ∧
+      Session.phase es = .roundEnded ∧ Outcome.outcomeOf es = none ∧ e = Outcome.record r.outcome := by
+  cases j with
+  | none => simp [terminalRecord] at h
+  | some raw =>
+    cases hr : (DispatchRunRead.reportOf raw).toOption with
+    | none => simp [terminalRecord, hr] at h
+    | some r =>
+      refine ⟨r, hr, ?_⟩
+      simp [terminalRecord, hr, Option.bind_eq_some_iff, guard] at h
+      grind
+
+private def finishedRound := [Session.roundRecord (.done [])]
+private def refused := VbmWork.Outcome.blocked .runFailed "validation failed" [⟨"call", "span"⟩]
+private def refusedReport := some (DispatchRunRead.reportJson ⟨refused, none⟩)
+example : terminalRecord finishedRound refusedReport = some (Outcome.record refused) := by rfl
+example : terminalRecord [] refusedReport = none := by rfl
+example : terminalRecord finishedRound none = none := rfl
 
 /-! ## One session's rounds -/
 
