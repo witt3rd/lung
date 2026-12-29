@@ -615,5 +615,22 @@ for season in spring autumn; do
 done
 jq -se 'map(.messages|tostring) | (.[0]|contains("self/origin_session.md")|not) and (.[1]|contains("self/origin_session.md")) and (.[1]|contains("FOUNDING_EXCHANGE")|not) and (.[2]|contains("FOUNDING_EXCHANGE")) and (.[3]|contains("FOUNDING_EXCHANGE")|not)' "$T/bo/"{3,4,5,6}.json >/dev/null && ran_case || fail 'historical document not discovered and read on demand'
 [ "$(count '^memory epoch_')" = 0 ] && [ "$(count '^memory doc_put')" = 0 ] && ran_case || fail 'historical reflection contacted archive or wrote documents'
+# A burst is one opportunity to reflect, including every confirmed exchange.
+docmock "$(python3 - <<'PY'
+import hashlib,json
+receipts=[]; replies=[]
+for n,q in enumerate(['EARLY','LATER']):
+    src=json.dumps(['b1','a','s',str(n),q,'ack'],separators=(',',':')).encode()
+    epoch=dict(bank_id='b1',agent_id='a',session_id='s',epoch_seq=n,standing='active',visibility_scope='confined',acl_principals=['reader'],provenance_refs=[dict(source_key=hashlib.sha256(src).hexdigest())],skeletal_text=f'[user#0] {q}\n[assistant#1] ack')
+    receipts.append(dict(epoch,outcome='created')); replies.append(dict(outcome='found',epoch=epoch))
+print(json.dumps(dict(memory=dict(token='mt',docs=[dict(bank='b1',path='story',content='now')],epoch_receipts=receipts,epoch_read=dict(acl=dict(principal='reader',authorized_scopes=[],allow_shared=False),reply=replies)),replies=['ack','ack','considered','reread'])))
+PY
+)"
+j="$T/burst"
+prof=$(mem_profile "$port" | jq -c '.dynamic_docs=["story"] | .story_paths=[] | .round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
+chat_archive "$prof" EARLY && chat_archive "$prof" --continue "$j" --message LATER && reflect "$prof" "$j" || fail 'burst reflection failed'
+jq -e '.messages|tostring|contains("EARLY") and contains("LATER")' "$T/bo/3.json" >/dev/null && [ "$(recs "$j" reflection.started)" = 1 ] && ran_case || fail 'burst lost a turn or split the reservation'
+reflect "$prof" "$j" && [ ! -e "$T/bo/4.json" ] && [ "$(count '^memory epoch_get')" = 2 ] && ran_case || fail 'burst repeated on idle wake'
+reflect "$prof" "$j" --revisit 1 && jq -e '.messages|tostring|contains("LATER") and (contains("EARLY")|not)' "$T/bo/4.json" >/dev/null && ran_case || fail 'explicit revisit widened'
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

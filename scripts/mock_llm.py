@@ -200,7 +200,10 @@ class H(BaseHTTPRequestHandler):
             if "epoch_read" not in mem or req.get("acl") != mem["epoch_read"]["acl"]:
                 status, out = 404, json.dumps({"outcome": "not_found"})
             else:
-                out = json.dumps(mem["epoch_read"]["reply"])
+                reply = mem["epoch_read"]["reply"]
+                if isinstance(reply, list):
+                    reply = reply[req["epoch_seq"]]
+                out = json.dumps(reply)
         elif op == "epoch_put":
             if "epoch_receipts" in mem:
                 with open(HELD, "a") as f:
