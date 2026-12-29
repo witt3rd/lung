@@ -435,6 +435,8 @@ job_env() {
 job_env .lake/build/bin/lung-serve @db pool 120 30 > "$T/serve.out" 2> "$T/err" || fail 'job failed'
 sha=$(git -C "$T/clone" rev-parse refs/heads/verified/agent/outside) || { head -c 900 "$T/kept/outside/agent.out" >&2; fail 'no recipient commit'; }
 [ "$(git -C "$T/clone" show "$sha:result")" = confirmed ] && jq -e --arg sha "$sha" '.landed==$sha and .commit==$sha' "$T/kept/outside/orch-report.json" >/dev/null && ran_case || fail 'recipient mismatch'
+jq -se '[.[] | select(.kind=="roundEnd" or .kind=="outcome") | [.kind,(.j|fromjson|.outcome)]] == [["roundEnd","done"],["outcome","done"]]' \
+  "$T/kept/outside/journals/task-outside.journal" >/dev/null && ran_case || fail 'worker did not close the archived round exactly once'
 # Provider fixture charges floor(request characters / 3) input tokens per
 # streamed tool call, no text output, at one dollar per million tokens.
 jq -se 'length==2 and all(.model=="mock")' "$T/requests"/*.json >/dev/null && ran_case || fail 'wrong provider requests'

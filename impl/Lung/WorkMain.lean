@@ -8,6 +8,8 @@ import LungSpec.WorkPlan
 import LungSpec.WorkLaunch
 import LungSpec.LaunchRoute
 import LungSpec.WorkOutcome
+import LungSpec.PoolSession
+import Lung.Jnl
 import LungSpec.WorkEnd
 import LungSpec.WorkRun
 import LungSpec.WorkSteps
@@ -527,6 +529,18 @@ def run (c : Ctx) : IO UInt32 := do
         match ← Lung.ScopePreflight.revokeKey ep tok rev with
         | .ok () => pure ()
         | .error e => say c s!"broker revoke failed for {c.id}: {e}"
+    -- The orchestrator is finished and the last round cannot be resumed. Read and
+    -- append under one fence, before keepEvidence copies the journal and retires
+    -- the signing home. Never turn an evidence failure into a retry of a push.
+    if ← exists? journal then
+      try
+        let raw ← Lung.Jnl.fileLogFenced journal
+        let (jr, entries) ← Lung.Jnl.Journal.open raw (some journal) (keyHome := some (scratch ++ "/home"))
+        try
+          if let some terminal := PoolSession.terminalRecord entries.toList report then
+            Lung.Jnl.Journal.append jr terminal
+        finally Lung.Jnl.Journal.release jr
+      catch e => say c s!"{c.id}: session closure unconfirmed: {e}"
     -- the telemetry of the orchestration (`LungSpec.TelemetryLifecycle`): the journal's projection, then the end's own events
     Lung.TelemetrySpool.emitJournal c.spool rte.model t1 journal
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)

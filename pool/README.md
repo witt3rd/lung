@@ -208,8 +208,10 @@ agent instance, one shared `steer`. The lease is pgmq's visibility timeout (no r
   (`LungSpec.PoolSession.wholeFailure`): nothing is grepped, cut or summarised, because the file is handed over as it was written
   (a long text is admitted as a pointer by the store, `docs/limits.md`). No digest of earlier rounds is sent: the session is the
   history (the old `rounds.txt` digest stays empty under the key). The journal is ONE file for the task (`task-<item>.journal`: no
-  `.rN` renaming), and when the item reaches its terminal state the harness writes the run's end ONCE with
-  `lung-agent close JOURNAL --outcome-file PATH` — the same home the agent ran under, so the journal's signature reads. The item's
+  `.rN` renaming). Before archiving, `lung-work` opens the signed journal under a writer fence with the run's own key home.
+  `PoolSession.terminalRecord` translates the final typed dispatcher report (including citations) into one run end only at a
+  round boundary. Missing or malformed reports never close a run. A journal failure cannot undo or repeat publication.
+  This closes the local session, not beneficiary acceptance or memory promotion. The item's
   outcome is read from the payload of its **last round end**: `lung-agent round-end JOURNAL` prints it (the reader is
   `LungSpec.SessionRound.roundOutcomeOf`, the same `Outcome.decode` `outcome` uses; `{"outcome":"none"}` when a journal holds no round
   end), and the worker reads the round end BEFORE it closes the run (so the round whose outcome decided the item is the one
