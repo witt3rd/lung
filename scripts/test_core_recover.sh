@@ -499,5 +499,39 @@ prof=$(mem_profile "$port" | jq -c '.round_archive={bank:"b1",agent_id:"a",sessi
 j="$T/chat-wrong-receipt"
 chat_archive "$prof" question && chat_archive "$prof" --recover "$j" || fail 'wrong receipt altered chat outcome'
 jq -se 'any(.kind=="archive.refused") and all(.kind!="archive.confirmed")' "$j" >/dev/null && [ "$(wc -l < "$T/held")" = 1 ] && ran_case || fail 'foreign receipt confirmed or retried'
+# Two sessions on one narrative bank. A stale update must not overwrite the
+# earlier observation. Only the explicitly reconciled revision may follow it.
+docmock '{"memory":{"token":"mt","docs":[{"bank":"b1","path":"trip","content":"bags"},{"bank":"b1","path":"repair","content":"noon"}]},"replies":[
+  {"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"trip","expected_version":1,"author":"not-the-writer","content":"departure possible"}}]},"first",
+  {"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"trip","content":"blind"}}]},
+  {"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"repair","expected_version":1,"content":"cancelled"}}]},
+  {"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"trip","expected_version":1,"content":"stale"}}]},
+  {"tool_calls":[{"name":"doc_read","arguments":{"bank":"b1","path":"trip"}}]},
+  {"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"trip","expected_version":2,"content":"bags for donation; postponed"}}]},"second","resumed"]}'
+story=$(mem_profile "$port" | jq -c '.dynamic_docs=["trip","repair"] | .story_paths=["trip"] | .round_archive={bank:"b1",agent_id:"one",session_id:"a",principal:"family"}')
+j="$T/first-story"; chat_archive "$story" first || fail 'first story writer'
+j="$T/second-story"; chat_archive "$(jq -c '.round_archive.session_id="b"' <<<"$story")" second || fail 'second story writer'
+j="$T/first-story"; rc=0; chat_archive "$(jq -c 'del(.story_paths)' <<<"$story")" --continue "$j" --message bypass || rc=$?
+[ "$rc" = 2 ] && ran_case || fail 'removing story scope reopened the journal'
+chat_archive "$story" --continue "$j" --message resume || fail 'story continuation'
+[ "$(count '^memory doc_put b1$')" = 3 ] && [ "$(count '^doc_held b1 trip ' )" = 2 ] && ran_case || fail 'blind, foreign or stale update committed'
+jq -e '.messages[-1].content | contains("doc_write conflict: expected 1, got 2")' "$T/bo/6.json" >/dev/null && ran_case || fail 'native conflict lost revisions'
+jq -e '.messages[-1].content | contains("departure possible") and contains("author=one")' "$T/bo/7.json" >/dev/null && ran_case || fail 'reread lost attribution'
+jq -e '[.messages[].content|strings]|join(" ")|contains("bags for donation; postponed") and contains("noon")' "$T/bo/9.json" >/dev/null && ran_case || fail 'resumed conversation lost a story'
+# Stop a story writer after intent, before POST. Neither changing nor dropping
+# the grant can replay that intent. The original grant sends it exactly once.
+nb=$(awk '/"kind":"doc.write"/{exit} /"k":"ev"/{c++} END{print c+0}' "$j")
+docmock '{"memory":{"token":"mt","docs":[{"bank":"b1","path":"trip","content":"bags"},{"bank":"b1","path":"repair","content":"noon"}]},"replies":[{"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"trip","expected_version":1,"content":"departure possible"}}]}]}'
+story=$(jq -c --arg url "http://127.0.0.1:$port/memory" '.memory_url=$url' <<<"$story")
+j="$T/interrupted-story"
+chat_archive "$story" --test-crash-after $((nb + 1)) first && fail 'story interruption missing'
+[ "$(recs "$j" doc.write)" = 1 ] && [ "$(count '^memory doc_put')" = 0 ] && ran_case || fail 'story not interrupted before write'
+for other in "$(jq -c '.story_paths=[]' <<<"$story")" "$(jq -c 'del(.story_paths)' <<<"$story")"; do
+  rc=0; chat_archive "$other" --recover "$j" || rc=$?
+  [ "$rc" = 2 ] && [ "$(count '^memory doc_put')" = 0 ] && ran_case || fail 'grant change allowed replay'
+done
+chat_archive "$story" --recover "$j" || :
+chat_archive "$story" --recover "$j" || :
+[ "$(count '^memory doc_put')" = 1 ] && [ "$(recs "$j" doc.written)" = 1 ] && ran_case || fail 'story recovery lost or repeated write'
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

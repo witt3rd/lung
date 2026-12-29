@@ -215,8 +215,9 @@ def docReadPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO 
 
 /-- **`doc_write`** tool port (`MemoryTools.docWritePortM`) with intent-before-post journaling. -/
 def docWritePort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count : IO.Ref Nat)
-    (store : String → IO Payload) (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort :=
-  MemoryTools.docWritePortM conn c runId count.get (count.modify (· + 1)) store append IO.eprintln hook
+    (store : String → IO Payload) (append : Entry → IO Unit) (hook : IO Unit)
+    (stories : Option MemoryWiring.StoryGrant := none) : Lung.Ports.ToolPort :=
+  MemoryTools.docWritePortM conn c runId count.get (count.modify (· + 1)) store append IO.eprintln hook stories
 
 /-- **`doc_list`** tool port (`MemoryTools.docListPortM`). -/
 def docListPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort :=
@@ -232,7 +233,7 @@ def docPortsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (runId : String
     else
       let conn := connectObserved tr x.config.zdr x.config.banks append x.settings
       #[ docReadPort conn x.config append
-       , docWritePort conn x.config runId count store append hook
+       , docWritePort conn x.config runId count store append hook x.stories
        , docListPort conn x.config append ]
 
 /-- **The `doc_*` tool ports gated by `DocHydrationConfig`**: emitted when `static_docs` or `dynamic_docs` is configured. -/
@@ -265,7 +266,7 @@ def resendDocWrites (tr : Transport) (w : Option MemoryWiring.Wiring)
     else
       try
         let post ← connectObserved tr x.config.zdr x.config.banks append x.settings
-        MemoryRetain.sendDocWrites post append IO.eprintln x.config pend
+        MemoryRetain.sendDocWrites post append IO.eprintln x.config x.stories pend
       catch e =>
         IO.eprintln s!"[memory] doc replay failed: {e}"
 

@@ -179,6 +179,7 @@ example : permitsPut (some ⟨"b","a",["trip"]⟩) "b" "diary" (some 1) = false 
 structure Wiring where
   settings : Settings
   config : Config
+  stories : Option StoryGrant := none
 
 /-- Doc-hydration configuration parsed from the profile (`static_docs`, `dynamic_docs`). -/
 structure DocHydrationConfig where
@@ -199,9 +200,10 @@ def wiringOf (prof : Json) : Except String Wiring := do
   let zdr ← zdrOf prof
   let writeBank ← writeBankOf prof banks
   let _tools ← toolsOf prof
-  let _staticDocs ← staticDocsOf prof
-  let _dynamicDocs ← dynamicDocsOf prof
-  pure { settings, config := { on := true, zdr, banks, writeBank } }
+  let fixed ← staticDocsOf prof
+  let dynamic ← dynamicDocsOf prof
+  let stories ← storyGrantOf prof banks writeBank fixed dynamic
+  pure { settings, config := { on := true, zdr, banks, writeBank }, stories }
 
 theorem writeBankOf_attached (prof : Json) (banks : List String) (b : String) (h : writeBankOf prof banks = .ok (some b)) : b ∈ banks := by
   unfold writeBankOf at h
@@ -237,11 +239,14 @@ theorem wiringOf_write_attached (prof : Json) (w : Wiring) (h : wiringOf prof = 
               cases h7 : dynamicDocsOf prof with
               | error e => simp [h1, h2, h3, h4, h5, h6, h7, bind, Except.bind] at h
               | ok dds =>
-                simp [h1, h2, h3, h4, h5, h6, h7, bind, Except.bind, pure, Except.pure] at h
-                subst h
-                simp only at hb ⊢
-                rw [hb] at h4
-                exact writeBankOf_attached prof banks b h4
+                cases h8 : storyGrantOf prof banks wb sds dds with
+                | error => simp [h1,h2,h3,h4,h5,h6,h7,h8,bind,Except.bind] at h
+                | ok stories =>
+                  simp [h1,h2,h3,h4,h5,h6,h7,h8,bind,Except.bind,pure,Except.pure] at h
+                  subst h
+                  simp only at hb ⊢
+                  rw [hb] at h4
+                  exact writeBankOf_attached prof banks b h4
 
 /-- **What a run reads**: the switch's value and the profile's text. Off is `none` (nothing else is read); on is the wiring, or the one line that refuses the run. -/
 def ofEnv (flag prof : Option String) : Except String (Option Wiring) :=
@@ -944,7 +949,7 @@ example :
 
 -- `staticDocsDue` / `dynamicDocsDue` moment gating & `settleDocGets` ZDR/scope enforcement
 example :
-    let w : Wiring := ⟨⟨"u", "T", 5000⟩, ⟨true, true, ["b1"], some "b1"⟩⟩
+    let w : Wiring := ⟨⟨"u", "T", 5000⟩, ⟨true, true, ["b1"], some "b1"⟩, none⟩
     let docs : DocHydrationConfig := ⟨some ["AGENTS.md"], some ["STATUS.md"]⟩
     (staticDocsDue (some w) docs .commission).isSome = true ∧
     staticDocsDue (some w) docs .round = none ∧

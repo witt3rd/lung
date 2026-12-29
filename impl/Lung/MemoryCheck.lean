@@ -332,7 +332,7 @@ def toolHandlerClauses : IO (List String) := do
   bad := chk "zdr-refuses" (!r4 && l4 == "(memory was not consulted: retention)" && !r5 && l5 == "(memory: note not retained: retention)") bad
   -- the switch off: no tool
   bad := chk "off-no-tools" ((Lung.Memory.portsOf Lung.Memory.http none "r" count put append (pure ())).isEmpty) bad
-  let w : LungSpec.MemoryWiring.Wiring := ⟨settings, cfg⟩
+  let w : LungSpec.MemoryWiring.Wiring := ⟨settings, cfg, none⟩
   bad := chk "on-both-tools" ((Lung.Memory.portsOf Lung.Memory.http (some w) "r" count put append (pure ())).map (·.name) == #["memory_search", "memory_retain"]) bad
   bad := chk "no-write-bank-no-retain" ((Lung.Memory.portsOf Lung.Memory.http (some { w with config := { cfg with writeBank := none } }) "r" count put append (pure ())).map (·.name) == #["memory_search"]) bad
   -- S10 memory_tools gating: retain_auto=true, retain_tool=false sets memory_tools=["search"] while writeBank remains some
@@ -449,7 +449,7 @@ def docHydrationClauses : IO (List String) := do
   bad := chk "doc-hydration-cfg" (docs == ⟨some ["AGENTS.md"], some ["STATUS.md"]⟩) bad
   let docsEnv ← Lung.Memory.docHydrationOfEnv (fun _ => pure (some profJson.compress))
   bad := chk "doc-hydration-env" (docsEnv == docs) bad
-  let w : LungSpec.MemoryWiring.Wiring := ⟨settings, cfg⟩
+  let w : LungSpec.MemoryWiring.Wiring := ⟨settings, cfg, none⟩
   let texts ← IO.mkRef (#[] : Array String)
   let jr ← IO.mkRef (#[] : Array Entry)
   let store (t : String) : IO Payload := do
@@ -524,7 +524,7 @@ def docToolClauses : IO (List String) := do
   bad := chk "doc-pending-until-settled" (pend0.length == 1 && (LungSpec.MemoryRetain.pendingDocWrites (← journal.get).toList).isEmpty) bad
   let f2 ← Fake.new .good
   let jr2 ← IO.mkRef (#[] : Array Entry)
-  LungSpec.MemoryRetain.sendDocWrites (callOf f2) (fun e => jr2.modify (·.push e)) (fun _ => pure ()) (cfg) pend0
+  LungSpec.MemoryRetain.sendDocWrites (callOf f2) (fun e => jr2.modify (·.push e)) (fun _ => pure ()) (cfg) none pend0
   bad := chk "doc-recover-replay" ((← f2.docStore.get).length == 1 && (← jr2.get).any fun | .record "doc.written" _ => true | _ => false) bad
   -- doc_read and doc_list quotation-fenced outputs
   let (okR, lineR) ← rd.run (LeanJson.Compat.Json.mkObj [("bank", "b1"), ("path", "AGENTS.md")]).compress
@@ -537,7 +537,7 @@ def docToolClauses : IO (List String) := do
   let (okLF, lineLF) ← (Lung.Memory.docListPort (pure (callOf fFor)) (cfg) append).run (LeanJson.Compat.Json.mkObj [("bank", "b1")]).compress
   bad := chk "doc-tools-foreign-refused" (!okRF && lineRF == "(doc_read unavailable: scope)" && !okLF && lineLF == "(doc_list unavailable: scope)") bad
   -- docPortsOf / docPortsFor / allPortsOf gating
-  let w : LungSpec.MemoryWiring.Wiring := ⟨settings, cfg⟩
+  let w : LungSpec.MemoryWiring.Wiring := ⟨settings, cfg, none⟩
   bad := chk "doc-ports-off" ((Lung.Memory.docPortsOf Lung.Memory.http none "r" count put append (pure ())).isEmpty) bad
   bad := chk "doc-ports-on" ((Lung.Memory.docPortsOf Lung.Memory.http (some w) "r" count put append (pure ())).map (·.name) == #["doc_read", "doc_write", "doc_list"]) bad
   bad := chk "all-ports-legacy" ((Lung.Memory.allPortsOf Lung.Memory.http (some w) {} "r" count put append (pure ())).map (·.name) == #["memory_search", "memory_retain"]) bad

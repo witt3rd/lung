@@ -157,7 +157,11 @@ def checkpoint {m : Type → Type} [Monad m] (phase : Phase) (chat signed : Bool
     return .ok ()
   let some x := w | return denied
   unless chat && signed do return denied
-  let key := binding g x.settings
+  -- Removing a story grant must not reopen the same journal with unrestricted
+  -- document writes, including replay. Preserve the original non-story binding.
+  let key := match x.stories with
+    | none => binding g x.settings
+    | some s => (Json.arr #[.str (binding g x.settings), toJson s.paths]).compress
   match phase with
   | .fresh => append (.record "archive.binding" key)
   | .resume es => unless aligned es (some key) do return denied

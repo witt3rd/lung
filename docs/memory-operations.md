@@ -138,6 +138,18 @@ Document reads preserve optional `document_id`, `head_rev`, `content_hash`, `tot
   - `dynamic_docs` is hydrated at `.commission` and on every `.round` (never on `.call`), and placed in the new round **before recall and delivery** (`hydrateStartQueue`, `hydrateContQueue`). Delivery starts the first provider call. Old messages remain historical evidence; a failed refresh does not establish that an earlier version is still current.
 - **Fail-open hydration:** Missing static documents are skipped. For dynamic documents, a quoted notice identifies missing requests alongside any refreshed documents. An unavailable batch instead marks every requested document unconfirmed, without passing through provider errors or content. Neither outcome establishes retraction. Notices share the same admission and storage constraints as documents; they are not an authorization gate. For both phases, provider, scope, or ZDR failures log `[memory] <phase>: not consulted: <reason>`, append a `memory.doc_unavailable` journal record, and never stop the run. Hydrated content is quotation-fenced (`renderDocs`) and bounded by `MemoryPlan.door`.
 
+### Living stories across instances
+
+Use a dedicated bank **per permitted audience**, not one bank per conversation. A trusted launcher assigns that bank and a distinct fresh signed chat journal and `session_id` to each instance. Combine the confined chat grant in §11 with the normal URL, token variable, timeout and retention profile. Example additional fields:
+
+```json
+{"memory_banks":["household"],"memory_tools":[],"dynamic_docs":["trip","repair"],"story_paths":["trip","repair"],"round_archive":{"bank":"household","agent_id":"one","session_id":"session-a","principal":"household-reader"}}
+```
+
+`story_paths` grants revision writes only to the listed dynamic documents, never static ones. An empty list denies all document writes; **omitting the field is the legacy general document profile, not read-only**. Do not grant `memory_write_bank`. The signed binding includes the ordered path list. A different grant cannot resume the session. Each instance reads current stories at turn start. On a meaningful change, `doc_write` must name the observed `expected_version` (0 for creation); the author comes from the grant. The same rules apply on recovery. On conflict, `doc_read` the new head and reconcile before another write. The model judges the meaning of the change; CAS prevents stale writes, not a bad interpretation or a guessed current revision. Different documents are not one transaction.
+
+This is a write restriction, **not a read ACL**. The whole attached bank and all inputs, including tools, must already be safe for this audience. Keep entrusted material in a separately authorized bank and context. No crossing journals to widen the audience. The launcher and service must independently enforce access. A label or bearer shared among untrusted clients is insufficient. Do not apply this example to a live mixed-audience bank. A story revision is neither an archival acknowledgement nor general lesson promotion.
+
 ### `doc_read`, `doc_write`, `doc_list` tools & crash-safe journaling
 - **Gating:** emitted only when `LUNG_MEMORY=1`, `memory_banks` is non-empty, and at least one of `static_docs` or `dynamic_docs` is configured.
 - **`doc_read` / `doc_list`:** arguments are decoded fail-closed; responses are quotation-fenced (or fixed typed lines such as `(document not found)`, `(no documents found)`, `(doc_read unavailable: <reason>)`).

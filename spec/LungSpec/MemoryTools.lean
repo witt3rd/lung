@@ -493,13 +493,13 @@ theorem portsOfM_search_only {m : Type → Type} {ε : Type} [Monad m] [MonadExc
 
 /-- Non-vacuity witnesses for `portsOfM_no_banks`, `portsOfM_both`, `portsOfM_search_only`. -/
 example : portsOfM (m := Except String) (fun _ => .ok none) (fun _ _ _ _ => .ok "")
-    (some ⟨⟨"u", "T", 5000⟩, ⟨true, false, [], none⟩⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ()) = #[] :=
+    (some ⟨⟨"u", "T", 5000⟩, ⟨true, false, [], none⟩, none⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ()) = #[] :=
   portsOfM_no_banks _ _ _ _ _ _ _ _ _ _ rfl rfl
 example : (portsOfM (m := Except String) (fun _ => .ok none) (fun _ _ _ _ => .ok "")
-    (some ⟨⟨"u", "T", 5000⟩, cfg⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).map (·.name) = #[searchName, retainName] :=
+    (some ⟨⟨"u", "T", 5000⟩, cfg, none⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).map (·.name) = #[searchName, retainName] :=
   portsOfM_both _ _ _ _ _ _ _ _ _ _ rfl (by decide) rfl
 example : (portsOfM (m := Except String) (fun _ => .ok none) (fun _ _ _ _ => .ok "")
-    (some ⟨⟨"u", "T", 5000⟩, { cfg with writeBank := none }⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).map (·.name) = #[searchName] :=
+    (some ⟨⟨"u", "T", 5000⟩, { cfg with writeBank := none }, none⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).map (·.name) = #[searchName] :=
   portsOfM_search_only _ _ _ _ _ _ _ _ _ _ rfl (by decide) rfl
 
 
@@ -633,6 +633,15 @@ def docWriteFunction : Json := Json.mkObj [
     ("required", Json.arr #[docBankKey, docPathKey, docContentKey])])]
 
 def docWriteSchema : Json := Json.mkObj [("type", "function"), ("function", docWriteFunction)]
+
+/-- 4.1.4: give the model the purpose and actual authority of its story updates.
+Interpretation belongs to the model. Revision and audience enforcement do not. -/
+def writeSchemaFor : Option StoryGrant → Json
+  | none => docWriteSchema
+  | some g =>
+    let desc := "Update a living story in this audience only. Writable paths: " ++ (toJson g.paths).compress ++
+      ". Track players, observed events and open threads. Attribute evidence. Mark inferred causes, motives, significance and anticipation as tentative. Revise expectations on correction without erasing history or other stories. Consider restraint; a prediction does not authorize action. Never widen a confidence. Use expected_version from the latest document. On conflict doc_read the current head and reconcile before any new write; never just bump the version."
+    Json.mkObj [("type", "function"), ("function", docWriteFunction.setObjVal! "description" (.str desc))]
 
 def docListFunction : Json := Json.mkObj [
   ("name", docListName),
@@ -775,13 +784,14 @@ runs `afterIntent` (counter increment + test crash hook), posts `doc_put`, settl
 and appends one terminal record (`doc.written` or `doc.unwritten`). -/
 def docWriteCall {m : Type → Type} [Monad m] (store : String → m Payload) (append : Entry → m Unit)
     (afterIntent : m Unit) (post : String → m (Except String String)) (say' : String → m Unit)
-    (c : Config) (runId : String) (n : Nat) (args : String) : m (Bool × String) :=
+    (c : Config) (runId : String) (n : Nat) (args : String) (stories : Option StoryGrant := none) : m (Bool × String) :=
   match docWriteArgsOf args with
   | none => pure (false, badDocWriteLine)
   | some a =>
     let content := Policy.redactText a.content
-    let req : DocRequest := .docPut a.bank a.path content a.expectedVersion a.author a.reason
-    if !(req.permitted c.banks && req.ok) then do
+    let author := (stories.map (·.author)).getD a.author
+    let req : DocRequest := .docPut a.bank a.path content a.expectedVersion author a.reason
+    if !(req.permitted c.banks && req.ok && permitsPut stories a.bank a.path a.expectedVersion) then do
       append (toolUnavailableRec docWriteName .scope)
       say' (sayToolFailure docWriteName .scope)
       pure (docWriteReply (.unavailable .scope))
@@ -790,12 +800,12 @@ def docWriteCall {m : Type → Type} [Monad m] (store : String → m Payload) (a
       | .failure _ => pure (false, failedLine)
       | .ref h _ => do
         let key := docWriteKey runId n
-        append (docIntentRec key a.bank a.path h a.expectedVersion a.author a.reason)
+        append (docIntentRec key a.bank a.path h a.expectedVersion author a.reason)
         afterIntent
         let o ← match ← post req.toJson.compress with
           | .ok body =>
             match Json.parse body with
-            | .ok j => pure (settleDocPut c.zdr c.banks (decodeDocPut j))
+            | .ok j => pure (settleWrite c.zdr c.banks a.bank a.path a.expectedVersion j)
             | .error _ => pure (.unavailable .malformed)
           | .error e => pure (.unavailable (reasonOfError e))
         append (docSettledRec key o)
@@ -854,13 +864,13 @@ def docReadPortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
 def docWritePortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
     (conn : m (PostM m)) (c : Config) (runId : String)
     (nextCount : m Nat) (incCount : m Unit)
-    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit) :
-    ToolPorts.ToolPortM m where
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit)
+    (stories : Option StoryGrant := none) : ToolPorts.ToolPortM m where
   name := docWriteName
-  schema := docWriteSchema
+  schema := writeSchemaFor stories
   valid := docWriteValid
   run args :=
-    tryCatch (do docWriteCall store append (do incCount; hook) (← conn) say' c runId (← nextCount) args)
+    tryCatch (do docWriteCall store append (do incCount; hook) (← conn) say' c runId (← nextCount) args stories)
       (fun _ => pure (false, failedLine))
 
 /-- **`doc_list`** as a generic `ToolPortM m`. -/

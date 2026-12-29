@@ -643,22 +643,23 @@ theorem docResendOwed_off (es : List Entry) : docResendOwed none es = false := r
 
 /-- **Replay one pending `doc_write`** for `--recover`: only if its bank is attached (`DocRequest.permitted`), post `doc_put` and append `doc.written` / `doc.unwritten`. -/
 def sendDocWrites {m : Type → Type} [Monad m] (post : String → m (Except String String))
-    (append : Entry → m Unit) (say' : String → m Unit) (c : Config) : List PendingDocWrite → m Unit
+    (append : Entry → m Unit) (say' : String → m Unit) (c : Config) (stories : Option StoryGrant) : List PendingDocWrite → m Unit
   | [] => pure ()
   | p :: ps => do
-    let req : DocRequest := .docPut p.intent.bank p.intent.path (Policy.redactText p.content) p.intent.expectedVersion p.intent.author p.intent.reason
+    let author := (stories.map (·.author)).getD p.intent.author
+    let req : DocRequest := .docPut p.intent.bank p.intent.path (Policy.redactText p.content) p.intent.expectedVersion author p.intent.reason
     let o ←
-      if req.permitted c.banks && req.ok then
+      if req.permitted c.banks && req.ok && permitsPut stories p.intent.bank p.intent.path p.intent.expectedVersion then
         match ← post req.toJson.compress with
         | .ok body =>
           match Json.parse body with
-          | .ok j => pure (settleDocPut c.zdr c.banks (decodeDocPut j))
+          | .ok j => pure (settleWrite c.zdr c.banks p.intent.bank p.intent.path p.intent.expectedVersion j)
           | .error _ => pure (.unavailable .malformed)
         | .error e => pure (.unavailable (reasonOfError e))
       else pure (.unavailable .scope)
     append (docSettledRec p.intent.key o)
     say' (sayDocWrite p.intent.key o)
-    sendDocWrites post append say' c ps
+    sendDocWrites post append say' c stories ps
 
 /-- Non-vacuity witnesses for `doc.write` intent round trip and `pendingDocWrites`. -/
 example : DocIntent.ofJson (docIntentJson "doc:r1:0" "b1" "AGENTS.md" 7 (some 2) "agent" "sync") =

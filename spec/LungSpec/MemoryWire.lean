@@ -1916,6 +1916,10 @@ def decodeDocPutOutcome (j : Json) : DocPutOutcome :=
       match j.getObjVal? "doc" with
       | .ok mj => match DocMeta.ofJson mj with | some m => .written m | none => .unavailable .malformed
       | .error _ => .unavailable .malformed
+    else if s = "conflict" then
+      match revisionConflict j with
+      | some c => .unavailable ⟨.conflict, s!"expected {c.expected}, got {c.actual}"⟩
+      | none => .unavailable .malformed
     else if s = "unavailable" then
       match Reason.ofJson? j with | some r => .unavailable r | none => .unavailable .malformed
     else .unavailable .malformed

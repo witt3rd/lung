@@ -171,7 +171,9 @@ class H(BaseHTTPRequestHandler):
             vs = docs_store.setdefault((b, p), [])
             cur_v = vs[-1]["version"] if vs else 0
             if ev is not None and ev != cur_v:
-                out = json.dumps({"status": "unavailable", "reason": "conflict", "detail": f"expected {ev}, got {cur_v}", "retention": att})
+                out = json.dumps({"status": "conflict", "outcome": "conflict", "detail": "revision conflict",
+                                  "bank": b, "bank_id": b, "source": p, "path": p, "expected_rev": ev,
+                                  "actual_rev": cur_v, "retention": att})
             else:
                 new_v = cur_v + 1
                 entry = {"bank": b, "path": p, "version": new_v, "content": content, "updated_at": "2026-12-01", "author": author, "reason": reason}
