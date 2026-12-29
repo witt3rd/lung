@@ -282,7 +282,7 @@ def probePortsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (append : Ent
     if !x.config.on || x.config.banks.isEmpty then #[]
     else
       let conn := connectObserved tr x.config.zdr x.config.banks append x.settings
-      #[ QueryableMemory.probePortM conn x.config append IO.eprintln ]
+      #[ QueryableMemory.probePortM conn x.config append IO.eprintln x.stories ]
 
 /-- Pre-turn ambient Ghost Rehydration (`POST /ghost-probe`, Approach A).
     Returns `some fencedClues` only when the provider replies with non-degraded, non-empty clues;
@@ -294,7 +294,7 @@ def ambientProbe (tr : Transport) (w : Option MemoryWiring.Wiring)
   | some (x, bank) =>
     try
       let post ← connectFor tr w append x.settings
-      QueryableMemory.ambientProbeCall post bank msg
+      QueryableMemory.ambientProbeCall post bank msg x.stories
     catch _ => pure none
 
 end Lung.Memory

@@ -288,7 +288,8 @@ def resolveProbeBank (attached : List String) (reqBank : Option String) : Option
 
 /-- Execute one `memory_probe` tool call over `post`. -/
 def probeCall {m : Type → Type} [Monad m] (post : String → m (Except String String))
-    (append : LungSpec.Entry → m Unit) (say' : String → m Unit) (c : Config) (args : String) : m (Bool × String) :=
+    (append : LungSpec.Entry → m Unit) (say' : String → m Unit) (c : Config) (args : String)
+    (grant : Option StoryGrant) : m (Bool × String) :=
   match probeArgsOf args with
   | none => pure (false, badProbeLine)
   | some a =>
@@ -300,7 +301,7 @@ def probeCall {m : Type → Type} [Monad m] (post : String → m (Except String 
     | some bank =>
       let req : GhostProbeRequest := { bank := bank, query := a.query, engine := a.engine, questions := a.questions }
       do
-        match ← post req.toJson.compress with
+        match ← post (req.toJson grant).compress with
         | .error e =>
           let r := MemoryRun.reasonOfError e
           append (toolUnavailableRec probeName r)
@@ -328,13 +329,13 @@ def probeCall {m : Type → Type} [Monad m] (post : String → m (Except String 
 
 /-- **`memory_probe`** as a generic `ToolPortM m`. -/
 def probePortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
-    (conn : m (MemoryRun.PostM m)) (c : Config) (append : LungSpec.Entry → m Unit) (say' : String → m Unit) :
-    ToolPorts.ToolPortM m where
+    (conn : m (MemoryRun.PostM m)) (c : Config) (append : LungSpec.Entry → m Unit) (say' : String → m Unit)
+    (grant : Option StoryGrant) : ToolPorts.ToolPortM m where
   name := probeName
   schema := probeSchema
   valid := probeValid
   run args :=
-    tryCatch (do probeCall (← conn) append say' c args)
+    tryCatch (do probeCall (← conn) append say' c args grant)
       (fun _ => pure (false, failedLine))
 
 /-! ## 4. Ambient Pre-Turn Trigger (Paper 2 §3) -/
@@ -354,9 +355,9 @@ def ambientProbeBank (w : Option Wiring) (mo : Moment) (msg : String) : Option (
 /-- Execute a best-effort pre-turn ambient `POST /ghost-probe` (Approach A).
     Returns `some fencedBlock` only when the provider replies with non-degraded, non-empty clues/answers. -/
 def ambientProbeCall {m : Type → Type} [Monad m] (post : String → m (Except String String))
-    (bank msg : String) : m (Option String) := do
+    (bank msg : String) (grant : Option StoryGrant) : m (Option String) := do
   let req : GhostProbeRequest := { bank := bank, query := msg, engine := "A", questions := [] }
-  match ← post req.toJson.compress with
+  match ← post (req.toJson grant).compress with
   | .error _ => pure none
   | .ok body =>
     match Json.parse body with

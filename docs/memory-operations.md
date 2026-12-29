@@ -173,6 +173,10 @@ This is a write restriction, **not a read ACL**. The whole attached bank and all
 
 ## 11. Queryable Memory (`POST /epochs/put` & `POST /ghost-probe`)
 
+**Private cross-session recall.** Only in an isolated identity deployment whose processing routes are approved, include `"probe_private"` in the trusted `memory_tools` list alongside the other allowed tools (for example `["search","probe_private"]`). Requires `round_archive` and explicit `story_paths` (possibly empty). Both ambient and requested probes use that archive's bank, agent and principal across sessions, with no shared fallback or group scopes. No grant means the existing ordinary probe, not private recall. A principal string does not authenticate a caller. Never widen the shared service ceiling for this.
+
+Prospecta needs a matching bank reader ceiling and an authorized witness endpoint. **Matching exchanges and the query can leave Prospecta** for witness and decision inference, including on automatic probes. Check provider terms and cost separately from Lung. Missing provider, hidden records or no candidate are not proof that something did not happen. Recall does not itself control speech.
+
 Queryable Memory (`spec/LungSpec/QueryableMemory.lean`, wired in `impl/Lung/Memory.lean`, `Roles.lean`, `CoreMain.lean`) connects Lung to Prospecta's Skeletal Epochs and Ghost Rehydration (`v1.4.0+`):
 
 **Confined archival for new, signed, single-principal chat journals.** A trusted launcher may add `"round_archive":{"bank":"b1","agent_id":"agent-1","session_id":"fresh-session-1","principal":"reader-1"}` to `LUNG_MEMORY_PROFILE` with `LUNG_MEMORY=1`, `memory_banks:["b1"]`, `memory_zdr:false` and the usual provider settings. No `memory_write_bank` is needed. A note write grant alone no longer drives epoch delivery. Use fresh, exclusive session coordinates. Do not enable this on a shared conversation, an existing unbound journal, or alongside a second archiver. It does not migrate older epoch numbering. The provider must support confined writes, conditional replay and a separately authorized reader. Do not assume a caller-supplied principal authenticates a person.

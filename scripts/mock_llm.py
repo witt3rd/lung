@@ -216,7 +216,13 @@ class H(BaseHTTPRequestHandler):
             else:
                 out = json.dumps({"status": "ok", "epoch_id": f"{req.get('session_id', 's')}:{req.get('epoch_seq', 0)}"})
         elif op == "ghost_probe":
-            out = json.dumps({"engine": req.get("engine", "A"), "visible_epoch_count": 0, "answers": [], "clues": [], "escalated": [], "citations": [], "degraded": False})
+            clues = []
+            if mem.get("capture_probes"):
+                with open(HELD, "a") as f:
+                    print(json.dumps(req), file=f)
+                if "acl" in req:
+                    clues = ["ARCHIVED_" + req["query"]]
+            out = json.dumps({"engine": req.get("engine", "A"), "visible_epoch_count": len(clues), "answers": [], "clues": clues, "escalated": [], "citations": [], "degraded": False})
         elif op == "doc_history":
             b, p = req.get("bank", ""), req.get("path", req.get("source", ""))
             vs = []

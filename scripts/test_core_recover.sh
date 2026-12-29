@@ -632,5 +632,21 @@ chat_archive "$prof" EARLY && chat_archive "$prof" --continue "$j" --message LAT
 jq -e '.messages|tostring|contains("EARLY") and contains("LATER")' "$T/bo/3.json" >/dev/null && [ "$(recs "$j" reflection.started)" = 1 ] && ran_case || fail 'burst lost a turn or split the reservation'
 reflect "$prof" "$j" && [ ! -e "$T/bo/4.json" ] && [ "$(count '^memory epoch_get')" = 2 ] && ran_case || fail 'burst repeated on idle wake'
 reflect "$prof" "$j" --revisit 1 && jq -e '.messages|tostring|contains("LATER") and (contains("EARLY")|not)' "$T/bo/4.json" >/dev/null && ran_case || fail 'explicit revisit widened'
+# The same private reader for ambient and explicit recall. Model arguments
+# cannot select another agent or widen the ACL; legacy profiles stay unchanged.
+for scope in ordinary private; do
+  docmock '{"memory":{"token":"mt","records":[],"capture_probes":true},"replies":["hi",{"tool_calls":[{"name":"memory_probe","arguments":{"query":"explicit","agent_id":"other","acl":{"principal":"other","allow_shared":true}}}]},"done"]}'
+  j="$T/probe-$scope"
+  prof=$(mem_profile "$port" | jq -c '.story_paths=[] | .round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
+  if [ "$scope" = private ]; then prof=$(jq -c '.memory_tools=["search","probe_private"]' <<<"$prof"); fi
+  chat_archive "$prof" hello && chat_archive "$prof" --continue "$j" --message ambient || fail 'probe chat failed'
+  jq -se '[.[].query]==["ambient","explicit"]' "$T/held" >/dev/null || fail 'missing probe'
+  if [ "$scope" = private ]; then
+    jq -se 'all(.bank=="b1" and .agent_id=="a" and (has("session_id")|not) and .acl=={principal:"reader",allow_shared:false,authorized_scopes:[]})' "$T/held" >/dev/null && ran_case || fail 'wrong probe reader'
+    grep -Fq ARCHIVED_ambient "$T/bo/2.json" && grep -Fq ARCHIVED_explicit "$T/bo/3.json" && ran_case || fail 'private evidence missing from model requests'
+  else
+    jq -se 'all((has("agent_id") or has("acl"))|not)' "$T/held" >/dev/null && ran_case || fail 'private probe without grant'
+  fi
+done
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"
