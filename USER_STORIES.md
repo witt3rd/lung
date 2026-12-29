@@ -112,7 +112,9 @@ In a separate synthetic garden scenario, two scripted exchanges supplied the obs
 
 This demonstrates a revisable account, not approval of a general lesson. No live Being history, unattended scheduling, mixed-audience processing, or pre-binding retrospective was exercised. The existing Python duty remains active pending cutover.
 
-**Later private retrospective (4.2.2, still Partial).** `scripts/test_core_recover.sh` uses the compiled agent, two synthetic signed chats adopted under one identity, a loopback document service and a scripted model. `reflect --prior 0` supplied each earlier exchange with the current account, preserved both signed prefixes and made no epoch requests. Changing the agent or swapping profiles refused before inference. This tests binding agreement, not caller authentication, the founding import or conversational discretion.
+**Later private retrospective (4.2.2, still Partial).** `scripts/test_core_recover.sh` uses the compiled agent, two synthetic signed chats adopted under one identity, a loopback document service and a scripted model. `reflect --prior 0` supplied each earlier exchange with the current account, preserved both signed prefixes and made no epoch requests. Changing the agent or swapping profiles refused before inference. This tests binding agreement, not caller authentication or conversational discretion.
+
+**Choosing older evidence (still Partial).** With compiled Lung, Prospecta `668b87a2d200` and disposable PG16, a scripted reflection listed a prefix, discovered an invented founding transcript absent from the initial prompt and read only lines 2–3 at revision 1. A later chat received the updated story; the transcript stayed at revision 1. This establishes tool access, not spontaneous model choice, completeness of the original import or deployment.
 
 ### Supervised reflection and correction
 

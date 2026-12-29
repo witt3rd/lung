@@ -576,7 +576,8 @@ rc=0; reflect "$prof" "$T/torn" || rc=$?
 [ "$rc" = 2 ] && [ "$(tail -c 7 "$T/torn")" = partial ] && [ "$(count '^memory epoch_get')" = 0 ] && ran_case || fail 'torn source was used or repaired'
 first="$j.reflection.$(wc -l < "$j")"
 reflect "$prof" "$j" && [ "$(recs "$first" doc.written)" = 1 ] && ran_case || fail 'no confirmed story revision'
-[ "$(toolnames "$T/bo/2.json")" = 'doc_read,doc_write' ] && ran_case || fail 'ambient tools escaped into reflection'
+[ "$(toolnames "$T/bo/2.json")" = 'doc_read,doc_write,doc_list' ] && ran_case || fail 'wrong private reflection tools'
+jq -e '.tools[] | select(.function.name=="doc_read") | .function.parameters.properties | .offset.minimum==1 and .limit.minimum==1' "$T/bo/2.json" >/dev/null && ran_case || fail 'model cannot request a historical passage'
 reflect "$prof" "$j" && [ ! -e "$T/bo/4.json" ] && ran_case || fail 'idle beat repeated inference'
 rc=0; reflect "$prof" "$first" || rc=$?
 [ "$rc" = 2 ] && [ ! -e "$T/bo/4.json" ] && ran_case || fail 'recursive reflection'
@@ -586,8 +587,10 @@ rc=0; reflect "$prof" "$j" --prior 0 || rc=$?
 [ "$rc" = 2 ] && [ ! -e "$T/bo/5.json" ] && ran_case || fail 'fresh archive treated as adopted'
 # One identity, independent signed conversations. Prior 0 and forward epoch 0
 # have distinct sources. Neither the transcript nor any other conversation is exported.
-docmock '{"memory":{"token":"mt","records":[],"docs":[{"bank":"b1","path":"story","content":"current account"}]},
-  "replies":["old spring answer","old autumn answer","reflection one","reflection two"]}'
+docmock '{"memory":{"token":"mt","records":[],"docs":[{"bank":"b1","path":"story","content":"current account"},
+  {"bank":"b1","path":"self/origin_session.md","content":"FOUNDING_EXCHANGE"}]},
+  "replies":["old spring answer","old autumn answer",{"tool_calls":[{"name":"doc_list","arguments":{"bank":"b1","prefix":"self/"}}]},
+    {"tool_calls":[{"name":"doc_read","arguments":{"bank":"b1","path":"self/origin_session.md","version":1}}]},"reflection one","reflection two"]}'
 for season in spring autumn; do
   j="$T/$season"
   chat_archive "$(mem_profile "$port")" "$season participant" || fail 'historical chat'
@@ -599,7 +602,7 @@ for season in spring autumn; do
 done
 for season in spring autumn; do
   j="$T/$season"; forward=$(<"$j.profile")
-  if [ "$season" = spring ]; then other=autumn; n=3; else other=spring; n=4; fi
+  if [ "$season" = spring ]; then other=autumn; n=3; else other=spring; n=6; fi
   for denied in "$(jq -c '.round_archive.agent_id="other"' <<<"$forward")" "$(<"$T/$other.profile")"; do
     rc=0; reflect "$denied" "$j" --prior 0 || rc=$?
     [ "$rc" = 2 ] && [ ! -e "$T/bo/$n.json" ] && ran_case || fail 'different identity or history reached inference'
@@ -610,6 +613,7 @@ for season in spring autumn; do
   jq -e --arg s "$season" --arg o "$other" '.messages|tostring|contains($s+" participant") and contains("old "+$s+" answer") and contains("prior_turn") and contains("current account") and (contains($o)|not)' "$T/bo/$n.json" >/dev/null && ran_case || fail 'wrong prior evidence'
   cmp -n "$(wc -c < "$j.before")" "$j.before" "$j" && bind_chat "$forward" verify-journal "$j" && [ "$(recs "$j" reflection.prior)" = 1 ] && [ "$(recs "$j" reflection.started)" = 0 ] && ran_case || fail 'changed history or claimed a forward epoch'
 done
+jq -se 'map(.messages|tostring) | (.[0]|contains("self/origin_session.md")|not) and (.[1]|contains("self/origin_session.md")) and (.[1]|contains("FOUNDING_EXCHANGE")|not) and (.[2]|contains("FOUNDING_EXCHANGE")) and (.[3]|contains("FOUNDING_EXCHANGE")|not)' "$T/bo/"{3,4,5,6}.json >/dev/null && ran_case || fail 'historical document not discovered and read on demand'
 [ "$(count '^memory epoch_')" = 0 ] && [ "$(count '^memory doc_put')" = 0 ] && ran_case || fail 'historical reflection contacted archive or wrote documents'
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

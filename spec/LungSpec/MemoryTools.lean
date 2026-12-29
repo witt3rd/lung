@@ -612,7 +612,9 @@ def docReadFunction : Json := Json.mkObj [
     ("properties", Json.mkObj [
       (docBankKey, Json.mkObj [("type", "string"), ("description", "Attached bank name")]),
       (docPathKey, Json.mkObj [("type", "string"), ("description", "Document path within the bank")]),
-      (docVersionKey, Json.mkObj [("type", "integer"), ("description", "Optional specific version to read")])
+      (docVersionKey, Json.mkObj [("type", "integer"), ("description", "Optional specific version to read; pin it across slices")]),
+      ("offset", Json.mkObj [("type", "integer"), ("minimum", 1), ("description", "First line to read (one-based)")]),
+      ("limit", Json.mkObj [("type", "integer"), ("minimum", 1), ("description", "Number of lines to read; check revision_metadata for the returned range")])
     ]),
     ("required", Json.arr #[docBankKey, docPathKey])])]
 
