@@ -107,17 +107,17 @@ def writeBankOf (prof : Json) (banks : List String) : Except String (Option Stri
   | .ok (.str s) => if s ≠ "" ∧ s ∈ banks then .ok (some s) else .error (badText writeBankKey s!"one of {banksKey}")
   | .ok _ => .error (badText writeBankKey s!"one of {banksKey}")
 
-/-- Optional `memory_tools` key (S10): absent (or `null`) is `none` (legacy: tools follow `banks` / `writeBank`); present, a list of tool names from `["search", "retain"]`. -/
+/-- Optional `memory_tools` key (S10): absent (or `null`) is `none` (legacy: tools follow `banks` / `writeBank`); private archive probing requires an explicit `probe_private`, never a legacy default. -/
 def toolsOf (prof : Json) : Except String (Option (List String)) :=
   match prof.getObjVal? toolsKey with
   | .error _ => .ok none
   | .ok .null => .ok none
   | .ok (.arr a) =>
     let dec : Json → Except String String
-      | .str s => if s = "search" ∨ s = "retain" then .ok s else .error (badText toolsKey "a list of `search` or `retain`")
-      | _ => .error (badText toolsKey "a list of `search` or `retain`")
+      | .str s => if s ∈ ["search", "retain", "probe_private"] then .ok s else .error (badText toolsKey "search, retain or probe_private")
+      | _ => .error (badText toolsKey "search, retain or probe_private")
     (a.toList.mapM dec).map some
-  | .ok _ => .error (badText toolsKey "a list of `search` or `retain`")
+  | .ok _ => .error (badText toolsKey "search, retain or probe_private")
 
 /-- Optional doc-path list key (`static_docs` or `dynamic_docs`, I-23): absent (or `null`) is `none` (legacy: no doc hydration); present, a list of non-empty doc paths. -/
 def docListOfKey (prof : Json) (key : String) : Except String (Option (List String)) :=
@@ -146,11 +146,15 @@ structure StoryGrant where
   bank : String
   author : String
   paths : List String
+  probePrincipal : Option String
   deriving DecidableEq
 
 def storyGrantOf (prof : Json) (banks : List String) (wb : Option String)
-    (fixed dynamic : Option (List String)) : Except String (Option StoryGrant) := do
-  let .ok _ := prof.getObjVal? "story_paths" | return none
+    (fixed dynamic tools : Option (List String)) : Except String (Option StoryGrant) := do
+  let privateProbe := (tools.getD []).contains "probe_private"
+  let .ok _ := prof.getObjVal? "story_paths" | do
+    if privateProbe then throw "probe_private requires a confined story profile"
+    return none
   let err := "story_paths requires a confined chat, one bank, no note writes and dynamic, non-static paths"
   let some paths ← docListOfKey prof "story_paths" | throw err
   let [bank] := banks | throw err
@@ -159,7 +163,8 @@ def storyGrantOf (prof : Json) (banks : List String) (wb : Option String)
   unless wb.isNone && !author.trimAscii.isEmpty && jstr a "bank" == bank &&
       !(jstr a "principal").trimAscii.isEmpty && !(jstr a "session_id").trimAscii.isEmpty &&
       paths.all (fun p => (dynamic.getD []).contains p && !(fixed.getD []).contains p) do throw err
-  return some ⟨bank,author,paths⟩
+  let reader := if privateProbe then some (jstr a "principal") else none
+  return some ⟨bank,author,paths,reader⟩
 
 /-- Initial writes and interrupted writes use the same revision and grant check. -/
 def permitsPut (grant : Option StoryGrant) (bank path : String) (expected : Option Nat) : Bool :=
@@ -171,9 +176,9 @@ theorem story_write_bound (g : StoryGrant) (b p : String) (v : Option Nat)
     (h : permitsPut (some g) b p v = true) : b = g.bank ∧ p ∈ g.paths ∧ ∃ n, v = some n := by
   simpa [permitsPut, and_assoc, Option.isSome_iff_exists] using h
 
-example : permitsPut (some ⟨"b","a",["trip","repair"]⟩) "b" "trip" (some 2) = true := by decide
-example : permitsPut (some ⟨"b","a",["trip"]⟩) "b" "trip" none = false := rfl
-example : permitsPut (some ⟨"b","a",["trip"]⟩) "b" "diary" (some 1) = false := by decide
+example : permitsPut (some ⟨"b","a",["trip","repair"],none⟩) "b" "trip" (some 2) = true := by decide
+example : permitsPut (some ⟨"b","a",["trip"],none⟩) "b" "trip" none = false := rfl
+example : permitsPut (some ⟨"b","a",["trip"],none⟩) "b" "diary" (some 1) = false := by decide
 
 /-- Where and how to reach the provider, and what is attached. -/
 structure Wiring where
@@ -202,7 +207,7 @@ def wiringOf (prof : Json) : Except String Wiring := do
   let _tools ← toolsOf prof
   let fixed ← staticDocsOf prof
   let dynamic ← dynamicDocsOf prof
-  let stories ← storyGrantOf prof banks writeBank fixed dynamic
+  let stories ← storyGrantOf prof banks writeBank fixed dynamic _tools
   pure { settings, config := { on := true, zdr, banks, writeBank }, stories }
 
 theorem writeBankOf_attached (prof : Json) (banks : List String) (b : String) (h : writeBankOf prof banks = .ok (some b)) : b ∈ banks := by
@@ -239,7 +244,7 @@ theorem wiringOf_write_attached (prof : Json) (w : Wiring) (h : wiringOf prof = 
               cases h7 : dynamicDocsOf prof with
               | error e => simp [h1, h2, h3, h4, h5, h6, h7, bind, Except.bind] at h
               | ok dds =>
-                cases h8 : storyGrantOf prof banks wb sds dds with
+                cases h8 : storyGrantOf prof banks wb sds dds ts with
                 | error => simp [h1,h2,h3,h4,h5,h6,h7,h8,bind,Except.bind] at h
                 | ok stories =>
                   simp [h1,h2,h3,h4,h5,h6,h7,h8,bind,Except.bind,pure,Except.pure] at h
@@ -469,8 +474,8 @@ theorem banks_profile_accepted :
 example : toolsOf goodProf = .ok none := by decide +kernel
 example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["search"])]) = .ok (some ["search"]) := by decide +kernel
 example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["search", "retain"])]) = .ok (some ["search", "retain"]) := by decide +kernel
-example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["delete"])]) = .error (badText toolsKey "a list of `search` or `retain`") := by decide +kernel
-example : toolsOf (Json.mkObj [(toolsKey, Json.str "search")]) = .error (badText toolsKey "a list of `search` or `retain`") := by decide +kernel
+example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["delete"])]) = .error (badText toolsKey "search, retain or probe_private") := by decide +kernel
+example : toolsOf (Json.mkObj [(toolsKey, Json.str "search")]) = .error (badText toolsKey "search, retain or probe_private") := by decide +kernel
 
 /-! ## Judged recall wiring (I-12: `MemoryRecallJudge` + `MemoryPromote.filterRevoked`) -/
 

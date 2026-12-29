@@ -76,7 +76,29 @@ structure GhostProbeRequest where
   questions : List ProbeQuestion := []
   deriving DecidableEq, Repr
 
-def GhostProbeRequest.toJson (r : GhostProbeRequest) : Json :=
+/-- Private recall crosses sessions, not identities. Only deployment data
+supplies these fields; the model supplies the question, never the reader. -/
+def readerFields (bank : String) (grant : Option StoryGrant) : List (String × Json) :=
+  match grant with
+  | some g => match g.probePrincipal with
+    | some p => if g.bank == bank then [("agent_id",.str g.author),("principal",.str p)] else []
+    | none => []
+  | none => []
+
+theorem reader_bound (bank : String) (g : StoryGrant) (h : readerFields bank (some g) ≠ []) :
+    g.bank = bank ∧ ∃ p, g.probePrincipal = some p ∧
+      readerFields bank (some g) = [("agent_id",.str g.author),("principal",.str p)] := by
+  cases hp : g.probePrincipal with
+  | none => simp [readerFields,hp] at h
+  | some p =>
+    by_cases hb : g.bank = bank
+    · exact ⟨hb,p,rfl,by simp [readerFields,hp,hb]⟩
+    · simp [readerFields,hp,hb] at h
+
+example : readerFields "one" (some ⟨"one","agent",[],some "self"⟩) ≠ [] := by decide
+example : readerFields "one" (some ⟨"one","agent",[],none⟩) = [] := rfl
+
+def GhostProbeRequest.toJson (r : GhostProbeRequest) (grant : Option StoryGrant := none) : Json :=
   let qsField : List (String × Json) :=
     if r.questions.isEmpty then [] else [("questions", Json.arr (r.questions.map ProbeQuestion.toJson).toArray)]
   Json.mkObj (([
@@ -84,7 +106,7 @@ def GhostProbeRequest.toJson (r : GhostProbeRequest) : Json :=
     ("bank", .str r.bank),
     ("query", .str r.query),
     ("engine", .str r.engine)
-  ] : List (String × Json)) ++ qsField)
+  ] : List (String × Json)) ++ qsField ++ readerFields r.bank grant)
 
 /-- Typed decoded response from `POST /ghost-probe`. -/
 structure GhostProbeReply where

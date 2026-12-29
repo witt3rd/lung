@@ -2838,6 +2838,14 @@ private def firstBankOf (j : Json) : String :=
       | _ => ""
     | _ => ""
 
+/-- Prospecta Engine.Archive.narrow: request only the identity's confined
+records. No shared fallback, group scopes or restriction to this one session. -/
+def probeReader (j : Json) : List (String × Json) :=
+  match str j "agent_id", str j "principal" with
+  | some a, some p => [("agent_id",.str a),("acl",Json.mkObj [("principal",.str p),
+      ("authorized_scopes",.arr #[]),("allow_shared",.bool false)])]
+  | _, _ => []
+
 /-- Translate a `MemoryWire` JSON request body to standalone REST endpoint + native JSON payload:
     - `doc_get`     -> `POST <base>/docs/get`     (`bank`, `source`, `rev?`, `offset?`, `limit?`)
     - `doc_put`     -> `POST <base>/docs/put`     (`bank`, `source`, `content`, `expected_rev?`, `author?`, `message?`)
@@ -2921,7 +2929,7 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
         (match str j "query" with | some q => [("query", .str q)] | none => []) ++
         (match (optStr j "engine").join with | some e => [("engine", .str e)] | none => []) ++
         (match j.getObjVal? "questions" with | .ok q@(.arr _) => [("questions", q)] | _ => [])
-      (op, bank, base ++ "/ghost-probe", (Json.mkObj fs).compress)
+      (op, bank, base ++ "/ghost-probe", (Json.mkObj (fs ++ probeReader j)).compress)
     | _ => (op, bank, url, body)
 
 private def lookupItemToRecord (bank : String) (idx : Nat) (item : Json) : Option Json :=
