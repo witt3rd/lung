@@ -69,6 +69,12 @@ On 2026-12-24 UTC, `serve-upgrade-0082` commissioned a correction to the operato
 
 Fresh wake 7878 (mcfeely) finished before spending permission was revoked. No further work was queued or archived. All six messages ran once. An external supervisor controlled host availability, checked the Git result and invoked the verifier and confirmation wake. This demonstrates stopping after acceptance, not an unattended verifier service or unrestricted planning.
 
+### Confined round recovery
+
+**4.1.2 Partial** (`c2be46d3`, `a41e7631`). The [earlier failure](docs/mission-reconciliation.md#native-being-dependency-audit) produced no epoch requests. With an [explicit fresh chat grant](docs/memory-operations.md), a compiled agent in an interpreter-free filesystem answered two synthetic questions across restarts. A loopback proxy forwarded epoch writes to native Prospecta `668b87a2d200` on disposable PG16 and dropped the first reply **after** creation. Changed principal refused; recovery sent the identical body, `replayed` left `xmin` unchanged, a second recovery sent nothing. Two model requests total. After service restart `/epochs/get` returned both exact pairs to the configured reader; omitted and different principals got 404. Model and non-archive calls were fixtures. `scripts/test_core_recover.sh` also rejects a shared receipt.
+
+This shows effective once-only storage for this confined text case, not caller authentication, automatic retrieval into another session, lossless `/rounds/put`, multi-actor reflection or migration of an existing Being. The first wiring landing failed in `Lung.ReattachCheck` (missing `/proc` stat); the standalone suites and unchanged landing retry passed. Cause unresolved.
+
 ### Resumed conversation with corrected evidence
 
 On 2026-12-24, compiled `lung-agent` at `1fe67dca` and `prospecta-serve` at upstream `668b87a2d200` ran against disposable PostgreSQL 16 with pgvector. The operator supplied separate Alpha and Beta profiles, journals and banks. Both banks had a dynamic `dispatch.md` with a distinct random value. Alpha's first round cited Tuesday 09:00 UTC (revision 1); Beta's own round returned its private value. Prospecta accepted Alpha's `/docs/put` with `expected_rev: 1` and rejected a stale replay.
@@ -147,11 +153,11 @@ For ongoing use, define the observation window and eligible population **before*
 | M1 Trust | 5 | 3 | 0 | 2 | 0 | 10 |
 | M2 Direction | 5 | 6 | 0 | 1 | 0 | 12 |
 | M3 Operation | 3 | 3 | 0 | 0 | 0 | 6 |
-| M4 Continuity | 1 | 4 | 0 | 1 | 0 | 6 |
+| M4 Continuity | 1 | 5 | 0 | 0 | 0 | 6 |
 | M5 Applications | 2 | 3 | 0 | 1 | 0 | 6 |
-| Product | 9 | 20 | 1 | 10 | 0 | 40 |
+| Product | 16 | 20 | 0 | 4 | 0 | 40 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **18** | **19** | **0** | **6** | **0** | **43** |
+| **All** | **18** | **20** | **0** | **5** | **0** | **43** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -189,7 +195,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 3.3.2 | Unverified | Component extraction is not a paired resident-memory measurement. No general rewrite. |
 | 3.3.3 | Satisfied | Consumer `b2d6da9` replayed the Markdown selection; changing the area map itself ran the full gate. Keep explicit dependencies. |
 | 4.1.1 | Satisfied | [Compiled session and Prospecta](#resumed-conversation-with-corrected-evidence), with operator-assigned scopes and a deterministic model. |
-| 4.1.2 | Unverified | Durable wake replay (`b7aef5de`) does not demonstrate per-round archival exactly once. Keep the existing journal. |
+| 4.1.2 | Partial | [Confined round recovery](#confined-round-recovery) survived a lost acknowledgement without another row mutation. Existing histories and multi-actor authority remain open. |
 | 4.1.3 | Partial | [A due message reached the web client](#recurring-event-capacity-check) and was read back under a separate role. A resumed conversation on another channel remains open. |
 | 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
 | 4.2.2 | Partial | [Supervised consumer](#supervised-reflection-and-correction) staged a formulated lesson. Admission and review used fixtures, not independently provisioned judges. |
@@ -285,7 +291,7 @@ These constraints apply to every relevant journey. Retain the original 3.3 refer
 ### Epic 4.1. Continue the right conversation (D, P, I-21, I-23)
 
 - **4.1.1 Identity and correction.** As a returning user I can resume with the right being, history and permitted current context. **Done when** a resumed turn cites the corrected revision, preserves the prior exchange as history and excludes a private source belonging to someone else. **Satisfied in isolation:** [the resumed turn](#resumed-conversation-with-corrected-evidence) cited the corrected document without changing the original exchange. Correction is not withdrawal.
-- **4.1.2 Round continuity.** As a user I can resume after interruption without losing or duplicating a turn. **Done when** one completed round is archived once and a retried delivery does not repeat it. **Open:** distinguish run-end retention, session wake replay and per-round archival. No separate agent kind or independent journal per channel.
+- **4.1.2 Round continuity.** As a user I can resume after interruption without losing or duplicating a turn. **Done when** one completed round is archived once and a retried delivery does not repeat it. **Partial:** [confined text rounds](#confined-round-recovery) only. Distinguish run-end retention, session wake replay and per-round archival. No separate agent kind or independent journal per channel.
 - **4.1.3 Presence and channels.** As a user I can receive a permitted response or scheduled message while away. **Done when** one due event reaches the intended conversation once and is reflected when I return. **Partial:** 0055, beats, mail, presence, attachments, voice and chat adapters are ingredients. No evidence here of a complete native path. Voice, text and other modalities share identity and context but require their own transport evidence; do not activate services for this review.
 
 ### Epic 4.2. Turn experience into useful memory (I-12, D)
