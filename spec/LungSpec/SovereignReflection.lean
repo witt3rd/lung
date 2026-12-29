@@ -15,11 +15,23 @@ def started := "reflection.started"
 def endpoint (settings : MemoryRun.Settings) : MemoryRun.Settings :=
   {settings with url := MemoryWire.stripMemoryBaseUrl settings.url ++ "/epochs/get"}
 
+/-- One signed reservation for exactly the selected coordinates, not a high-water
+mark: a pending hole may be confirmed later. Preserve existing singleton records. -/
+def covers (payload : String) (n : Nat) : Bool :=
+  payload == toString n || (payload.toList.splitOn ',').contains (toString n).toList
+
+def coordinates (first : Round) (rest : List Round) : String :=
+  String.intercalate "," ((first :: rest).map (fun r => toString r.seq))
+
+def reservation (first : Round) (rest : List Round) : Option Entry :=
+  let payload := coordinates first rest
+  if (first :: rest).all (fun r => covers payload r.seq) then some (.record started payload) else none
+
 def eligible (es : List Entry) (revisit : Option Nat) (r : Round) : Bool :=
   es.any (fun | .record "archive.confirmed" s => s == toString r.seq | _ => false) &&
   match revisit with
   | some n => n == r.seq
-  | none => !es.any (fun | .record "reflection.started" s => s == toString r.seq | _ => false)
+  | none => !es.any (fun | .record "reflection.started" s => covers s r.seq | _ => false)
 
 theorem requires_confirmation (es : List Entry) (revisit : Option Nat) (r : Round)
     (h : eligible es revisit r = true) :
@@ -29,7 +41,23 @@ theorem requires_confirmation (es : List Entry) (revisit : Option Nat) (r : Roun
 
 theorem no_repeat (es tail : List Entry) (r : Round) :
     eligible (es ++ [.record started (toString r.seq)] ++ tail) none r = false := by
-  simp [eligible,started,List.any_append]
+  simp [eligible,started,List.any_append,covers]
+
+/-- Every member of a successfully encoded batch is ineligible on the next wake. -/
+theorem batch_no_repeat (es tail : List Entry) (first r : Round) (rest : List Round)
+    (e : Entry) (h : reservation first rest = some e) (mem : r ∈ first :: rest) :
+    eligible (es ++ [e] ++ tail) none r = false := by
+  simp only [reservation] at h
+  split at h
+  · rename_i ok
+    have included := List.all_eq_true.mp ok r mem
+    simp at h
+    subst e
+    simp [eligible,started,List.any_append,included]
+  · contradiction
+
+example : reservation ⟨0,"a","b"⟩ [⟨2,"c","d"⟩] = some (.record started "0,2") := by rfl
+example : covers "0,2" 1 = false := by decide +kernel
 
 private def exampleRound : Round := ⟨0,"q","a"⟩
 example : eligible [.record "archive.confirmed" "0"] none exampleRound = true := by decide +kernel
