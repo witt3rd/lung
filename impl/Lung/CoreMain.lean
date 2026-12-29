@@ -446,8 +446,7 @@ private def reserveReflection (path head : String) (w : MemoryWiring.Wiring) (pr
 
 /-- Use the ordinary chat interpreter, with a separate signed journal and only
 scoped document tools. The authorized context is already in the commission. -/
-private def reflectTurn (h : AgentHooks) (fetch : LeanJson.Compat.Json → IO (Option LeanJson.Compat.Json))
-    (s : SovereignReflection.Selection) (path prompt : String) : IO UInt32 := do
+private def reflectTurn (h : AgentHooks) (s : SovereignReflection.Selection) (path prompt : String) : IO UInt32 := do
   let localHooks : AgentHooks := { h with
     getVar := fun vars k => if k == "LUNG_JOURNAL" then pure (some path) else h.getVar vars k
     openFreshFenced := fun file req => do
@@ -467,8 +466,8 @@ private def reflectTurn (h : AgentHooks) (fetch : LeanJson.Compat.Json → IO (O
       return filterEnvToolPermissions SovereignReflection.permissions lim false
         {env with gate := none, inbox := none, pump := pure []} p
     drive := fun p env host report =>
-      InterpStep.driveH (SovereignReflection.protect s fetch (fun o => env.stop.set (some o))
-        (Lung.Interp.hooks env)) p host report
+      InterpStep.driveH { Lung.Interp.hooks env with getRecentText := fun _ => pure "private reflection" }
+        p host report
     archive := fun jr _ _ _ _ _ => do
       h.appendJournal jr (SovereignReflection.marker s)
       return .ok (pure ())
@@ -489,11 +488,10 @@ private def reflect (h : AgentHooks) (path : String) (revisit : Option Nat) : IO
   let some (head, es) ← reflectionSnapshot (Lung.Jnl.fileLog path) | return 2
   let docs ← Lung.Memory.connect Lung.Memory.http w.settings
   let get ← Lung.Memory.connect (fun u t b ms => Lung.httpPost u t b ms) (SovereignReflection.endpoint w.settings)
-  let fetch := fun (req : LeanJson.Compat.Json) => do
-    return (← get req.compress).toOption.bind (fun b => (LeanJson.Compat.Json.parse b).toOption)
-  SovereignReflection.run w profile es revisit fetch
+  SovereignReflection.run w profile es revisit
+    (fun req => do return (← get req.compress).toOption.bind (fun b => (LeanJson.Compat.Json.parse b).toOption))
     (fun b p => Lung.Memory.docGet docs w.config b p)
-    (reserveReflection path head w profile revisit) (reflectTurn h fetch) IO.eprintln
+    (reserveReflection path head w profile revisit) (reflectTurn h) IO.eprintln
 
 private def mkHooksWithAcp (continueJournal : Option String)
     (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :

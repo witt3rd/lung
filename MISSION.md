@@ -24,7 +24,7 @@ A continuing Being carries an evolving account of its life, relationships and wo
 
 **Experience records what happened. Narrative makes sense of what is happening. Reflection can change what we do next.** Keep track of the players, turning points, open questions and what matters now. Distinguish evidence from the Being's own explanations of causes, motives and significance. Anticipate what may happen next and why, including reasons to act, wait or stay silent. Let later evidence revise the interpretation and the anticipation without rewriting the past. A passing development can matter now without becoming a lasting lesson.
 
-Shared awareness does not require disclosure. Never carry entrusted material into a wider audience through a summary, inference or prediction. Anticipation is not authorization. [Origin and acceptance case](USER_STORIES.md#living-narratives).
+A Being remembers its own life across instances and conversations, including confidences. Changing interlocutors does not change whose memory it is. The Being exercises discretion about what to say, including what a summary, inference or prediction might reveal. Observe actual disclosures and learn from mistakes; discretion is nondeterministic, not a proved guarantee. Remembering grants nobody else direct access and does not authorize external processing, training or action. Anticipation is not authorization. [Origin and acceptance case](USER_STORIES.md#living-narratives).
 
 ## Why this framing
 

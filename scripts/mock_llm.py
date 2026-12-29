@@ -197,9 +197,7 @@ class H(BaseHTTPRequestHandler):
                         ms.append(m)
                 out = json.dumps({"status": "ok", "docs": ms, "retention": att})
         elif op == "epoch_get":
-            mem["epoch_reads"] = mem.get("epoch_reads", 0) + 1
-            if ("epoch_read" not in mem or req.get("acl") != mem["epoch_read"]["acl"]
-                    or mem["epoch_reads"] in mem.get("deny_epoch_reads", [])):
+            if "epoch_read" not in mem or req.get("acl") != mem["epoch_read"]["acl"]:
                 status, out = 404, json.dumps({"outcome": "not_found"})
             else:
                 out = json.dumps(mem["epoch_read"]["reply"])

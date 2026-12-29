@@ -1,6 +1,5 @@
 import LungSpec.ArchiveHandoff
 import LungSpec.AcpV1
-import LungSpec.InterpStep
 
 /-! MISSION.md, Narrative memory: “Let later evidence revise the interpretation
 and the anticipation without rewriting the past.” The Being decides what matters.
@@ -96,52 +95,6 @@ def verified (g : Grant) (r : Round) (reply : Json) : Bool :=
   jstr reply "outcome" == "found" && (reply.getObjVal? "epoch").toOption.any fun ep =>
     matchesEpoch g r ep && (ep.getObjVal? "provenance_refs").toOption ==
       ((request g r).getObjVal? "provenance_refs").toOption
-
-/-- docs/memory-wire.md §B/C: recheck before disclosure. A successful read at
-selection does not authorize a later use. This checks the existing confined
-archive contract, not a substitute for authenticated grants at the provider or
-an atomic check at commit. No distinction between hidden and missing evidence. -/
-def current (s : Selection) (reply : Option Json) : Bool :=
-  reply.any (verified s.grant s.experience)
-
-def noAccess := VbmWork.Outcome.blocked .noAccess "reflection source no longer confirmed" []
-
-/-- Sticky refusal across the whole batch and following model requests. -/
-def check {m : Type → Type} [Monad m] (s : Selection) (fetch : Json → m (Option Json))
-    (stopped : m (Option VbmWork.Outcome)) (stop : VbmWork.Outcome → m Unit) : m (Option VbmWork.Outcome) := do
-  if let some reason ← stopped then return some reason
-  if current s (← fetch (readRequest s.grant s.experience.seq)) then return none
-  stop noAccess
-  return some noAccess
-
-def guarded {m : Type → Type} [Monad m] (checkNow : m (Option VbmWork.Outcome))
-    (invoke : m (Bool × String)) : m (Bool × String) := do
-  match ← checkNow with
-  | some _ => return (false, "reflection source unavailable")
-  | none => invoke
-
-theorem withheld_never_invokes {m : Type → Type} [Monad m] [LawfulMonad m]
-    (o : VbmWork.Outcome) (invoke : m (Bool × String)) :
-    guarded (pure (some o)) invoke = pure (false, "reflection source unavailable") := by
-  simp [guarded]
-
-example : guarded (m := Id) none (true, "written") = (true, "written") := rfl
-example : guarded (m := Id) (some noAccess) (true, "written") = (false, "reflection source unavailable") := rfl
-
-theorem unavailable_stops (s : Selection) :
-    check (m := Id) s (fun _ => none) none (fun _ => ()) = some noAccess := by rfl
-
-/-- InterpStep.actM consults getStop before each inference, and runBatchLoopM
-runs portRun separately for each tool. Never forward private context to a
-secondary spending judge; preserve the normal spending decision and meter. -/
-def protect {m : Type → Type} [Monad m] {S G P I U A C R : Type}
-    (s : Selection) (fetch : Json → m (Option Json)) (stop : VbmWork.Outcome → m Unit)
-    (h : InterpStep.InterpHooks m S G P I U A C R) : InterpStep.InterpHooks m S G P I U A C R :=
-  let recheck := check s fetch h.getStop stop
-  { h with
-    getStop := recheck
-    getRecentText := fun _ => pure "private reflection"
-    portRun := fun p args => guarded recheck (h.portRun p args) }
 
 def reference (s : Selection) := (Json.mkObj [("agent_id",.str s.grant.agent),
   ("session_id",.str s.grant.session),("epoch_seq",toJson s.experience.seq)]).compress
