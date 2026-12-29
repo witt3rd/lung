@@ -211,7 +211,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 3.3.2 | Unverified | Component extraction is not a paired resident-memory measurement. No general rewrite. |
 | 3.3.3 | Satisfied | Consumer `b2d6da9` replayed the Markdown selection; changing the area map itself ran the full gate. Keep explicit dependencies. |
 | 4.1.1 | Satisfied | [Compiled session and Prospecta](#resumed-conversation-with-corrected-evidence), with operator-assigned scopes and a deterministic model. |
-| 4.1.2 | Partial | [Confined round recovery](#confined-round-recovery) survived a lost acknowledgement without another row mutation. Existing histories and multi-actor authority remain open. |
+| 4.1.2 | Partial | [Confined round recovery](#confined-round-recovery) survived a lost acknowledgement without another row mutation. [Forward handoff](docs/mission-reconciliation.md#native-being-dependency-audit) passed on a synthetic legacy journal. Mixed-audience authority and live migration remain open. |
 | 4.1.3 | Partial | [A due message reached the web client](#recurring-event-capacity-check) and was read back under a separate role. A resumed conversation on another channel remains open. |
 | 4.1.4 | Partial | [Living narratives](#living-narratives): two concurrent writers reconciled a real version conflict; a separate live-model trial revised an expectation across instances. Cross-channel authority remains open. |
 | 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
