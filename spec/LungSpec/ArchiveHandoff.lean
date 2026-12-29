@@ -63,6 +63,25 @@ example : view "k" [.put 1 "past",.record "archive.binding" (adopted "k"),.put 2
   forward_only [.put 1 "past"] [.put 2 "next"] "k" (by simp [isBoundary])
     (by simp [RoundArchive.aligned, RoundArchive.bindings])
 
+/-- M4, private retrospection: only the same adopted identity may select the
+signed history for private thought. Not an epoch or a backfill source. -/
+def prior (key : String) (es : List Entry) : Option (List Entry) :=
+  if RoundArchive.aligned es (some (adopted key)) then
+    some (es.takeWhile fun e => !isBoundary e)
+  else none
+
+theorem prior_bound (key : String) (es history : List Entry) (h : prior key es = some history) :
+    RoundArchive.bindings es = [adopted key] ∧ history = es.takeWhile (fun e => !isBoundary e) := by
+  unfold prior at h
+  split at h
+  · rename_i valid
+    exact ⟨RoundArchive.aligned_exact _ _ valid, (Option.some.inj h).symm⟩
+  · contradiction
+
+example : prior "k" [.put 1 "past",.record "archive.binding" (adopted "k"),.put 2 "next"] =
+    some [.put 1 "past"] := by simp [prior,RoundArchive.aligned,RoundArchive.bindings,isBoundary]
+example : prior "k" [.put 1 "past"] = none := by simp [prior,RoundArchive.aligned,RoundArchive.bindings]
+
 /-- Never trim the model context. Only the archive reader and its alignment
 check use this projection. No grant means no change to the reader. -/
 def project (w : Option MemoryWiring.Wiring) (profile : Option String) : List Entry → List Entry :=
