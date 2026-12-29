@@ -430,7 +430,7 @@ private def reflectionSnapshot (raw : Lung.Jnl.LogBackend) : IO (Option (String 
 
 /-- Hold the source fence only for local claim, never during inference. -/
 private def reserveReflection (path head : String) (w : MemoryWiring.Wiring) (profile : String)
-    (revisit : Option Nat) (s : SovereignReflection.Selection) : IO (Option String) := do
+    (revisit : LungSpec.Cli.Reflection) (s : SovereignReflection.Selection) : IO (Option String) := do
   let raw ← Lung.Jnl.fileLogFenced path
   raw.acquire
   try
@@ -482,7 +482,7 @@ private def reflectTurn (h : AgentHooks) (s : SovereignReflection.Selection) (pa
   IO.println status
   return code
 
-private def reflect (h : AgentHooks) (path : String) (revisit : Option Nat) : IO UInt32 := do
+private def reflect (h : AgentHooks) (path : String) (revisit : LungSpec.Cli.Reflection) : IO UInt32 := do
   let .ok (some w) ← memoryWiring | return 2
   let some profile ← IO.getEnv MemoryWiring.profileVar | return 2
   let some (head, es) ← reflectionSnapshot (Lung.Jnl.fileLog path) | return 2

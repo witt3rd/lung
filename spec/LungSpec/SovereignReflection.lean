@@ -1,10 +1,11 @@
 import LungSpec.ArchiveHandoff
 import LungSpec.AcpV1
+import LungSpec.Cli
 
 /-! MISSION.md, Narrative memory: “Let later evidence revise the interpretation
 and the anticipation without rewriting the past.” The Being decides what matters.
 A trusted launcher supplies one audience's bank, model route and story grant.
-A signed confirmation is necessary but insufficient: ask the recipient again.
+Check archived epochs with the recipient. A pre-handoff turn has only the signed journal.
 Neither a conversation nor a reflection authorizes an outward action. -/
 namespace LungSpec.SovereignReflection
 open LeanJson.Compat RoundArchive
@@ -46,11 +47,12 @@ structure Selection where
   grant : Grant
   experience : Round
   paths : List String
+  source : Cli.Reflection
   deriving DecidableEq
 
-/-- Only the already bound post-handoff projection is eligible. There is no
-implicit backfill, default audience or write access to a general note bank. -/
-def select (w : MemoryWiring.Wiring) (profile : String) (es : List Entry) (revisit : Option Nat) :
+/-- An explicit prior turn uses the signed prefix, never a coincident epoch.
+Automatic selection and ordinary revisits still require confirmed archive evidence. -/
+def select (w : MemoryWiring.Wiring) (profile : String) (es : List Entry) (revisit : Cli.Reflection) :
     Except String (Option Selection) := do
   let some g ← grant (some w) (some profile) | throw "missing round grant"
   let some stories := w.stories | throw "missing story grant"
@@ -63,9 +65,15 @@ def select (w : MemoryWiring.Wiring) (profile : String) (es : List Entry) (revis
     throw "incompatible or unfinished conversation"
   let paths := ((docs.staticDocs.getD []) ++ (docs.dynamicDocs.getD [])).eraseDups
   if paths.isEmpty then throw "reflection requires authorized context documents"
-  match (rounds (ChatTrace.events log)).find? (eligible log revisit) with
-  | some r => return some ⟨g,r,paths⟩
-  | none => if revisit.isSome then throw "no confirmed round at that coordinate" else return none
+  if let .prior n := revisit then
+    let some history := ArchiveHandoff.prior key es | throw "no adopted history"
+    let some r := (rounds (ChatTrace.events history)).find? (·.seq == n)
+      | throw "no answered prior turn at that coordinate"
+    return some ⟨g,r,paths,revisit⟩
+  let epoch := match revisit with | .epoch n => some n | _ => none
+  match (rounds (ChatTrace.events log)).find? (eligible log epoch) with
+  | some r => return some ⟨g,r,paths,revisit⟩
+  | none => if epoch.isSome then throw "no confirmed round at that coordinate" else return none
 
 /-- Prospecta docs/queryable-memory.md: legacy epoch reads narrow the bank's
 configured ceiling. Never request shared material or send a caller-supplied ACL. -/
@@ -97,7 +105,8 @@ def verified (g : Grant) (r : Round) (reply : Json) : Bool :=
       ((request g r).getObjVal? "provenance_refs").toOption
 
 def reference (s : Selection) := (Json.mkObj [("agent_id",.str s.grant.agent),
-  ("session_id",.str s.grant.session),("epoch_seq",toJson s.experience.seq)]).compress
+  ("session_id",.str s.grant.session),
+  (match s.source with | .prior _ => "prior_turn" | _ => "epoch_seq",toJson s.experience.seq)]).compress
 
 /-- The archive is testimony. No verbatim input is an instruction, and no
 reviewer, compiler or timer decides what the experience meant to the Being. -/
@@ -128,16 +137,18 @@ def toolSetting {m : Type → Type} [Monad m] (get : String → m (Option String
 absence. The source entry count, not model output, names the new journal. -/
 def outputPath (source : String) (count : Nat) := source ++ ".reflection." ++ toString count
 
-def claim (w : MemoryWiring.Wiring) (profile : String) (es : List Entry) (revisit : Option Nat)
+def claim (w : MemoryWiring.Wiring) (profile : String) (es : List Entry) (revisit : Cli.Reflection)
     (s : Selection) : Option Entry := do
   let some next ← (select w profile es revisit).toOption | none
   guard (next == s)
-  return .record started (toString s.experience.seq)
+  match revisit with
+  | .prior _ => return .record "reflection.prior" (reference s)
+  | _ => return .record started (toString s.experience.seq)
 
 /-- Claim before inference. A crash after the claim requires review of the signed
 reflection journal, never a second automatic model call. No queue or timer here. -/
 def run {m : Type → Type} [Monad m] (w : MemoryWiring.Wiring) (profile : String)
-    (es : List Entry) (revisit : Option Nat)
+    (es : List Entry) (revisit : Cli.Reflection)
     (fetch : Json → m (Option Json)) (getDoc : String → String → m MemoryWire.DocGetOutcome)
     (reserve : Selection → m (Option String)) (think : Selection → String → String → m UInt32)
     (say : String → m Unit) : m UInt32 := do
@@ -150,9 +161,12 @@ def run {m : Type → Type} [Monad m] (w : MemoryWiring.Wiring) (profile : Strin
     let .found doc ← getDoc chosen.grant.bank path | say "reflection context unavailable"; return 2
     unless doc.bank == chosen.grant.bank && doc.path == path do return 2
     docs := doc :: docs
-  let some reply ← fetch (readRequest chosen.grant chosen.experience.seq)
-    | say "archive unavailable or not visible"; return 2
-  unless verified chosen.grant chosen.experience reply do say "archive evidence does not match"; return 2
+  match chosen.source with
+  | .prior _ => pure ()
+  | _ =>
+    let some reply ← fetch (readRequest chosen.grant chosen.experience.seq)
+      | say "archive unavailable or not visible"; return 2
+    unless verified chosen.grant chosen.experience reply do say "archive evidence does not match"; return 2
   let some journal ← reserve chosen | say "reflection claim refused"; return 2
   think chosen journal (prompt chosen docs.reverse)
 

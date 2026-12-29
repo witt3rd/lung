@@ -50,7 +50,7 @@ structure Plan where
   limits     : Option Unit := none
   verify     : Option String := none
   archiveBind : Option (String × String) := none
-  reflect : Option (String × Option Nat) := none
+  reflect : Option (String × Cli.Reflection) := none
   numbers    : Option String := none
   outcome    : Option String := none
   roundEnd   : Option String := none

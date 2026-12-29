@@ -582,5 +582,34 @@ rc=0; reflect "$prof" "$first" || rc=$?
 [ "$rc" = 2 ] && [ ! -e "$T/bo/4.json" ] && ran_case || fail 'recursive reflection'
 reflect "$prof" "$j" --revisit 0 && jq -e '.messages|tostring|contains("reconsidered")' "$T/bo/4.json" >/dev/null && ran_case || fail 'retrospective did not see current account'
 [ "$(count '^memory epoch_put')" = 1 ] && [ "$(count '^memory doc_put')" = 1 ] && [ "$(count '^memory epoch_get')" = 2 ] && ran_case || fail 'reflection duplicated experience or compelled a write'
+rc=0; reflect "$prof" "$j" --prior 0 || rc=$?
+[ "$rc" = 2 ] && [ ! -e "$T/bo/5.json" ] && ran_case || fail 'fresh archive treated as adopted'
+# One identity, independent signed conversations. Prior 0 and forward epoch 0
+# have distinct sources. Neither the transcript nor any other conversation is exported.
+docmock '{"memory":{"token":"mt","records":[],"docs":[{"bank":"b1","path":"story","content":"current account"}]},
+  "replies":["old spring answer","old autumn answer","reflection one","reflection two"]}'
+for season in spring autumn; do
+  j="$T/$season"
+  chat_archive "$(mem_profile "$port")" "$season participant" || fail 'historical chat'
+  cp "$j" "$j.before"
+  head_id=$(jq -er .head "$j.sig")
+  forward=$(mem_profile "$port" | jq -c --arg h "$head_id" '.dynamic_docs=["story"] | .story_paths=[] | .round_archive={bank:"b1",agent_id:"a",principal:"reader",session_id:("forward-"+$h)}')
+  bind_chat "$forward" archive-bind "$j" "$head_id" || fail 'historical adoption'
+  printf '%s' "$forward" >"$j.profile"
+done
+for season in spring autumn; do
+  j="$T/$season"; forward=$(<"$j.profile")
+  if [ "$season" = spring ]; then other=autumn; n=3; else other=spring; n=4; fi
+  for denied in "$(jq -c '.round_archive.agent_id="other"' <<<"$forward")" "$(<"$T/$other.profile")"; do
+    rc=0; reflect "$denied" "$j" --prior 0 || rc=$?
+    [ "$rc" = 2 ] && [ ! -e "$T/bo/$n.json" ] && ran_case || fail 'different identity or history reached inference'
+  done
+  rc=0; reflect "$forward" "$j" --revisit 0 || rc=$?
+  [ "$rc" = 2 ] && [ ! -e "$T/bo/$n.json" ] && ran_case || fail 'prior turn mistaken for epoch'
+  reflect "$forward" "$j" --prior 0 || fail 'prior reflection refused'
+  jq -e --arg s "$season" --arg o "$other" '.messages|tostring|contains($s+" participant") and contains("old "+$s+" answer") and contains("prior_turn") and contains("current account") and (contains($o)|not)' "$T/bo/$n.json" >/dev/null && ran_case || fail 'wrong prior evidence'
+  cmp -n "$(wc -c < "$j.before")" "$j.before" "$j" && bind_chat "$forward" verify-journal "$j" && [ "$(recs "$j" reflection.prior)" = 1 ] && [ "$(recs "$j" reflection.started)" = 0 ] && ran_case || fail 'changed history or claimed a forward epoch'
+done
+[ "$(count '^memory epoch_')" = 0 ] && [ "$(count '^memory doc_put')" = 0 ] && ran_case || fail 'historical reflection contacted archive or wrote documents'
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

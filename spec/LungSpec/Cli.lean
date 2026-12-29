@@ -90,7 +90,7 @@ def Usage.text : Usage → String
   | .acp => "usage: lung-agent --acp [--continue JOURNAL]"
   | .messageFile => "usage: lung-agent [chat] --message-file PATH|-"
   | .archiveBind => "usage: lung-agent archive-bind JOURNAL REVIEWED_HEAD"
-  | .reflect => "usage: lung-agent reflect JOURNAL [--revisit EPOCH]"
+  | .reflect => "usage: lung-agent reflect JOURNAL [--revisit EPOCH | --prior TURN]"
 
 /-- **`judge`'s refusal lists the table's sets and only them**: the `SET:` words are `setNames`, which is `Questions.set`'s
 rows (`verb_mem_iff`), so the usage text has no second copy of the table to fall out of step. -/
@@ -104,6 +104,12 @@ def Usage.exit (_ : Usage) : Nat := 2
 
 theorem usage_exit (u : Usage) : u.exit = 2 := rfl
 
+inductive Reflection
+  | next
+  | epoch (seq : Nat)
+  | prior (turn : Nat)
+  deriving DecidableEq, Repr
+
 inductive Command
   | run (prompt : String)
   | runFile (file : String)
@@ -112,7 +118,7 @@ inductive Command
   | limits
   | verifyJournal (path : String)
   | archiveBind (path head : String)
-  | reflect (path : String) (revisit : Option Nat)
+  | reflect (path : String) (revisit : Reflection)
   | numbers (path : String)      -- `usage JOURNAL`: the per-call numbers of a journal (`LungSpec.CallNumbers`)
   | outcome (path : String)      -- `outcome JOURNAL`: the run's typed end, one JSON line (`LungSpec.Outcome.outcomeOf`); a journal with no outcome record says `none`
   | roundEnd (path : String)     -- `round-end JOURNAL`: the LAST round end's typed payload, one JSON line (`LungSpec.SessionRound.roundOutcomeOf`): what a harness reads a session's item from; a journal with no round end says `none`
@@ -192,9 +198,12 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "limits" => .limits
   | "verify-journal" => .verifyJournal (r.getD 0 defaultJournal)
   | "reflect" => match r with
-    | [p] => .reflect p none
+    | [p] => .reflect p .next
+    | [p, "--prior", n] => match n.toNat? with
+      | some i => .reflect p (.prior i)
+      | none => .usage .reflect
     | [p, "--revisit", n] => match n.toNat? with
-      | some i => .reflect p (some i)
+      | some i => .reflect p (.epoch i)
       | none => .usage .reflect
     | _ => .usage .reflect
   | "archive-bind" => match r with | [p, head] => .archiveBind p head | _ => .usage .archiveBind
@@ -479,8 +488,9 @@ def Command.render : Command → List String
   | .limits => ["limits"]
   | .verifyJournal p => ["verify-journal", p]
   | .archiveBind p h => ["archive-bind", p, h]
-  | .reflect p none => ["reflect", p]
-  | .reflect p (some n) => ["reflect", p, "--revisit", Nat.repr n]
+  | .reflect p .next => ["reflect", p]
+  | .reflect p (.epoch n) => ["reflect", p, "--revisit", Nat.repr n]
+  | .reflect p (.prior n) => ["reflect", p, "--prior", Nat.repr n]
   | .numbers p => ["usage", p]
   | .outcome p => ["outcome", p]
   | .roundEnd p => ["round-end", p]

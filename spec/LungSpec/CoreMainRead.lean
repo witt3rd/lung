@@ -380,7 +380,7 @@ structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef 
   registerInstance : Option String → String → Option String → m Unit
   runVerify        : String → m UInt32
   bindArchive      : String → String → m Bool
-  reflect          : String → Option Nat → m UInt32
+  reflect          : String → Cli.Reflection → m UInt32
   runUsage         : String → Bool → m UInt32
   runOutcome       : String → Bool → m UInt32
   runRoundEnd      : String → Bool → m UInt32

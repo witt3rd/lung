@@ -112,6 +112,8 @@ In a separate synthetic garden scenario, two scripted exchanges supplied the obs
 
 This demonstrates a revisable account, not approval of a general lesson. No live Being history, unattended scheduling, mixed-audience processing, or pre-binding retrospective was exercised. The existing Python duty remains active pending cutover.
 
+**Later private retrospective (4.2.2, still Partial).** `scripts/test_core_recover.sh` uses the compiled agent, two synthetic signed chats adopted under one identity, a loopback document service and a scripted model. `reflect --prior 0` supplied each earlier exchange with the current account, preserved both signed prefixes and made no epoch requests. Changing the agent or swapping profiles refused before inference. This tests binding agreement, not caller authentication, the founding import or conversational discretion.
+
 ### Supervised reflection and correction
 
 An isolated consumer called `Lung.Memory.reflectEnd` after a compiled pool worker saw `pending` rejected and landed `confirmed` at a local Git recipient. It supplied the archived brief, typed completion and a report assembled from the observed commit and acknowledgement, not the tool log. A separate `lung-agent chat` turn used a deterministic writer fixture. Of two candidates, only the one citing the actual pool message and generation reached the admission judge. The hook retained that observation in a separate staging bank on compiled Prospecta `668b87a2d200` and PostgreSQL 16. A second call with the recorded reflection did not call the writer again.
