@@ -29,7 +29,7 @@ that plan that is not an effect, as total functions with theorems and a witness 
    answer. Theorems: `mem_takenOf`, `short_length`, `routerAnswer_obj`.
 5. **The orchestrator's launch** (`launchEnv`, `reviewEnv`, `factsOf`): the agent's environment, the orchestrator's own, and the plan's facts. Theorems: `launchEnv_foreign`, `launchEnv_own`,
    `reviewEnv_foreign`, `reviewEnv_own`, `factsOf_agentCommand`.
-6. **The command line** (`parseArgs`): `run`, `reap ID` or the usage line. Theorems: `parseArgs_run`, `parseArgs_reap`, `parseArgs_other`.
+6. **The command line** (`parseArgs`): `run`, `reap ID`, `shadow` or the usage line. Theorems: `parseArgs_run`, `parseArgs_reap`, `parseArgs_other`.
 8. **The end of a run as acts** (`Proc`, `endAct`, `endActs`, `endIn`, `projectGate`). Theorems: `endAct_patch`, `endAct_evidence`, `endAct_prune`, `endActs_last`, `endAct_branchDelete`, `endAct_wtRemove`, `endIn_hasWork`, `projectGate_valid`, `projectGate_invalid`.
 7. **Reading the files, and the child's `PATH`** (`parseJson`, `projectOf`, `meOf`, `claimOf`, `pathEnv`). Theorems: `pathEnv_none`, `pathEnv_some`.
 
@@ -368,15 +368,19 @@ example : answerText [.assistant "text", .turnEnd .answered none] = some "text" 
 
 /-! ## 6. The command line -/
 
-/-- **The command line**: `run` is `some none`, `reap ID` is `some (some ID)`, anything else is the usage line (`none`). -/
-def parseArgs : List String → Option (Option String)
-  | ["run"] => some none
-  | ["reap", id] => some (some id)
+inductive Command where
+  | run | reap (id : String) | shadow
+  deriving DecidableEq
+
+def parseArgs : List String → Option Command
+  | ["run"] => some .run
+  | ["reap", id] => some (.reap id)
+  | ["shadow"] => some .shadow
   | _ => none
 
-theorem parseArgs_run : parseArgs ["run"] = some none := rfl
-
-theorem parseArgs_reap (id : String) : parseArgs ["reap", id] = some (some id) := rfl
+theorem parseArgs_run : parseArgs ["run"] = some .run := rfl
+theorem parseArgs_reap (id : String) : parseArgs ["reap", id] = some (.reap id) := rfl
+theorem parseArgs_shadow : parseArgs ["shadow"] = some .shadow := rfl
 
 theorem parseArgs_other : parseArgs [] = none ∧ parseArgs ["run", "x"] = none := by decide
 
