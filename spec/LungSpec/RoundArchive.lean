@@ -67,28 +67,51 @@ example : rounds pair = [] := by decide +kernel
 example : rounds (pair ++ [⟨3,1,.turnEnd .answered none⟩]) = [⟨0,"q","a"⟩] := by decide +kernel
 example : rounds (pair ++ [⟨3,1,.toolCall "i" "t" "args"⟩,⟨4,1,.turnEnd .answered none⟩]) = [] := by decide +kernel
 
+/-- One reader and coordinate for both storage and retrieval. The launcher
+supplies the identity; the service independently bounds this request. -/
+def accessFields (g : Grant) (n : Nat) : List (String × Json) := [
+  ("bank",.str g.bank),("agent_id",.str g.agent),("session_id",.str g.session),("epoch_seq",toJson n),
+  ("acl",Json.mkObj [("principal",.str g.principal),("authorized_scopes",.arr #[]),("allow_shared",.bool false)])]
+
+def readRequest (g : Grant) (n : Nat) := Json.mkObj (accessFields g n)
+
 def request (g : Grant) (r : Round) : Json :=
   let turns : List QueryableMemory.EpochTurn := [⟨"user",r.question,0⟩,⟨"assistant",r.answer,1⟩]
-  Json.mkObj [("op",.str "epoch_put"),("bank",.str g.bank),("agent_id",.str g.agent),
-    ("session_id",.str g.session),("epoch_seq",toJson r.seq),("visibility_scope",.str "confined"),
+  Json.mkObj <| accessFields g r.seq ++ [("op",.str "epoch_put"),("visibility_scope",.str "confined"),
     ("acl_principals",.arr #[.str g.principal]),("turns",.arr (turns.map (·.toJson)).toArray),
     ("provenance_refs",.arr #[Json.mkObj [("source_key",.str (DurablePlan.sha256Hex
       (Json.arr (#[g.bank,g.agent,g.session,toString r.seq,r.question,r.answer].map Json.str)).compress))]])]
 
-/-- Prospecta docs/queryable-memory.md, Epoch receipts. A fresh per-round key
-never requires extension. Accept only the exact returned confined projection. -/
-def confirmed (g : Grant) (r : Round) (j : Json) : Bool :=
-  (jstr j "outcome" == "created" || jstr j "outcome" == "replayed") &&
+/-- Both paths require the same identity, active projection and complete text pair. -/
+def matchesEpoch (g : Grant) (r : Round) (j : Json) : Bool :=
+  (j.getObjVal? "acl_principals").toOption == some (.arr #[.str g.principal]) &&
   jstr j "bank_id" == g.bank && jstr j "agent_id" == g.agent && jstr j "session_id" == g.session &&
   jreq j "epoch_seq" == some r.seq && jstr j "visibility_scope" == "confined" &&
   jstr j "standing" == "active" && jstr j "skeletal_text" == s!"[user#0] {r.question}\n[assistant#1] {r.answer}"
 
+/-- Prospecta docs/queryable-memory.md: storage alone is not confirmation. -/
+def confirmed (g : Grant) (r : Round) (j : Json) : Bool :=
+  (jstr j "outcome" == "created" || jstr j "outcome" == "replayed") &&
+    (j.getObjVal? "readback").toOption == some (.bool true) && matchesEpoch g r j
+
+theorem confirmation_readback (g : Grant) (r : Round) (j : Json) (h : confirmed g r j = true) :
+    (j.getObjVal? "readback").toOption = some (.bool true) ∧ matchesEpoch g r j = true := by
+  simp only [confirmed, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.2,h.2⟩
+
+theorem same_audience (g : Grant) (r : Round) (j : Json) (h : matchesEpoch g r j = true) :
+    jstr j "bank_id" = g.bank ∧ (j.getObjVal? "acl_principals").toOption = some (.arr #[.str g.principal]) := by
+  simp only [matchesEpoch, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1.1.1.1.1.2,h.1.1.1.1.1.1.1⟩
+
 theorem confirmed_confined (g : Grant) (r : Round) (j : Json) (h : confirmed g r j = true) :
     jstr j "visibility_scope" = "confined" ∧ jreq j "epoch_seq" = some r.seq := by
-  simp only [confirmed, Bool.and_eq_true, beq_iff_eq] at h
-  exact ⟨h.1.1.2,h.1.1.1.2⟩
+  have hm := (confirmation_readback g r j h).2
+  simp only [matchesEpoch, Bool.and_eq_true, beq_iff_eq] at hm
+  exact ⟨hm.1.1.2,hm.1.1.1.2⟩
 
 private def sample : Json := Json.mkObj [("outcome","replayed"),("bank_id","b"),("agent_id","a"),
+  ("readback",.bool true),("acl_principals",.arr #["p"]),
   ("session_id","s"),("epoch_seq",0),("visibility_scope","confined"),("standing","active"),
   ("skeletal_text","[user#0] q\n[assistant#1] a")]
 example : confirmed ⟨"b","a","s","p"⟩ ⟨0,"q","a"⟩ sample = true := by decide +kernel

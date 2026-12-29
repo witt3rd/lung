@@ -104,24 +104,6 @@ def select (w : MemoryWiring.Wiring) (profile : String) (es : List Entry) (revis
   | r :: rs => return some ⟨g,r,rs,paths,revisit⟩
   | [] => if epoch.isSome then throw "no confirmed round at that coordinate" else return none
 
-/-- Prospecta docs/queryable-memory.md: legacy epoch reads narrow the bank's
-configured ceiling. Never request shared material or send a caller-supplied ACL. -/
-def readRequest (g : Grant) (n : Nat) : Json := Json.mkObj [
-  ("bank",.str g.bank),("agent_id",.str g.agent),("session_id",.str g.session),("epoch_seq",toJson n),
-  ("acl",Json.mkObj [("principal",.str g.principal),("authorized_scopes",.arr #[]),("allow_shared",.bool false)])]
-
-def matchesEpoch (g : Grant) (r : Round) (ep : Json) : Bool :=
-  jstr ep "bank_id" == g.bank &&
-    jstr ep "session_id" == g.session && jstr ep "agent_id" == g.agent && jreq ep "epoch_seq" == some r.seq &&
-    jstr ep "standing" == "active" && jstr ep "visibility_scope" == "confined" &&
-    (ep.getObjVal? "acl_principals").toOption == some (.arr #[.str g.principal]) &&
-    jstr ep "skeletal_text" == s!"[user#0] {r.question}\n[assistant#1] {r.answer}"
-
-theorem same_audience (g : Grant) (r : Round) (ep : Json) (h : matchesEpoch g r ep = true) :
-    jstr ep "bank_id" = g.bank ∧ (ep.getObjVal? "acl_principals").toOption = some (.arr #[.str g.principal]) := by
-  simp only [matchesEpoch, Bool.and_eq_true, beq_iff_eq] at h
-  exact ⟨h.1.1.1.1.1.1.1,h.1.2⟩
-
 private def sampleGrant : Grant := ⟨"b","a","s","p"⟩
 example : matchesEpoch sampleGrant exampleRound
     (Json.mkObj [("bank_id","b"),("agent_id","a"),("session_id","s"),("epoch_seq",0),

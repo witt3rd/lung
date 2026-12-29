@@ -2919,7 +2919,7 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
         (match (optStr j "raw_wire_uri").join with | some u => [("raw_wire_uri", .str u)] | none => []) ++
         -- Preserve explicit confinement and provenance; omitting the scope would
         -- make the native provider default to shared. Never repair invalid ACLs.
-        (["visibility_scope", "acl_principals", "scope_id", "provenance_refs"].filterMap fun k =>
+        (["visibility_scope", "acl_principals", "scope_id", "provenance_refs", "acl"].filterMap fun k =>
           (j.getObjVal? k).toOption.map (k, ·)) ++
         (match j.getObjVal? "turns" with | .ok t@(.arr _) => [("turns", t)] | _ => [("turns", Json.arr #[])])
       (op, bank, base ++ "/epochs/put", (Json.mkObj fs).compress)

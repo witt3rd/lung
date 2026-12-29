@@ -480,8 +480,8 @@ PY
 done
 # The real chat journal, not synthetic user records. Only the first response is lost.
 docmock '{"replies":["answer one","answer two"],"memory":{"token":"mt","records":[],"epoch_receipts":[null,
-  {"outcome":"replayed","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question one\n[assistant#1] answer one"},
-  {"outcome":"created","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":1,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question two\n[assistant#1] answer two"}]}}'
+  {"outcome":"replayed","readback":true,"acl_principals":["reader"],"bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question one\n[assistant#1] answer one"},
+  {"outcome":"created","readback":true,"acl_principals":["reader"],"bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":1,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question two\n[assistant#1] answer two"}]}}'
 j="$T/chat-archive"
 prof=$(mem_profile "$port" | jq -c '.round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
 chat_archive() { wenv archive "$1" LUNG_NO_PYTHON=1 LUNG_JOURNAL="$j" timeout 60 .lake/build/bin/lung-agent chat "${@:2}" >"$T/out1" 2>&1; }
@@ -491,7 +491,7 @@ for other in "$(jq -c '.round_archive.principal="other"' <<<"$prof")" "$(mem_pro
   [ "$rc" = 2 ] && ran_case || fail 'changed or removed archive grant allowed'
 done
 chat_archive "$prof" --recover "$j" && chat_archive "$prof" --recover "$j" && chat_archive "$prof" --continue "$j" --message 'question two' || fail 'archive replay/continuation'
-jq -se 'length==3 and .[0]==.[1] and .[2].epoch_seq==1 and all(.visibility_scope=="confined" and .acl_principals==["reader"] and (.turns|length)==2 and (.provenance_refs|length)==1 and (has("raw_wire_uri")|not))' "$T/held" >/dev/null && ran_case || fail 'archive replay changed scope, payload or count'
+jq -se 'length==3 and .[0]==.[1] and .[2].epoch_seq==1 and all(.acl=={principal:"reader",authorized_scopes:[],allow_shared:false} and .visibility_scope=="confined" and .acl_principals==["reader"] and (.turns|length)==2 and (.provenance_refs|length)==1 and (has("raw_wire_uri")|not))' "$T/held" >/dev/null && ran_case || fail 'archive replay changed scope, payload or count'
 jq -se '[.[]|select(.kind=="archive.confirmed")|.j]==["0","1"]' "$j" >/dev/null && [ ! -e "$T/bo/3.json" ] && ran_case || fail 'archive recovery repeated inference or acknowledgement'
 # Forward handoff: preserve an unbound signed conversation. The new archive
 # must start at the marker, not at the first delivery in the chat journal.
@@ -518,11 +518,18 @@ cmp -n "$(wc -c < "$T/prior")" "$T/prior" "$j" && bind_chat "$forward" verify-jo
 jq -e '.messages | tostring | contains("old answer")' "$T/bo/2.json" >/dev/null && ran_case || fail 'prior context lost'
 jq -se --arg id "forward-$head_id" 'length==1 and .[0].session_id==$id and .[0].epoch_seq==0 and [.[0].turns[].content]==["new question","new answer"]' "$T/held" >/dev/null && ran_case || fail 'prior history exported or new round missing'
 # A 200 with a different visibility is not a receipt for this round.
-docmock '{"replies":["answer"],"memory":{"token":"mt","epoch_receipts":[{"outcome":"created","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"shared","skeletal_text":"[user#0] question\n[assistant#1] answer"}]}}'
+docmock '{"replies":["answer"],"memory":{"token":"mt","epoch_receipts":[{"outcome":"created","readback":true,"acl_principals":["reader"],"bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"shared","skeletal_text":"[user#0] question\n[assistant#1] answer"}]}}'
 prof=$(mem_profile "$port" | jq -c '.round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
 j="$T/chat-wrong-receipt"
 chat_archive "$prof" question && chat_archive "$prof" --recover "$j" || fail 'wrong receipt altered chat outcome'
 jq -se 'any(.kind=="archive.refused") and all(.kind!="archive.confirmed")' "$j" >/dev/null && [ "$(wc -l < "$T/held")" = 1 ] && ran_case || fail 'foreign receipt confirmed or retried'
+# Storage alone, or readback as another principal, cannot confirm an exchange.
+for patch in '{}' '{"readback":true,"acl_principals":["other"]}'; do
+  docmock "$(jq -cn --argjson patch "$patch" '{replies:["answer"],memory:{token:"mt",epoch_receipts:[({outcome:"created",bank_id:"b1",agent_id:"a",session_id:"s",epoch_seq:0,standing:"active",visibility_scope:"confined",acl_principals:["reader"],skeletal_text:"[user#0] question\n[assistant#1] answer"}+$patch)]}}')"
+  j="$(mktemp -d "$T/reader.XXXXXXXX")/journal"
+  prof=$(mem_profile "$port" | jq -c '.round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
+  chat_archive "$prof" question && jq -se 'any(.kind=="archive.refused") and all(.kind!="archive.confirmed")' "$j" >/dev/null && ran_case || fail 'unreadable archive confirmed'
+done
 # Two sessions on one narrative bank. A stale update must not overwrite the
 # earlier observation. Only the explicitly reconciled revision may follow it.
 docmock '{"memory":{"token":"mt","docs":[{"bank":"b1","path":"trip","content":"bags"},{"bank":"b1","path":"repair","content":"noon"}]},"replies":[
@@ -560,7 +567,7 @@ chat_archive "$story" --recover "$j" || :
 # A confirmed experience, a voluntary revision, then an explicit rereading
 # that changes nothing. The reflection is not a new lived conversation.
 docmock '{"memory":{"token":"mt","docs":[{"bank":"b1","path":"story","content":"original"}],
-  "epoch_receipts":[{"outcome":"created","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question\n[assistant#1] answer"}],
+  "epoch_receipts":[{"outcome":"created","readback":true,"acl_principals":["reader"],"bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question\n[assistant#1] answer"}],
   "epoch_read":{"acl":{"principal":"reader","authorized_scopes":[],"allow_shared":false},"reply":{"outcome":"found","epoch":{
     "bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","acl_principals":["reader"],
     "provenance_refs":[{"source_key":"e3052f2cb29d25a7e6448903ec1bf35e366fcead903087808b67e3016284beaa"}],"skeletal_text":"[user#0] question\n[assistant#1] answer"}}}},
@@ -622,7 +629,7 @@ receipts=[]; replies=[]
 for n,q in enumerate(['EARLY','LATER']):
     src=json.dumps(['b1','a','s',str(n),q,'ack'],separators=(',',':')).encode()
     epoch=dict(bank_id='b1',agent_id='a',session_id='s',epoch_seq=n,standing='active',visibility_scope='confined',acl_principals=['reader'],provenance_refs=[dict(source_key=hashlib.sha256(src).hexdigest())],skeletal_text=f'[user#0] {q}\n[assistant#1] ack')
-    receipts.append(dict(epoch,outcome='created')); replies.append(dict(outcome='found',epoch=epoch))
+    receipts.append(dict(epoch,outcome='created',readback=True)); replies.append(dict(outcome='found',epoch=epoch))
 print(json.dumps(dict(memory=dict(token='mt',docs=[dict(bank='b1',path='story',content='now')],epoch_receipts=receipts,epoch_read=dict(acl=dict(principal='reader',authorized_scopes=[],allow_shared=False),reply=replies)),replies=['ack','ack','considered','reread'])))
 PY
 )"
