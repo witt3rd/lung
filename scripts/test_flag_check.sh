@@ -14,8 +14,11 @@ cd "$(dirname "$0")/.."
 
 LC=$PWD/.lake/build/bin/lung-check
 [ -x "$LC" ] || { echo "tier1: flag-check: missing binary $LC" >&2; exit 1; }
-# Ensure shipped executable roots and umbrella modules read via importModules match the active Lean toolchain
-flock .lake/test-build.lock lake build LungSpec Lung Lung.OrchestrateExe Lung.QueueExe Lung.StewardExe Lung.WorkExe Lung.ServeExe Lung.DispatchExe Lung.JudgeReportExe Lung.TelemetryExe Lung.OnboardExe >/dev/null
+# Hold through importModules, not just compilation: concurrent ClosureGate and
+# flag-check imports stalled lease renewal in the pool (delivery 7905).
+exec 9>.lake/test-build.lock
+flock 9
+lake build LungSpec Lung Lung.OrchestrateExe Lung.QueueExe Lung.StewardExe Lung.WorkExe Lung.ServeExe Lung.DispatchExe Lung.JudgeReportExe Lung.TelemetryExe Lung.OnboardExe >/dev/null
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-flag-check.XXXXXX")
 trap 'rm -rf -- "$T"' EXIT

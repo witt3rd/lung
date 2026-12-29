@@ -14,7 +14,11 @@ trap 'rm -rf "$T"' EXIT
 fail() { echo "tier1: lean-free: $1" >&2; exit 1; }
 
 # 1. Ensure ClosureGate imports (LungSpec, Lung) are built for the active Lean toolchain, then run self-test
-flock .lake/test-build.lock lake build LungSpec Lung >/dev/null
+# Share the build lock with test_flag_check.sh through every large import,
+# including the negative control. Failure to lock must fail the suite itself.
+exec 9>.lake/test-build.lock
+flock 9
+lake build LungSpec Lung >/dev/null
 lake env lean --run scripts/ClosureGate.lean --lean-free-selftest > "$T/selftest.out" 2>&1 || {
   cat "$T/selftest.out" >&2
   fail "ClosureGate --lean-free-selftest failed"
@@ -23,7 +27,7 @@ grep -q 'lean-free selftest ok' "$T/selftest.out" && ran_case || fail "unexpecte
 
 # 2. Lean-free executable roots (ensure all checked roots are freshly built for the active Lean toolchain)
 ROOTS=(Lung.Skeleton Lung.ProtectedExe Lung.JudgeReportExe Lung.TelemetryExe Lung.WorkExe Lung.ServeExe Lung.DispatchExe Lung.QueueExe Lung.CoreMain)
-flock .lake/test-build.lock lake build "${ROOTS[@]}" >/dev/null
+lake build "${ROOTS[@]}" >/dev/null
 lake env lean --run scripts/ClosureGate.lean --lean-free "${ROOTS[@]}" > "$T/roots.out" 2>&1 || {
   cat "$T/roots.out" >&2
   fail "ClosureGate --lean-free ${ROOTS[*]} failed"
