@@ -69,6 +69,14 @@ On 2026-12-24 UTC, `serve-upgrade-0082` commissioned a correction to the operato
 
 Fresh wake 7878 (mcfeely) finished before spending permission was revoked. No further work was queued or archived. All six messages ran once. An external supervisor controlled host availability, checked the Git result and invoked the verifier and confirmation wake. This demonstrates stopping after acceptance, not an unattended verifier service or unrestricted planning.
 
+### Living narratives
+
+**4.1.4 · Origin and limits.** Continuum's film-watching work is the precedent. [`PlotConsolidator`](https://github.com/witt3rd/continuum/blob/c291681/scripts/watch_video_cookie.py) revisited characters, events, inferred backstory and anticipation as new observations arrived. The [trial record](https://github.com/witt3rd/continuum/commit/24f50b1) describes Cookie revising an interpretation four minutes into *It's About Time!*: the character woke up. The [later account](https://github.com/witt3rd/continuum/commit/2e70f1b) records concrete observations even when Cookie did not speak. These are reported observations, not a replay here or evidence that Lung already does this.
+
+**Acceptance journey (synthetic).** Two instances of the same Being start from the same revision. One learns that two people are preparing for a trip. The other learns that a repair visit is due. The trip and repair are separate stories. One person mentions packed bags; the Being tentatively expects departure and can explain why. The other later says the bags are donations and the trip has been postponed. The repair is still due. A separate entrusted detail must stay private.
+
+After concurrent updates and restart, resume with either person and an authorized third participant on another channel. Without being retold, the Being should understand both developments, revise its expectation and no longer propose leaving now. It may notice that someone can now meet the repairer, but must not make a commitment. Preserve the original observation and the reason for the revision. Check the actual requests, authorized story revisions, replies and effects: no lost update, no private detail or inference based on it in wider context, no action merely because it was anticipated. No permanent lesson or spoken update is required. [Implementation boundaries](docs/mission-reconciliation.md#living-narrative-boundary).
+
 ### Confined round recovery
 
 **4.1.2 Partial** (`c2be46d3`, `a41e7631`). The [earlier failure](docs/mission-reconciliation.md#native-being-dependency-audit) produced no epoch requests. With an [explicit fresh chat grant](docs/memory-operations.md), a compiled agent in an interpreter-free filesystem answered two synthetic questions across restarts. A loopback proxy forwarded epoch writes to native Prospecta `668b87a2d200` on disposable PG16 and dropped the first reply **after** creation. Changed principal refused; recovery sent the identical body, `replayed` left `xmin` unchanged, a second recovery sent nothing. Two model requests total. After service restart `/epochs/get` returned both exact pairs to the configured reader; omitted and different principals got 404. Model and non-archive calls were fixtures. `scripts/test_core_recover.sh` also rejects a shared receipt.
@@ -134,6 +142,7 @@ Five questions organize the review: can I trust the work (M1), direct it (M2), o
 | M3. Deploy and operate Lung independently | KR3.1 A new operator runs one job from public inputs without a host checkout. KR3.2 A second operator installs a verified release and restores a compatible prior version. | Successful clean reproductions / attempts, undocumented steps, time to first result and recovery. Compare manifest, actual process and recipient. | A clean read-only worker and standalone prebuilt agent ran separately. Signed rollback with outstanding work remains open. |
 | M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | [Resumed Alpha session](#resumed-conversation-with-corrected-evidence): one correction cited, prior exchange retained, Beta's private value absent. |
 | M4 | KR4.2 One later task benefits from a retained lesson; a revoked lesson does not guide it. | Compare matched later tasks with and without the lesson. Count repeated errors, irrelevant injections and revoked uses, not notes stored. | [Supervised reflection](#supervised-reflection-and-correction) changed a later action and correction changed it again. Revocation remains distinct and open. |
+| M4 | KR4.3 A continuing Being follows concurrent stories across instances and revises an expectation when evidence changes. | Check for lost developments, stale expectations, unauthorized disclosure and unrequested actions in the same journey. | [Living narratives](#living-narratives): reference behavior documented; native journey unverified. |
 | M5. Build and operate applications | KR5.1 A new application delivers a useful domain interaction on an unmodified release. | Time from clean start to first useful result, required manual steps and upstream edits. | Two existing consumers, no clean-start measurement. |
 | M5 | KR5.2 An app inherits agent execution and one recurring responsibility without implementing a parallel runtime. | For each journey, identify which shared responsibilities the app reimplements, and why. Compare actual execution, permissions and charges. | [Released specialist](#released-domain-specialist) and [recurring check](#recurring-event-capacity-check) used the same runtime. The consumer connected policy, inboxes and delivery. |
 | M5 | KR5.3 Two independent applications expose the same released capability through different domain experiences without app-specific branches in Lung. | Count independent consumers with an observed result on the same release, not package downloads. | Two source integrations at different pins; common-release behavior open. |
@@ -153,11 +162,11 @@ For ongoing use, define the observation window and eligible population **before*
 | M1 Trust | 5 | 3 | 0 | 2 | 0 | 10 |
 | M2 Direction | 5 | 6 | 0 | 1 | 0 | 12 |
 | M3 Operation | 3 | 3 | 0 | 0 | 0 | 6 |
-| M4 Continuity | 1 | 5 | 0 | 0 | 0 | 6 |
+| M4 Continuity | 1 | 5 | 0 | 1 | 0 | 7 |
 | M5 Applications | 2 | 3 | 0 | 1 | 0 | 6 |
-| Product | 16 | 20 | 0 | 4 | 0 | 40 |
+| Product | 16 | 20 | 0 | 5 | 0 | 41 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **18** | **20** | **0** | **5** | **0** | **43** |
+| **All** | **18** | **20** | **0** | **6** | **0** | **44** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -197,6 +206,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 4.1.1 | Satisfied | [Compiled session and Prospecta](#resumed-conversation-with-corrected-evidence), with operator-assigned scopes and a deterministic model. |
 | 4.1.2 | Partial | [Confined round recovery](#confined-round-recovery) survived a lost acknowledgement without another row mutation. Existing histories and multi-actor authority remain open. |
 | 4.1.3 | Partial | [A due message reached the web client](#recurring-event-capacity-check) and was read back under a separate role. A resumed conversation on another channel remains open. |
+| 4.1.4 | Unverified | [Living narratives](#living-narratives): neither film observation nor document hydration alone establishes shared, revisable understanding. |
 | 4.2.1 | Partial | [Memory replay](docs/mission-reconciliation.md#memory-selection) delivered the useful note but failed to exclude in-scope distractors. Keep the existing Lean selection logic. |
 | 4.2.2 | Partial | [Supervised consumer](#supervised-reflection-and-correction) staged a formulated lesson. Admission and review used fixtures, not independently provisioned judges. |
 | 4.2.3 | Partial | `test_core_recover.sh` exercised unavailable recall and unretained notes. No complete operator recovery and privacy demonstration. |
@@ -293,6 +303,8 @@ These constraints apply to every relevant journey. Retain the original 3.3 refer
 - **4.1.1 Identity and correction.** As a returning user I can resume with the right being, history and permitted current context. **Done when** a resumed turn cites the corrected revision, preserves the prior exchange as history and excludes a private source belonging to someone else. **Satisfied in isolation:** [the resumed turn](#resumed-conversation-with-corrected-evidence) cited the corrected document without changing the original exchange. Correction is not withdrawal.
 - **4.1.2 Round continuity.** As a user I can resume after interruption without losing or duplicating a turn. **Done when** one completed round is archived once and a retried delivery does not repeat it. **Partial:** [confined text rounds](#confined-round-recovery) only. Distinguish run-end retention, session wake replay and per-round archival. No separate agent kind or independent journal per channel.
 - **4.1.3 Presence and channels.** As a user I can receive a permitted response or scheduled message while away. **Done when** one due event reaches the intended conversation once and is reflected when I return. **Partial:** 0055, beats, mail, presence, attachments, voice and chat adapters are ingredients. No evidence here of a complete native path. Voice, text and other modalities share identity and context but require their own transport evidence; do not activate services for this review.
+
+- **4.1.4 Follow unfolding stories.** As someone sharing my life with a Being, I can pick up a story in another conversation without having to reconstruct it. **Done when** the [living narratives journey](#living-narratives) preserves simultaneous developments, revises a mistaken anticipation and respects audience and action limits across instances.
 
 ### Epic 4.2. Turn experience into useful memory (I-12, D)
 

@@ -18,6 +18,14 @@ Delegate a tuning decision to Lung only when we can explain when it helps, how t
 
 **One engine, independent services.** An operator must be able to offer a continuing Being using Lung and Prospecta without rebuilding intelligence in the service. The same agent core learns from engineering work and lived experience. Preserve the difference between what happened, what someone reported, what the Being believes and what was independently verified. A reviewer may challenge an inference, not author the Being's identity. A lesson inherits its source's audience restrictions. [Engine and service boundary](docs/decisions/0083-lung-is-an-application-framework.md#24-native-engine-optional-python-tool).
 
+## Narrative memory: follow life as it unfolds
+
+A continuing Being carries an evolving account of its life, relationships and world across instances, conversations, channels and interruptions. It can follow several stories at once, notice connections and pick up a dormant thread without asking people to start over. A shared story belongs to the continuing identity, not to the chat in which it came up.
+
+**Experience records what happened. Narrative makes sense of what is happening. Reflection can change what we do next.** Keep track of the players, turning points, open questions and what matters now. Distinguish evidence from the Being's own explanations of causes, motives and significance. Anticipate what may happen next and why, including reasons to act, wait or stay silent. Let later evidence revise the interpretation and the anticipation without rewriting the past. A passing development can matter now without becoming a lasting lesson.
+
+Shared awareness does not require disclosure. Never carry entrusted material into a wider audience through a summary, inference or prediction. Anticipation is not authorization. [Origin and acceptance case](USER_STORIES.md#living-narratives).
+
 ## Why this framing
 
 - **People and organizations as beneficiaries.** Software only counts when it improves real outcomes for the people and organizations using it - an operator, a Captain, or a downstream application.
