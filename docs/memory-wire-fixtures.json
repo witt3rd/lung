@@ -13,6 +13,16 @@
       {"patch":{"actual_rev":null},"expect":"malformed"}
     ]
   },
+  "private_retrospection": {
+    "cases": [
+      {"source":"founding","audience":"self","use":"private_reflection","current_grant":true,"source_permits":true,"expect":"allow"},
+      {"source":"entrusted","audience":"self","use":"private_reflection","current_grant":true,"source_permits":false,"expect":"withhold"},
+      {"source":"legacy_default_shared","audience":"unclassified","use":"shared_recall","current_grant":true,"source_permits":null,"expect":"withhold"},
+      {"source":"entrusted","audience":"self","use":"shared_inference","current_grant":false,"expect":"withhold"},
+      {"source":"reviewed_shared","audience":"household","use":"household_story","current_grant":true,"source_permits":true,"expect":"allow"},
+      {"source":"reviewed_shared","audience":"household","use":"household_story","current_grant":false,"source_permits":true,"expect":"withhold"}
+    ]
+  },
   "round": {
     "slot":["b","agent-1","session-1",1],
     "digest_version":1,

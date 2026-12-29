@@ -9,7 +9,7 @@ Each steward fetches Lung main before work. Edit this file and the vectors toget
 | R1 review | Responsible reviewer | Evidence to land here | State |
 |---|---|---|---|
 | A · public decoder | Lung | Full envelope and tool-visible outcomes for each vector | Source traced; compiled comparison pending |
-| B/C · authority and recall | Lung + Prospecta | Agree issuer profile, target binding, refusal mapping and revocation observations | Open |
+| B/C · authority and recall | Lung + Prospecta | Agree issuer profile, target binding, refusal mapping and revocation observations | [Private-history policy and negative control](#private-retrospection); issuer and live enforcement open |
 | D · durable delivery | Prospecta + Lung | Ratify lossless turn schema, equality, retention and ordered projection vectors | Open |
 | E · consumer | Beings | Record J1–J4 observations and exact builds, no personal data | Pending |
 
@@ -26,6 +26,14 @@ Exercise HTTP → normalization → full decoder → tool. Require typed written
 A deployment-selected trusted issuer supplies grants through a Lung port outside model control. Lung transports `X-Prospecta-Authority` alongside service authentication; Prospecta validates. No universal shared secret. Bind issuer, intended service, bank, target, typed operations, validity interval and six distinct facts: agent identity, authenticated actor, speaker, audience, surface and authority. `docs.get` does not imply `docs.put`, retraction, reflection or `rounds.put`. Intersect current policy with granted scopes and positive write targets. Before coding, pin one supported verification profile, key lifecycle, target representation and typed denial transport; no algorithm negotiation by the model.
 
 Existing explicitly legacy banks may retain `legacy_bearer`; new protected banks require `principal_required`. Reject unknown modes, absent required scope or invalid authority. Never fall back after refusal. Check live grants and source standing before candidate exposure, before disclosure and at write commit; fail closed on unavailable authority. Invalidate recovered context, retrieved evidence and pinned prefixes on revocation even before expiry. `static_docs` must be universal to all sharing audiences. Cover hydration, automatic recall, ambient probe, explicit reads/search, archival, reflection and correction, including direct service calls.
+
+### Private retrospection
+
+**Owner direction, 2026-12-29 (R1 B/C).** Preserve the Being's history, including its founding experiences. The Being may revisit its own experience privately, subject to the original confidences and current authority. That is not a grant to the operator, another participant, an external model route, a shared story, or a training process. The Being authors its account. No automatic reclassification, rewriting, publication or historical backfill.
+
+A legacy default `shared` label is not proof of intended audience. Keep unclassified history out of wider contexts, including retrieval, context replay and derived inferences. Require positive evidence and a current grant for each wider use. If a private reflection would use a mixed-audience bank, an unresolved source restriction, or a destination with broader readers, withhold that operation without discarding the experience. See the synthetic `private_retrospection` cases in the [vectors](memory-wire-fixtures.json). These are policy expectations, not a new wire format or inferred partner agreement.
+
+**Narrow implementation evidence.** Prospecta [`c818eedd`](https://github.com/witt3rd/prospecta/commit/c818eedd5e5a7cc84fbf14263df9fc94bfa6b796) requires recorded shared scope on the parent and matched chunk before ordinary ranking and on all chunks for whole-document reads. On disposable PG16, the ungranted `767abe9` baseline exposed four of four restricted markers on search, expansion, cited answers and exact reads, also at ranking and synthesis. The candidate exposed zero of four and kept four of four shared controls, before and after restart. Repeated from clean source on a second host. This is not an authorized private read, a decision about ambiguous legacy labels, or proof of deployed enforcement. No change to D or E.
 
 ## D · completed rounds, not compaction
 
