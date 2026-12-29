@@ -28,7 +28,7 @@ private abbrev interpStatsAdapter :
   lastUsage := Stats.lastUsage
   lastReported := Stats.lastReported
 
-private abbrev hooks (e : Env) :
+abbrev hooks (e : Env) :
     LungSpec.InterpStep.InterpHooks IO
       Lung.Py.Sandbox Lung.Verifier.Cfg Lung.Ports.ToolPort Lung.InboxPort.Backend
       VbmLlm.OpenAI.Usage VbmLlm.Amount Lung.Spend.Ctx (IO.Ref (Option String)) :=

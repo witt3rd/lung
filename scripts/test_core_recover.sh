@@ -561,10 +561,12 @@ chat_archive "$story" --recover "$j" || :
 # that changes nothing. The reflection is not a new lived conversation.
 docmock '{"memory":{"token":"mt","docs":[{"bank":"b1","path":"story","content":"original"}],
   "epoch_receipts":[{"outcome":"created","bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question\n[assistant#1] answer"}],
-  "epoch_read":{"acl":{"principal":"reader","authorized_scopes":[],"allow_shared":false},"reply":{"outcome":"found","epoch":{
+  "deny_epoch_reads":[9,13],"epoch_read":{"acl":{"principal":"reader","authorized_scopes":[],"allow_shared":false},"reply":{"outcome":"found","epoch":{
     "bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","acl_principals":["reader"],
     "provenance_refs":[{"source_key":"e3052f2cb29d25a7e6448903ec1bf35e366fcead903087808b67e3016284beaa"}],"skeletal_text":"[user#0] question\n[assistant#1] answer"}}}},
-  "replies":["answer",{"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"story","expected_version":1,"content":"reconsidered"}}]},"done","nothing to change"]}'
+  "replies":["answer",{"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"story","expected_version":1,"content":"reconsidered"}}]},"done","nothing to change",
+    {"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"story","expected_version":2,"content":"late"}},{"name":"doc_read","arguments":{"bank":"b1","path":"story"}}]},
+    {"tool_calls":[{"name":"doc_read","arguments":{"bank":"b1","path":"story"}}]}]}'
 j="$T/lived"
 prof=$(mem_profile "$port" | jq -c '.dynamic_docs=["story"] | .story_paths=["story"] | .round_archive={bank:"b1",agent_id:"a",session_id:"s",principal:"reader"}')
 chat_archive "$prof" question || fail 'initial lived turn'
@@ -581,6 +583,15 @@ reflect "$prof" "$j" && [ ! -e "$T/bo/4.json" ] && ran_case || fail 'idle beat r
 rc=0; reflect "$prof" "$first" || rc=$?
 [ "$rc" = 2 ] && [ ! -e "$T/bo/4.json" ] && ran_case || fail 'recursive reflection'
 reflect "$prof" "$j" --revisit 0 && jq -e '.messages|tostring|contains("reconsidered")' "$T/bo/4.json" >/dev/null && ran_case || fail 'retrospective did not see current account'
-[ "$(count '^memory epoch_put')" = 1 ] && [ "$(count '^memory doc_put')" = 1 ] && [ "$(count '^memory epoch_get')" = 2 ] && ran_case || fail 'reflection duplicated experience or compelled a write'
+[ "$(count '^memory epoch_put')" = 1 ] && [ "$(count '^memory doc_put')" = 1 ] && [ "$(count '^memory epoch_get')" = 6 ] && ran_case || fail 'reflection duplicated experience or skipped source check'
+# The fixture refuses only the indicated reads: first before a write while a
+# second tool is queued, then after a permitted read but before another model call.
+for n in 9 13; do
+  denied="$j.reflection.$(wc -l < "$j")"
+  rc=0; reflect "$prof" "$j" --revisit 0 || rc=$?
+  [ "$rc" = 3 ] && jq -se 'any(.kind=="outcome" and (.j|fromjson|.kind)=="noAccess")' "$denied" >/dev/null && ran_case || fail 'missing typed source stop'
+  [ "$(count '^memory epoch_get')" = "$n" ] && [ "$(count '^memory doc_put')" = 1 ] && ran_case || fail 'a subsequent effect escaped source denial'
+done
+[ -e "$T/bo/6.json" ] && [ ! -e "$T/bo/7.json" ] && ran_case || fail 'revoked context reached another model call'
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"
