@@ -122,6 +122,7 @@ class H(BaseHTTPRequestHandler):
             "/docs/list": "doc_list",
             "/docs/history": "doc_history",
             "/epochs/put": "epoch_put",
+            "/epochs/get": "epoch_get",
             "/ghost-probe": "ghost_probe",
         }
         inferred = next((v for k, v in path_op.items() if self.path.endswith(k)), "?")
@@ -195,6 +196,11 @@ class H(BaseHTTPRequestHandler):
                         if latest.get("author"): m["author"] = latest["author"]
                         ms.append(m)
                 out = json.dumps({"status": "ok", "docs": ms, "retention": att})
+        elif op == "epoch_get":
+            if "epoch_read" not in mem or req.get("acl") != mem["epoch_read"]["acl"]:
+                status, out = 404, json.dumps({"outcome": "not_found"})
+            else:
+                out = json.dumps(mem["epoch_read"]["reply"])
         elif op == "epoch_put":
             if "epoch_receipts" in mem:
                 with open(HELD, "a") as f:
@@ -225,7 +231,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
-        if "memory" in top and any(self.path.endswith(sfx) for sfx in ("/memory", "/lookup", "/retain", "/docs/get", "/docs/put", "/docs/list", "/docs/history", "/epochs/put", "/ghost-probe")): return self.memory(raw)
+        if "memory" in top and any(self.path.endswith(sfx) for sfx in ("/memory", "/lookup", "/retain", "/docs/get", "/docs/put", "/docs/list", "/docs/history", "/epochs/put", "/epochs/get", "/ghost-probe")): return self.memory(raw)
         if BODIES:
             posts["n"] += 1; os.makedirs(BODIES, exist_ok=True); open(os.path.join(BODIES, f"{posts['n']}.json"), "w").write(raw)
         if ARRIVE: open(ARRIVE, "a").write("1\n")      # the request has ARRIVED (the reply is still to come): a test waits on this, not on a sleep

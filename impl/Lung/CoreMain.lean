@@ -29,6 +29,7 @@ import LungSpec.MemoryWiring
 import LungSpec.MemoryRetain
 import LungSpec.RoundArchive
 import LungSpec.ArchiveHandoff
+import LungSpec.SovereignReflection
 import LungSpec.MemoryRecallJudge
 import LungSpec.MemoryPromote
 import LungSpec.RecoverPlan
@@ -419,6 +420,76 @@ private def bindArchive (path expected : String) : IO Bool := do
         return true)
   finally raw.release
 
+private abbrev AgentHooks := CoreMainRead.CoreMainHooks IO MemoryWiring.Wiring
+  Lung.Jnl.Journal Lung.Vars Setup Lung.Interp.Env (IO.Ref (Option String))
+
+private def reflectionSnapshot (raw : Lung.Jnl.LogBackend) : IO (Option (String × List Entry)) := do
+  let mac := VbmJournal.macReal (Lung.Jnl.asciiOf (← Lung.Sign.keyFor none))
+  let (r,v) ← Lung.Jnl.run (VbmJournal.readSigned Lung.Jnl.params mac raw.sh)
+  return SovereignReflection.snapshot r v
+
+/-- Hold the source fence only for local claim, never during inference. -/
+private def reserveReflection (path head : String) (w : MemoryWiring.Wiring) (profile : String)
+    (revisit : Option Nat) (s : SovereignReflection.Selection) : IO (Option String) := do
+  let raw ← Lung.Jnl.fileLogFenced path
+  raw.acquire
+  try
+    let some (current, es) ← reflectionSnapshot raw | return none
+    unless current == head do return none
+    let some marker := SovereignReflection.claim w profile es revisit s | return none
+    let dest := SovereignReflection.outputPath path es.length
+    if ← System.FilePath.pathExists dest then return none
+    let (jr, _) ← Lung.Jnl.Journal.open { raw with acquire := pure () } (some path)
+    Lung.Jnl.Journal.append jr marker
+    return some dest
+  finally raw.release
+
+/-- Use the ordinary chat interpreter, with a separate signed journal and only
+scoped document tools. The authorized context is already in the commission. -/
+private def reflectTurn (h : AgentHooks) (s : SovereignReflection.Selection) (path prompt : String) : IO UInt32 := do
+  let localHooks : AgentHooks := { h with
+    getVar := fun vars k => if k == "LUNG_JOURNAL" then pure (some path) else h.getVar vars k
+    openFreshFenced := fun file req => do
+      let (jr, es) ← h.openFenced file req
+      unless es.isEmpty do
+        Lung.Jnl.Journal.release jr
+        throw (IO.userError "reflection journal already exists")
+      return jr
+    registerInstance := fun _ _ _ => pure ()
+    setupFor := fun lim vars _ _ _ _ => do
+      let kit ← setupKit lim vars true true false false true
+      return { kit with sysText := SovereignReflection.instructions }
+    cleanNamespace := fun _ => pure ()
+    buildEnv := fun lim route base key setup texts jr file seen crash _ vars mem prior session chat => do
+      let (env, p) ← buildEnv lim route base key setup texts jr file seen crash "private reflection"
+        (SovereignReflection.toolSetting (h.getVar vars)) mem prior session chat h.appendJournal
+      return filterEnvToolPermissions SovereignReflection.permissions lim false
+        {env with gate := none, inbox := none, pump := pure []} p
+    archive := fun jr _ _ _ _ _ => do
+      h.appendJournal jr (SovereignReflection.marker s)
+      return .ok (pure ())
+    hydrateStatic := fun _ _ _ _ => pure none
+    hydrateDynamic := fun _ _ _ _ _ => pure none
+    recallCommission := fun _ _ _ _ => pure none
+    retainFront := fun _ _ _ _ _ => pure ()
+    println := fun _ => pure () }
+  let rc ← CoreMainRead.runPromptH localHooks prompt true true true true true
+  if rc != 0 then return rc
+  let (code, status) := SovereignReflection.result (← openReadOnly path true).toList
+  IO.println status
+  return code
+
+private def reflect (h : AgentHooks) (path : String) (revisit : Option Nat) : IO UInt32 := do
+  let .ok (some w) ← memoryWiring | return 2
+  let some profile ← IO.getEnv MemoryWiring.profileVar | return 2
+  let some (head, es) ← reflectionSnapshot (Lung.Jnl.fileLog path) | return 2
+  let docs ← Lung.Memory.connect Lung.Memory.http w.settings
+  let get ← Lung.Memory.connect (fun u t b ms => Lung.httpPost u t b ms) (SovereignReflection.endpoint w.settings)
+  SovereignReflection.run w profile es revisit
+    (fun req => do return (← get req.compress).toOption.bind (fun b => (LeanJson.Compat.Json.parse b).toOption))
+    (fun b p => Lung.Memory.docGet docs w.config b p)
+    (reserveReflection path head w profile revisit) (reflectTurn h) IO.eprintln
+
 private def mkHooksWithAcp (continueJournal : Option String)
     (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :
     LungSpec.CoreMainRead.CoreMainHooks IO
@@ -441,7 +512,7 @@ private def mkHooksWithAcp (continueJournal : Option String)
     match sink with
     | some ref => LungSpec.CoreMainRead.ioOpenFencedSeed openFencedRaw ref none
     | none => openFencedRaw
-  LungSpec.CoreMainRead.ioCoreMainHooks
+  let core := LungSpec.CoreMainRead.ioCoreMainHooks
     memoryWiring
     Lung.moneyRefusal
     openReadOnly
@@ -501,6 +572,7 @@ private def mkHooksWithAcp (continueJournal : Option String)
         (do return project (← openReadOnly path signed).toList) (append jr)
         (Lung.Memory.connect Lung.Memory.http) IO.eprintln)
     bindArchive
+  { core with reflect := reflect core }
 
 private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :
     LungSpec.CoreMainRead.CoreMainHooks IO

@@ -50,6 +50,7 @@ structure Plan where
   limits     : Option Unit := none
   verify     : Option String := none
   archiveBind : Option (String × String) := none
+  reflect : Option (String × Option Nat) := none
   numbers    : Option String := none
   outcome    : Option String := none
   roundEnd   : Option String := none
@@ -76,7 +77,7 @@ def Plan.asks (p : Plan) : Nat :=
   p.recover.isSome.toNat + p.prompt.isSome.toNat + p.promptFile.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.chatEvents.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat +
-  p.acp.isSome.toNat + p.archiveBind.isSome.toNat
+  p.acp.isSome.toNat + p.archiveBind.isSome.toNat + p.reflect.isSome.toNat
 
 /-! ### The words -/
 
@@ -243,6 +244,7 @@ def plan (x : Ctx) : Command → Plan
   | .limits => { limits := some () }
   | .verifyJournal p => { verify := some p }
   | .archiveBind p h => { archiveBind := some (p,h) }
+  | .reflect p n => { reflect := some (p,n) }
   | .numbers p => { numbers := some p }
   | .outcome p => { outcome := some p }
   | .roundEnd p => { roundEnd := some p }

@@ -380,6 +380,7 @@ structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef 
   registerInstance : Option String → String → Option String → m Unit
   runVerify        : String → m UInt32
   bindArchive      : String → String → m Bool
+  reflect          : String → Option Nat → m UInt32
   runUsage         : String → Bool → m UInt32
   runOutcome       : String → Bool → m UInt32
   runRoundEnd      : String → Bool → m UInt32
@@ -616,6 +617,10 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
     match ← h.resolveLimits base key route none with
     | .ok l => out := CliPlan.limitsSay route.model route.copilot.isSome base l.describe
     | .error line => out := refusalOut line
+  if let some (path, revisit) := p.reflect then
+    unless requireSig && !reviewerFlag && !chatFlag && !sessionFlag && fmt == .text do
+      return ← emitM h.println h.eprintln (refusalOut "reflection requires a signed source and private text output")
+    return ← h.reflect path revisit
   if let some (path, head) := p.archiveBind then
     if requireSig then
       if ← h.bindArchive path head then
@@ -809,6 +814,7 @@ private def sampleCoreMainHooks
     registerInstance := fun _ _ _ => ()
     runVerify := fun _ => 0
     bindArchive := fun _ _ => false
+    reflect := fun _ _ => 2
     runUsage := fun _ _ => 0
     runOutcome := fun _ _ => 0
     runRoundEnd := fun _ _ => 0
@@ -1091,6 +1097,7 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
     registerInst home (Mesh.indexName instOpt k.name) jpath (Instances.inboxOf inboxOpt jpath)
   runVerify := runVerify
   bindArchive := bindArchive
+  reflect := fun _ _ => pure 2
   runUsage := runUsage
   runOutcome := runOutcome
   runRoundEnd := runRoundEnd
