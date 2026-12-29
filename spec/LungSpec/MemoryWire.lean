@@ -1880,6 +1880,34 @@ def settleDocPut (zdr : Bool) (banks : List String) (rep : DocPutReply) : DocPut
   | .unavailable r => .unavailable r
   | o => if rep.retention.admits zdr then checkDocPutScope banks o else .unavailable .retention
 
+/-- docs/memory-wire.md §A: HTTP 200 is not success. The native conflict
+carries the target and both revisions. Never interpret its prose detail. -/
+structure RevisionConflict where
+  bank : String
+  path : String
+  expected : Nat
+  actual : Nat
+  deriving DecidableEq
+
+def revisionConflict (j : Json) : Option RevisionConflict := do
+  guard (str j "status" == some "conflict" && str j "outcome" == some "conflict")
+  let bank ← str j "bank"
+  let path ← str j "path"
+  guard (!bank.isEmpty && !path.isEmpty && str j "bank_id" == some bank && str j "source" == some path)
+  let e ← reqNat j "expected_rev"
+  let a ← reqNat j "actual_rev"
+  guard (e != a)
+  return ⟨bank,path,e,a⟩
+
+theorem revisionConflict_exact (j : Json) (c : RevisionConflict) (h : revisionConflict j = some c) :
+    reqNat j "expected_rev" = some c.expected ∧ reqNat j "actual_rev" = some c.actual ∧ c.expected ≠ c.actual := by
+  simp [revisionConflict, Option.bind_eq_some_iff, guard] at h
+  grind
+
+example : revisionConflict (Json.mkObj [("status","conflict"),("outcome","conflict"),
+    ("bank_id","b"),("bank","b"),("source","p"),("path","p"),("expected_rev",1),("actual_rev",2)]) =
+    some ⟨"b","p",1,2⟩ := by decide +kernel
+
 def decodeDocPutOutcome (j : Json) : DocPutOutcome :=
   match str j "status" with
   | none => .unavailable .malformed
@@ -1899,6 +1927,35 @@ def decodeDocPut (j : Json) : DocPutReply :=
     match readCostPico j with
     | none => ⟨.unavailable .malformed, a, none⟩
     | some cost => ⟨decodeDocPutOutcome j, a, cost⟩
+
+/-- Bind a document receipt to the requested target, including the proposed
+revision on conflict. Never take an actual revision as permission to overwrite. -/
+def settleWrite (zdr : Bool) (banks : List String) (bank path : String) (expected : Option Nat)
+    (j : Json) : DocPutOutcome :=
+  let result := settleDocPut zdr banks (decodeDocPut j)
+  match result with
+  | .written m => if m.bank == bank && m.path == path then result else .unavailable .scope
+  | .unavailable ⟨.conflict, _⟩ =>
+    if str j "status" == some "conflict" then
+      match revisionConflict j with
+      | some c => if c.bank == bank && c.path == path && some c.expected == expected then result
+                  else .unavailable .malformed
+      | none => .unavailable .malformed
+    else result
+  | _ => result
+
+theorem settleWrite_exact (zdr : Bool) (banks : List String) (bank path : String) (v : Option Nat)
+    (j : Json) (m : DocMeta) (h : settleWrite zdr banks bank path v j = .written m) :
+    m.bank = bank ∧ m.path = path := by
+  unfold settleWrite at h
+  generalize settleDocPut zdr banks (decodeDocPut j) = res at h
+  cases res with
+  | written doc => split at h <;> grind
+  | unavailable why => cases why with | mk k detail => cases k <;> simp at h; grind
+
+example : settleWrite false ["b"] "b" "p" (some 1)
+    (DocPutReply.toJson ⟨.written ⟨"b","p",2,"today","a"⟩,.attested,none⟩) =
+    .written ⟨"b","p",2,"today","a"⟩ := by decide +kernel
 
 inductive DocListOutcome where
   | found (docs : List DocMeta)

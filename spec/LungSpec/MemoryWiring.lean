@@ -139,6 +139,42 @@ def staticDocsOf (prof : Json) : Except String (Option (List String)) :=
 def dynamicDocsOf (prof : Json) : Except String (Option (List String)) :=
   docListOfKey prof dynamicDocsKey
 
+/-- 4.1.4: one audience per bank and signed session. Only the named dynamic
+stories may be revised. The launcher isolates each audience's inputs and credentials;
+this grant does not authenticate a principal or decide what an observation means. -/
+structure StoryGrant where
+  bank : String
+  author : String
+  paths : List String
+  deriving DecidableEq
+
+def storyGrantOf (prof : Json) (banks : List String) (wb : Option String)
+    (fixed dynamic : Option (List String)) : Except String (Option StoryGrant) := do
+  let .ok _ := prof.getObjVal? "story_paths" | return none
+  let err := "story_paths requires a confined chat, one bank, no note writes and dynamic, non-static paths"
+  let some paths ← docListOfKey prof "story_paths" | throw err
+  let [bank] := banks | throw err
+  let .ok a := prof.getObjVal? "round_archive" | throw err
+  let author := jstr a "agent_id"
+  unless wb.isNone && !author.trimAscii.isEmpty && jstr a "bank" == bank &&
+      !(jstr a "principal").trimAscii.isEmpty && !(jstr a "session_id").trimAscii.isEmpty &&
+      paths.all (fun p => (dynamic.getD []).contains p && !(fixed.getD []).contains p) do throw err
+  return some ⟨bank,author,paths⟩
+
+/-- Initial writes and interrupted writes use the same revision and grant check. -/
+def permitsPut (grant : Option StoryGrant) (bank path : String) (expected : Option Nat) : Bool :=
+  match grant with
+  | none => true
+  | some g => bank == g.bank && g.paths.contains path && expected.isSome
+
+theorem story_write_bound (g : StoryGrant) (b p : String) (v : Option Nat)
+    (h : permitsPut (some g) b p v = true) : b = g.bank ∧ p ∈ g.paths ∧ ∃ n, v = some n := by
+  simpa [permitsPut, and_assoc, Option.isSome_iff_exists] using h
+
+example : permitsPut (some ⟨"b","a",["trip","repair"]⟩) "b" "trip" (some 2) = true := by decide
+example : permitsPut (some ⟨"b","a",["trip"]⟩) "b" "trip" none = false := rfl
+example : permitsPut (some ⟨"b","a",["trip"]⟩) "b" "diary" (some 1) = false := by decide
+
 /-- Where and how to reach the provider, and what is attached. -/
 structure Wiring where
   settings : Settings
