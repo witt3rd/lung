@@ -444,27 +444,39 @@ meter() { python3 -c 'import sys; print(sum(len(open(f).read())//3 for f in sys.
 charge=$(meter "$T/requests"/*.json)
 msg_id=$(scoped "select msg_id from lung_worker.outcomes('pool') where id='outside' and body->>'outcome'='landed' and body->>'landedSha'='${sha:0:7}' and body->>'landedCommit'='$sha' and body->>'spentPico'='$charge'")
 [ -n "$msg_id" ] && [ "$(scoped "$balance_sql")" = 'other-allowance|2000000000000|1500000000000|5' ] && ran_case || fail 'missing terminal outcome or hold'
-# Shadow the actual closed delivery without invoking a model or authorizing a write.
+# Exercise the actual closed delivery through the supervised learning command.
 scoped "select jsonb_build_object('pool',body,'msg_id',msg_id,'gen',gen) from lung_worker.outcomes('pool') where msg_id=$msg_id" > "$T/receipt"
 jq -nc --slurpfile receipt "$T/receipt" --slurpfile report "$T/kept/outside/orch-report.json" \
   --slurpfile log "$T/kept/outside/journals/task-outside.journal" --arg sha "$sha" \
   --arg diff "$(git -C "$T/clone" show --format= "$sha" -- result)" '
   $receipt[0] + {step:"facts",queue:"pool",project:"other",task:"outside",brief:"write confirmed to result",diff:$diff,
     terminal:($log[] | select(.kind=="outcome")),report:$report[0]} |
-  .pool.review={source:"pool:\(.msg_id):\(.gen)",commit:$sha,review:"recipient result contained confirmed"}' > "$T/shadow"
-.lake/build/bin/lung-work shadow < "$T/shadow" | jq -e '.status=="shadow" and .result.outcome.tag=="done" and .result.project=="other"' >/dev/null && ran_case || fail 'closed delivery did not yield shadow facts'
-rc=0; jq '.terminal.kind="roundEnd"' "$T/shadow" | .lake/build/bin/lung-work shadow > "$T/refusal" || rc=$?
-[ "$rc" = 2 ] && jq -e '.status=="refused"' "$T/refusal" >/dev/null && ran_case || fail 'round alone yielded shadow facts'
-jq '. + {step:"stage",today:"2026-12-28",bank:"trial",stage_prefix:"stage-",
+  .pool.review={source:"pool:\(.msg_id):\(.gen)",commit:$sha,review:"recipient result contained confirmed"}' > "$T/experience"
+.lake/build/bin/lung-work learn < "$T/experience" | jq -e '.status=="facts" and .result.outcome.tag=="done" and .result.project=="other"' >/dev/null && ran_case || fail 'closed delivery did not yield facts'
+rc=0; jq '.terminal.kind="roundEnd"' "$T/experience" | .lake/build/bin/lung-work learn > "$T/refusal" || rc=$?
+[ "$rc" = 2 ] && jq -e '.status=="refused"' "$T/refusal" >/dev/null && ran_case || fail 'round alone yielded facts'
+MOCK_HELD="$T/held" MOCK_LOG="$T/memory.log" mock_serve '{"memory":{"token":"test"},"replies":[]}'
+learn() {
+  local profile
+  profile=$(jq -nc --arg url "http://127.0.0.1:$port" --arg dst "$1" --argjson approval "${2:-null}" --slurpfile ex "$T/experience" '
+    {memory_url:$url,memory_token_env:"MEM_TOKEN",memory_banks:[$dst],memory_write_bank:$dst,memory_zdr:false,
+     learning:{project:"other",run_id:$ex[0].pool.review.source,today:"2026-12-28",bank:"trial",stage_prefix:"stage-",
+       admission_route:"one",review_route:"two",not_rejected:true,approval:$approval}}')
+  MEM_TOKEN=test LUNG_MEMORY_PROFILE="$profile" .lake/build/bin/lung-work learn
+}
+jq '. + {step:"stage",
   writer:{candidates:[{statement:"Recipient confirmed result",applies_when:"publishing result",target_role:"worker",
     do_differently:"read back the recipient",kind:"observation",bank:"domain",confidence:900,decays:"durable",
     evidence:[{run_id:.pool.review.source,what:"report"}]}]},
-  admission:{durable:900,supported:900,isNew:900,notIndexed:900,secret:10,priv:10,domain:900}}' "$T/shadow" > "$T/stage"
-.lake/build/bin/lung-work shadow < "$T/stage" > "$T/preview" || fail 'shadow stage refused observed delivery'
-jq --slurpfile preview "$T/preview" '. + {step:"review",candidate:$preview[0].result,not_rejected:true,
-  admission_route:"one",review_route:"two",review:{supported:900,durable:900,secret:10,priv:10,isNew:900,routeAgrees:900,contradicts:10}}' "$T/stage" > "$T/review"
-.lake/build/bin/lung-work shadow < "$T/review" | jq -e '.result.would_promote==true' >/dev/null && ran_case || fail 'shadow review failed'
-jq '.review.contradicts=900' "$T/review" | .lake/build/bin/lung-work shadow | jq -e '.result.would_promote==false' >/dev/null && ran_case || fail 'contradictory shadow passed'
+  admission:{durable:900,supported:900,isNew:900,notIndexed:900,secret:10,priv:10,domain:900}}' "$T/experience" > "$T/stage"
+learn stage-trial < "$T/stage" > "$T/staged" && jq -e '.status=="staged"' "$T/staged" >/dev/null || fail 'stage failed'
+jq --slurpfile staged "$T/staged" '. + {step:"review",staged:$staged[0],
+  review:{supported:900,durable:900,secret:10,priv:10,isNew:900,routeAgrees:900,contradicts:10}}' "$T/stage" > "$T/review"
+learn trial < "$T/review" | jq -e '.status=="held"' >/dev/null && ran_case || fail 'missing approval not held'
+jq '.review.contradicts=900' "$T/review" | learn trial "$(<"$T/staged")" | jq -e '.status=="held"' >/dev/null && ran_case || fail 'contradiction not held'
+[ "$(wc -l < "$T/held")" = 1 ] || fail 'unapproved note escaped staging'
+learn trial "$(<"$T/staged")" < "$T/review" | jq -e '.status=="promoted"' >/dev/null && [ "$(wc -l < "$T/held")" = 2 ] && ran_case || fail 'approved publication missing'
+kill "$srv"; wait "$srv" || :
 for attempt in first retry; do
   [ "$(docker exec "$ID" psql -XAt -U fixture_meter -d postgres -v ON_ERROR_STOP=1 -c "select lung_worker.settle_job($msg_id,'local-provider',$charge)")" = t ] || fail 'meter settlement failed'
 done

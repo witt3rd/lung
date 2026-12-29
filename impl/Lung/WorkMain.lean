@@ -9,7 +9,8 @@ import LungSpec.WorkLaunch
 import LungSpec.LaunchRoute
 import LungSpec.WorkOutcome
 import LungSpec.PoolSession
-import LungSpec.MemoryShadow
+import LungSpec.MemoryExperience
+import Lung.Memory
 import Lung.Jnl
 import LungSpec.WorkEnd
 import LungSpec.WorkRun
@@ -615,10 +616,11 @@ def main (args : List String) : IO UInt32 :=
   match WorkSteps.parseArgs args with
   | some .run => runFromEnv
   | some (.reap id) => reap id
-  | some .shadow => do
-    let (code, text) := MemoryShadow.reply (← (← IO.getStdin).readToEnd)
+  | some .learn => do
+    let (code, text) ← MemoryExperience.run (Lung.Memory.connect Lung.Memory.http)
+      (← (← IO.getStdin).readToEnd) (← IO.getEnv MemoryWiring.profileVar)
     IO.println text
     return code
-  | none => do IO.eprintln "usage: lung-work run | lung-work reap ID | lung-work shadow"; pure 2
+  | none => do IO.eprintln "usage: lung-work run | lung-work reap ID | lung-work learn"; pure 2
 
 end Lung.WorkMain

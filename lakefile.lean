@@ -99,7 +99,7 @@ lean_exe «lung-steward» where
 lean_exe «lung-work» where
   root := `Lung.WorkExe
   srcDir := "impl"
-  moreLinkArgs := #["-s"]
+  moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
 
 /-- A pool host's tick as one program: reap dead workers, tick, and run what it claims with `lung-work` (decision 0043 slice 5: replaces `pool/claim --run`). -/
 lean_exe «lung-serve» where
