@@ -56,6 +56,18 @@ An application extends the framework **only** through five closed mechanisms (`0
 
 ---
 
+### 2.4 Native engine, optional Python tool
+
+**Binding ownership rule, not a claim of current coverage.** Could an independent operator offer a Being without the Beings repository and without implementing intelligence? If not, the missing engine behavior belongs upstream.
+
+- **Lung** owns the single agent core: identity and relationship context, authority, conversation and recovery, narrative continuity, reflection and learning, initiative, recurring duties, mail and channel behavior. Evidence and permitted actions vary by profile and experience. A delivery receipt is not proof of a belief; a conversation does not need a Git commit to be worth remembering.
+- **Prospecta** owns durable memory, provenance, scoped retrieval, correction, withdrawal and consolidation. Lung must carry the audience and authorship through every derived use; the store must enforce them independently. A summary does not make entrusted material public.
+- **Beings** owns the commercial service: deployment, provisioning experience, tenancy, metering, billing, customer interfaces, configuration and product integrations. Particular identities, relationship data, persona document names and channel bindings are data, not branches in Lung. Neither the service nor a reflection reviewer may impersonate the Being to write its diary.
+
+Specify behavior in executable Lean, prove it and use that implementation in the compiled product. Reuse Core/Std and the verified family before adding anything. Keep handwritten C23 and other adapters to irreducible effects. A model can judge through a typed port; a script must not independently decide policy. No Python dependency in the Being lifecycle, including indirect subprocesses, scheduled duties and recovery. Python may be offered as an explicitly authorized work tool. Test fixtures and development utilities are not the runtime; embedding a script, invoking it through a wrapper or moving it to another service does not retire a dependency.
+
+**Cutover test:** With no interpreter installed, provision a synthetic identity, converse across channels, interrupt and resume, recover a completed turn once, reflect and apply a correction, and fulfill a due duty once. Check another actor cannot see entrusted material and automation cannot overwrite the diary. Verify the same contracts with the existing journal, bank, pending deliveries and permissions preserved before switching a live identity. One writer per effect, one scheduler per duty, rollback available; retire the old caller and its activation path together. See the [dependency audit](../mission-reconciliation.md#native-being-dependency-audit).
+
 ## 3. What This Decision Does NOT Decide
 
 Accepting this framing establishes the target architecture and contract, **without** pre-deciding the following open items (each remains gated by its own study/slice and explicit owner decision):

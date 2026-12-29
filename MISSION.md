@@ -16,6 +16,8 @@ Delegate a tuning decision to Lung only when we can explain when it helps, how t
 
 **One real path.** Do not build a parallel shadow capability or require a shadow phase. Proofs, tests and bounded rehearsals establish readiness; they do not stand in for use. Staging a real proposal for a required decision is useful work. Computing what we *would* have decided instead of making that decision is not delivery. If safe activation is blocked, name the blocker. Use existing evidence and recovery mechanisms; do not add a learning subsystem to every feature or invent work to keep one busy.
 
+**One engine, independent services.** An operator must be able to offer a continuing Being using Lung and Prospecta without rebuilding intelligence in the service. The same agent core learns from engineering work and lived experience. Preserve the difference between what happened, what someone reported, what the Being believes and what was independently verified. A reviewer may challenge an inference, not author the Being's identity. A lesson inherits its source's audience restrictions. [Engine and service boundary](docs/decisions/0083-lung-is-an-application-framework.md#24-native-engine-optional-python-tool).
+
 ## Why this framing
 
 - **People and organizations as beneficiaries.** Software only counts when it improves real outcomes for the people and organizations using it - an operator, a Captain, or a downstream application.
