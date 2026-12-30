@@ -1041,6 +1041,8 @@ export interface ItemOutcomeDetail {
   what: string | null;
   landed_sha: string | null;
   spent_pico: string | null;
+  spent_exact: boolean | null;
+  observed_agent_pico: string | null;
   wall_seconds: number | null;
   cause: unknown;
 }
@@ -2779,6 +2781,8 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
           what: asOptStr(o.what, "outcome.what"),
           landed_sha: asOptStr(o.landed_sha, "outcome.landed_sha"),
           spent_pico: asOptPico(o.spent_pico, "outcome.spent_pico"),
+          spent_exact: o.spent_exact == null ? null : typeof o.spent_exact === "boolean" ? o.spent_exact : (() => { throw new GatewayError(502, "decode_error", "expected boolean for outcome.spent_exact"); })(),
+          observed_agent_pico: o.observed_agent_pico === undefined ? null : asOptPico(o.observed_agent_pico, "outcome.observed_agent_pico"),
           wall_seconds: o.wall_seconds == null ? null : typeof o.wall_seconds === "string" ? Number(o.wall_seconds) : asNum(o.wall_seconds, "outcome.wall_seconds"),
           cause: o.cause ?? null,
         };

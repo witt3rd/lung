@@ -497,7 +497,19 @@
               <dt>Duration</dt>
               <dd>{formatDuration(itemDetail.outcome.wall_seconds)}</dd>
               <dt>Spend</dt>
-              <dd class="mono">{formatPicoUsd(itemDetail.outcome.spent_pico)}</dd>
+              <dd class="mono">
+                {#if itemDetail.outcome.spent_pico !== null}
+                  {formatPicoUsd(itemDetail.outcome.spent_pico)}
+                {:else if itemDetail.outcome.spent_exact === false}
+                  <span class="muted">Unknown</span>
+                {:else}
+                  {formatPicoUsd(null)}
+                {/if}
+              </dd>
+              {#if itemDetail.outcome.observed_agent_pico !== null}
+                <dt>Observed agent spend</dt>
+                <dd class="mono">{formatPicoUsd(itemDetail.outcome.observed_agent_pico)} <span class="muted">(partial)</span></dd>
+              {/if}
               {#if itemDetail.outcome.landed_sha}
                 <dt>Commit</dt>
                 <dd class="mono">{itemDetail.outcome.landed_sha}</dd>

@@ -847,10 +847,20 @@ function hydrateItemCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
     const outHost = typeof out.host === "string" && out.host ? out.host : "unknown";
     const outWhat = typeof out.what === "string" && out.what ? out.what : "";
     const outAt = typeof out.at === "number" ? out.at : null;
+    const spentExact = typeof out.spent_exact === "boolean" ? out.spent_exact : null;
     const spent = out.spent_pico !== null && out.spent_pico !== undefined ? formatPicoUsd(asBigIntPico(out.spent_pico)) : null;
+    const observedAgent = typeof out.observed_agent_pico === "string" && /^\d+$/.test(out.observed_agent_pico)
+      ? formatPicoUsd(asBigIntPico(out.observed_agent_pico))
+      : null;
     const landedSha = typeof out.landed_sha === "string" && out.landed_sha ? out.landed_sha : null;
     const isBlocked = out.outcome === "blocked" || out.outcome === "needsClarification";
-    const costBit = spent ? `, spend ${spent}` : "";
+    const costBit = spent !== null
+      ? `, spend ${spent}`
+      : spentExact === false && observedAgent !== null
+        ? `, spend unknown (observed agent ${observedAgent}, partial)`
+        : spentExact === false
+          ? ", spend unknown"
+          : "";
     if (landedSha) {
       bullets.push(`**Outcome:** \`${String(out.outcome ?? "landed")}\` (${outKind}) on \`${outHost}\`${costBit}, landed commit \`${landedSha}\`.`);
       mentions.push({ kind: "commit", id: landedSha, label: landedSha });
@@ -4797,7 +4807,10 @@ select case
           then null
         else nullif(lo.body->>'landedSha', '')
       end,
-      'spent_pico', lo.body->>'spentPico', 'wall_seconds', lo.body->>'wallS',
+      'spent_pico', lo.body->>'spentPico',
+      'spent_exact', case when jsonb_typeof(lo.body->'spentExact') = 'boolean' then (lo.body->>'spentExact')::boolean else null end,
+      'observed_agent_pico', case when (lo.body->'recovery'->>'observedAgentPico') ~ '^[0-9]+$' then lo.body->'recovery'->>'observedAgentPico' else null end,
+      'wall_seconds', lo.body->>'wallS',
       'stages_s', lo.body->'stagesS',
       'cause', lo.body->'cause'
     ) from latest_out lo),

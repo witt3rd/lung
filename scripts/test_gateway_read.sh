@@ -2412,14 +2412,20 @@ insert into pgmq.a_pool (msg_id, read_ct, enqueued_at, archived_at, vt, message)
   (9002, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-full-64","project":"p","intent":"full 64"}'::jsonb),
   (9003, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-legacy","project":"p","intent":"legacy"}'::jsonb),
   (9004, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-plan","project":"p","intent":"plan wave"}'::jsonb),
-  (9005, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-invalid-commit","project":"p","intent":"invalid commit"}'::jsonb);
+  (9005, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-invalid-commit","project":"p","intent":"invalid commit"}'::jsonb),
+  (9006, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-recovered-partial","project":"p","intent":"recovered partial cost"}'::jsonb),
+  (9007, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-zero-exact","project":"p","intent":"zero exact cost"}'::jsonb),
+  (9008, 1, now() - interval '5 minutes', now(), now(), '{"id":"item-absent-spend","project":"p","intent":"absent cost"}'::jsonb);
 
 insert into lung.outcome (q, msg_id, host, gen, at, body) values
   ('pool', 9001, 'h1', 1, now() - interval '4 minutes', jsonb_build_object('id','item-full-40','outcome','landed','kind','verified','what','landed full 40','landedSha','0123456','landedCommit','$FULL_SHA')),
   ('pool', 9002, 'h1', 1, now() - interval '3 minutes', jsonb_build_object('id','item-full-64','outcome','blocked','kind','checksFailed','what','blocked with 64','landedSha','0123456','landedCommit','$FULL_SHA256')),
   ('pool', 9003, 'h1', 1, now() - interval '2 minutes', jsonb_build_object('id','item-legacy','outcome','landed','kind','verified','what','legacy short','landedSha','abcdef1')),
   ('pool', 9004, 'h1', 1, now() - interval '1 minutes', jsonb_build_object('id','item-plan','outcome','landed','kind','verified','what','plan wave','landedSha','plan_wa','landedCommit','plan_wave')),
-  ('pool', 9005, 'h1', 1, now(), jsonb_build_object('id','item-invalid-commit','outcome','landed','kind','verified','what','bad commit falls back','landedSha','fedcba9','landedCommit','not-a-git-sha'));
+  ('pool', 9005, 'h1', 1, now(), jsonb_build_object('id','item-invalid-commit','outcome','landed','kind','verified','what','bad commit falls back','landedSha','fedcba9','landedCommit','not-a-git-sha')),
+  ('pool', 9006, 'h1', 1, now(), jsonb_build_object('id','item-recovered-partial','outcome','landed','kind','recovered','what','recovered with partial agent spend','spentPico',null,'spentExact',false,'recovery',jsonb_build_object('observedAgentPico','292202625000'))),
+  ('pool', 9007, 'h1', 1, now(), jsonb_build_object('id','item-zero-exact','outcome','landed','kind','verified','what','exact zero spend','spentPico','0','spentExact',true)),
+  ('pool', 9008, 'h1', 1, now(), jsonb_build_object('id','item-absent-spend','outcome','landed','kind','verified','what','absent spend'));
 SQL
 
 start_gateway "$T/bin/psql-real"
@@ -2438,6 +2444,15 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-invalid-commit")
 [ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.landed_sha == "fedcba9"' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB invalid landedCommit fallback failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-recovered-partial")
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == null and .data.outcome.spent_exact == false and .data.outcome.observed_agent_pico == "292202625000" and (.data.case_narrative.bullets | join(" ") | contains("spend unknown (observed agent $0.29, partial)"))' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB recovered partial spend failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-zero-exact")
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == "0" and .data.outcome.spent_exact == true and .data.outcome.observed_agent_pico == null and (.data.case_narrative.bullets | join(" ") | contains("spend $0.00"))' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB zero exact spend failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-absent-spend")
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == null and .data.outcome.spent_exact == null and .data.outcome.observed_agent_pico == null' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB absent spend failed ($code): $(cat "$T/body")"
 
 stop_gateway
 ran_done test_gateway_read
