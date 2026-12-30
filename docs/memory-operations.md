@@ -60,6 +60,8 @@ Lung builds and runs on a build host that reaches the memory service over the pr
 
 ### Engineering lesson criteria
 
+First identify a future task and the cue available **before** the worker knows the solution. How would the worker encounter the guidance in time? If the relevant skill, project narrative or implementation is the better place, propose the change there within existing authority. Do not force it into a note. See [decision 0076](decisions/0076-memory-is-judged-and-reflective.md#begin-with-the-occasion-of-use).
+
 For a project observation proposed as durable guidance, supply the following passage unchanged to the writer, admission judge and independent reviewer. Give each the same verified evidence and relevant comparison material. The writer may return no candidate. Judge the actual candidate, not the desirability of learning something. Keep the decision thresholds in the executable policy.
 
 > **Purpose:** Help a future worker make a better decision on a similar but distinct assignment in this project.

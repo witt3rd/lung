@@ -28,6 +28,10 @@ What did I expect? What happened instead? What do I now understand differently? 
 
 An observation can matter today without being sound advice for tomorrow. Rejecting a proposed lesson for publication does not undo the experience, settle an open question, or discredit a private interpretation. Preserve those distinctions within the original confidence. No one has to produce a lesson to have reflected. [How this applies to shared guidance](docs/decisions/0076-memory-is-judged-and-reflective.md#reflection-and-publication).
 
+**Design retention and recall together.** Reflection asks what should change because of an experience, not just what to remember about it. Before saving guidance, ask who will need it, what they will be doing and how it will reach them then. If they would have to know the answer to find it, put it where they already look or change the operation itself.
+
+A Being need not predict a future use to keep an experience. Its significance may only become clear years later. Preserve the opportunity to revisit it. For guidance meant to improve future work, look for the change in understanding, judgment or behavior when the occasion arises. A stored note or a passing score alone establishes none of these.
+
 ## Narrative memory: follow life as it unfolds
 
 A continuing Being carries an evolving account of its life, relationships and world across instances, conversations, channels and interruptions. It can follow several stories at once, notice connections and pick up a dormant thread without asking people to start over. A shared story belongs to the continuing identity, not to the chat in which it came up.

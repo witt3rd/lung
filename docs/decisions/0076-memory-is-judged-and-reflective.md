@@ -14,6 +14,14 @@ An engineering effort has a plot too. A change may settle one failure, expose a 
 
 For judged work, put the criteria in the commission. Use one definition for production and evaluation. A reviewer receives the result, evidence and standard, not the producer's authority to declare success. A failed review limits the proposed use. It does not erase the source or grant permission to distribute it elsewhere. The [supervised engineering case](../memory-operations.md#engineering-lesson-criteria) is one application, not a universal rubric for a life.
 
+### Begin with the occasion of use
+
+**Accepted clarification.** Choose where learning belongs before judging a candidate for retention. The admission test below concerns proposed notes, not every useful result of reflection.
+
+Suppose a release was published but the acknowledgement never arrived. The next publisher may ask “Did it go through?” rather than search for “uncertain external effects.” Keep the incident as evidence. If the publisher needs to check the recipient before retrying, put that instruction in the release skill they load. If the operation itself can always reconcile first, implement and prove it there. Do not also save a maxim just because it sounds broadly applicable.
+
+A fact may be found by its subject. An open question may belong in the account of a project that a steward resumes. A friend's preference may come to mind through the relationship. A skill helps only if the agent actually loads it in time. Follow the chosen path to the next decision: what brought the insight to bear, and what changed? If nothing did, distinguish a failure to reach the agent from a failure of the advice itself.
+
 ## The owner's requirement (2026-11-22) and the finding
 
 1. **Auto-recall**: given the TASK the agent is about to do, recall whatever from memory might be useful; if something is found AND THE JUDGE AGREES it is useful, it is injected.
