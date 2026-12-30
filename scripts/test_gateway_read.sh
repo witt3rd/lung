@@ -2446,10 +2446,10 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 [ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.landed_sha == "fedcba9"' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB invalid landedCommit fallback failed ($code): $(cat "$T/body")"
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-recovered-partial")
-[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == null and .data.outcome.spent_exact == false and .data.outcome.observed_agent_pico == "292202625000" and (.data.case_narrative.bullets | join(" ") | contains("spend unknown (observed agent $0.29, partial)"))' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB recovered partial spend failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == null and .data.outcome.spent_exact == false and .data.outcome.observed_agent_pico == "292202625000" and (.data.case_narrative.summary | contains("spend unknown (observed agent $0.29, partial)"))' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB recovered partial spend failed ($code): $(cat "$T/body")"
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-zero-exact")
-[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == "0" and .data.outcome.spent_exact == true and .data.outcome.observed_agent_pico == null and (.data.case_narrative.bullets | join(" ") | contains("spend $0.00"))' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB zero exact spend failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == "0" and .data.outcome.spent_exact == true and .data.outcome.observed_agent_pico == null and (.data.case_narrative.summary | contains("spend $0.00"))' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB zero exact spend failed ($code): $(cat "$T/body")"
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/item.v1?id=item-absent-spend")
 [ "$code" = 200 ] && jq -e '.data.outcome.outcome == "landed" and .data.outcome.spent_pico == null and .data.outcome.spent_exact == null and .data.outcome.observed_agent_pico == null' "$T/body" >/dev/null && ran_case || fail "item.v1 real DB absent spend failed ($code): $(cat "$T/body")"
