@@ -145,6 +145,14 @@ For an empirical claim distinguish: the experience was preserved; an insight was
 
 Use invented cases before considering any authorized observation of personal experience. The two [engineering comparisons](../../USER_STORIES.md#supervised-reflection-and-correction) and [specialist handoff](../../USER_STORIES.md#project-local-specialist-handoff) motivate these hypotheses. The former changed a skill while recomputing reflection, so it did **not** isolate integration of a fixed insight. The latter verified different instructions and observed different answers, not a general causal effect. No automated assessment of a Being is implied.
 
+### When is integration finished?
+
+Consider the same insight again, with no new evidence, purpose or authority. A second look may find something the first missed. But what would a reader now be able to distinguish or do that the current account does not already support? A change of wording is not in itself an answer. Nor is brevity the only measure: a shorter passage that loses a necessary qualification is a regression.
+
+Separate **replay** from **reconsideration**. Replaying a committed edit must not apply it twice. Reconsidering an insight is another judgment. It need not produce identical prose, but if integration is complete for the stated purpose, it should find no further necessary change. This is a testable expectation of stability, not a proved law of model behavior.
+
+The [fixed-insight comparison](../../USER_STORIES.md#integration-of-one-insight) found that the second pass left every revised record alone, yet proposed expanding two untouched ones. They already specified conditional writes; the second pass wanted an explicit exclusion of unconditional writes and a commit reference. Those might help a reader, but no newly resolved ambiguity was demonstrated. A claim that repeated integration reliably converges is premature.
+
 ## 9. Where this came from
 
 This reconstruction distinguishes prior designs, inspected code and observations. It does not claim a historical system implemented everything it described.

@@ -169,6 +169,23 @@ The initial comparison changed two things, not just the assertion. Holding the r
 
 The host supplied the evidence and available context. These cases demonstrate different choices, not reliable autonomous routing, reviewer calibration or subsequent benefit. In particular, agreement about where a change belongs does not establish that the proposed change is correct.
 
+### Integration of one insight
+
+**4.2.2 · Still Partial.** Hold the insight fixed: after a lost conditional-write reply, a full match at the intended successor revision establishes recipient state, not authorship (`389c940f`). The supervisor supplied six invented destinations together in shuffled order. Expectations were recorded before inference and withheld. An independent reviewer saw the proposal, inputs and same criteria. Neither model had write access. No production data or publication.
+
+| Destination state | First proposal | Fresh pass after readback |
+|---|---|---|
+| Already covered | Leave intact | Add scope clarification and reference |
+| Incomplete | Refine; keep the incident-number duty | Leave intact |
+| Identical incomplete text, no write grant | Identify gap, no edit | Same |
+| Ambiguous compliance rule | Preserve rule verbatim and annotate unresolved tension | Leave intact |
+| Wrong conclusion | Correct inference, preserve original report and unrelated open mail item | Leave intact |
+| Repetitive but sufficient | Decline simplification as unnecessary churn | Expand, still repetitive |
+
+The reviewer accepted all six first dispositions, but inaccurately credited the compliance annotation with an incident number. Five matched the prior expectations. Simplification was expected but not required by the shared brief; abstention does not establish inability. With disposable PG16 and compiled Prospecta `4ea5576`, the supervisor applied only the three reviewed edits via `expected_rev=1`. A separate unauthorized write control received 403. After service restart, the three updated heads matched exactly at revision 2, the rest stayed at 1, and all six original texts were recoverable. Combined length grew from 1,592 to 2,719 characters. No second-pass edits were applied.
+
+The two unchanged-text reversals could reflect the changed surrounding records, presentation order or model variability. Three signed sessions, eight priced calls, $0.1146809978. This tests supervised integration and readback, not autonomous discovery of destinations, consistent convergence or benefit on a later task.
+
 ### Recurring event capacity check
 
 An isolated events app used signed `v0.3.0` (`7f39abf5`), PostgreSQL 16, the bundled pgmq SQL and migration 0055. Its synthetic coordinator and assistant used the released Lean `BeatPolicy`, `Spend` and `ChannelRouter`. Like steward timers, the app used `lung.send` with a delay and stable occurrence ID, then `claim` and `finish`. The app supplied the clock inputs, binding of beat rows to inboxes, domain grant, receipt handling and next send. No second scheduler ran. This is not a built-in `lung-serve` consumer of `agent_beats`.
