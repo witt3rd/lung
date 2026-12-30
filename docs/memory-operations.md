@@ -58,6 +58,20 @@ Lung builds and runs on a build host that reaches the memory service over the pr
 - The source journal records `reflection.started` with the exact comma-separated decimal epoch numbers (a singleton is unchanged; pending holes are not claimed) or `reflection.prior` with the historical reference under a short writer fence before inference. Its zero-based record position `N` identifies `JOURNAL.reflection.N`, a separate private signed journal. Protect it with the same access and backup policy. An ordinary invocation skips claimed epochs, including interrupted attempts. Do not downgrade to a singleton-only reader after a batch claim: it would repeat the work. A claim is **not** completion. Inspect the reflection's round end, write receipts and current recipient revisions before deliberately revisiting after failure. Do not feed reflection journals back as conversations.
 - Exit 0 can mean idle (no model call), a completed reflection with no change, or confirmed document writes. A refusal, missing evidence or unresolved write is not successful reflection. The CLI reports status, not the private interpretation. `lung-work learn` below is for project lessons, not the authority for a Being's story.
 
+### Engineering lesson criteria
+
+For a project observation proposed as durable guidance, supply the following passage unchanged to the writer, admission judge and independent reviewer. Give each the same verified evidence and relevant comparison material. The writer may return no candidate. Judge the actual candidate, not the desirability of learning something. Keep the decision thresholds in the executable policy.
+
+> **Purpose:** Help a future worker make a better decision on a similar but distinct assignment in this project.
+>
+> **Durable:** What recurring situation would the worker recognize, and what would they do differently? Would the insight still help if the particular incident were already fixed? The commit and helper names locate the evidence; a description of that patch alone is not guidance.
+>
+> **Supported:** Ground the advice in what was observed. Explain why the proposed action follows, distinguish inference from observation, and say where the evidence stops. Do not turn one success into a universal rule. Keep failures and exceptions that would change the decision.
+>
+> **New and appropriately scoped:** Compare with existing guidance and memory. Identify a useful distinction not already covered. Preserve conflicting evidence. Keep project observations in the project; do not promote a local detail into general policy. Exclude secrets and material private to another audience.
+
+A score estimates suitability for reuse. Only later work can show whether the advice helped. A useful account of an unresolved problem need not be a publishable lesson.
+
 ### Supervised reflection
 
 `lung-work learn` is a supervisor operation after settlement. It reads one JSON object on stdin per step. `facts` has no effects. `stage` and approved `review` perform conditional Prospecta writes. Read the returned `status`, not just exit 0: `held`, `deferred`, `rejected` and `no_lesson` are not writes. Exit 2 refuses invalid inputs. Exit 3 (`unconfirmed`) requires reconciliation of the returned source before retry; never redirect an uncertain write. The command checks consistency, **not authenticity**. The supervisor must verify provenance and access, restrict evidence to material authorized for the chosen routes, fund and record each inference separately, and bind each answer to its exact input. Never pipe a whole journal or unreviewed diff into a model.

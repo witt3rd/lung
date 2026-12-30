@@ -4,6 +4,16 @@ Status: **proposed** (2026-11-22; for the owner). Documents only: no spec, no co
 
 > **Rollout correction:** The [operating mandate](../../MISSION.md#operating-mandate-learn-from-real-work) supersedes the shadow-first instruction in item 10. Stage real lessons for independent review. This does not authorize automatic promotion or change access to any bank.
 
+## Reflection and publication
+
+**Accepted clarification.** [Reflection is common; judgment follows intended use](../../MISSION.md#reflection-judge-the-proposed-use). This supersedes any reading of the proposal below that makes independent approval a condition of remembering, reflecting, or revising one's private understanding. The proposed admission and promotion rules concern what others may be asked to rely on.
+
+A story is more than a set of true statements. Before a journey ends, a return is anticipated. On arrival, it may deserve a welcome. Several days later the return is still true, but the people involved may already be making plans together. Remembering the date and knowing where we are in the story are different accomplishments. An expectation gives new evidence something to confirm or overturn. It can also tell us when a once-appropriate action no longer fits.
+
+An engineering effort has a plot too. A change may settle one failure, expose a related one and leave its cause uncertain. A maintainer needs to know what remains broken. A steward may need to revise a delivery expectation. A future worker needs a reliable way to recognize a similar situation and act differently. The same experience can support the first two without supporting the third. Conversely, a Being offering technical guidance owes its readers the same care as any other author. Choose criteria by purpose and audience, not by a fixed list of agent kinds.
+
+For judged work, put the criteria in the commission. Use one definition for production and evaluation. A reviewer receives the result, evidence and standard, not the producer's authority to declare success. A failed review limits the proposed use. It does not erase the source or grant permission to distribute it elsewhere. The [supervised engineering case](../memory-operations.md#engineering-lesson-criteria) is one application, not a universal rubric for a life.
+
 ## The owner's requirement (2026-11-22) and the finding
 
 1. **Auto-recall**: given the TASK the agent is about to do, recall whatever from memory might be useful; if something is found AND THE JUDGE AGREES it is useful, it is injected.

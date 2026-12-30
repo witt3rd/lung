@@ -18,6 +18,16 @@ Delegate a tuning decision to Lung only when we can explain when it helps, how t
 
 **One engine, independent services.** An operator must be able to offer a continuing Being using Lung and Prospecta without rebuilding intelligence in the service. The same agent core learns from engineering work and lived experience. Preserve the difference between what happened, what someone reported, what the Being believes and what was independently verified. A reviewer may challenge an inference, not author the Being's identity. A lesson inherits its source's audience restrictions. [Engine and service boundary](docs/decisions/0083-lung-is-an-application-framework.md#24-native-engine-optional-python-tool).
 
+## Reflection: judge the proposed use
+
+**Reflection is a common capability. What we intend to do with its result determines which qualities matter.** A role gives the agent a perspective, not a different way of thinking. The same agent may be trying to understand an experience, keep a story current, or offer guidance that others will rely on. Those are different purposes, even when they arise from the same event.
+
+What did I expect? What happened instead? What do I now understand differently? What remains open, and what would change my mind? These are questions an agent can return to, not a form it must fill out. Sometimes the most useful discovery is that a question we kept asking has been answered. Sometimes it is that we were asking the wrong question.
+
+**When we commission something that will be judged, give its producer and its independent evaluator the same criteria before work begins.** Name who will use it, under what circumstances, and what a good result would let them do. Share the standard, not the verdict. Evaluate the actual result against the evidence. The point is to do work worthy of reliance, not to earn a score.
+
+An observation can matter today without being sound advice for tomorrow. Rejecting a proposed lesson for publication does not undo the experience, settle an open question, or discredit a private interpretation. Preserve those distinctions within the original confidence. No one has to produce a lesson to have reflected. [How this applies to shared guidance](docs/decisions/0076-memory-is-judged-and-reflective.md#reflection-and-publication).
+
 ## Narrative memory: follow life as it unfolds
 
 A continuing Being carries an evolving account of its life, relationships and world across instances, conversations, channels and interruptions. It can follow several stories at once, notice connections and pick up a dormant thread without asking people to start over. A shared story belongs to the continuing identity, not to the chat in which it came up.
