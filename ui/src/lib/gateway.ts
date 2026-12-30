@@ -1092,6 +1092,14 @@ export interface CaseNarrative {
   mentions: CaseNarrativeMention[];
 }
 
+export type ItemDetailStatus =
+  | ItemStatus
+  | "pending"
+  | "finding"
+  | "done"
+  | "needsClarification"
+  | "unknown";
+
 export interface ItemDetailData {
   item: {
     id: string;
@@ -1099,7 +1107,7 @@ export interface ItemDetailData {
     title: string;
     prompt?: string | null;
     intent?: string | null;
-    status: ItemStatus;
+    status: ItemDetailStatus;
     priority: number;
     files: string[];
     project: string | null;
@@ -1886,6 +1894,14 @@ const BACKLOG_ITEM_STATES: readonly BacklogItemState[] = [
   ...ITEM_STATUSES,
   "held",
 ];
+const ITEM_DETAIL_STATUSES: readonly ItemDetailStatus[] = [
+  ...ITEM_STATUSES,
+  "pending",
+  "finding",
+  "done",
+  "needsClarification",
+  "unknown",
+];
 const CHANNEL_KINDS: readonly ChannelKind[] = [
   "telegram",
   "slack",
@@ -1930,6 +1946,8 @@ export const asItemStatus = (v: unknown, f = "status"): ItemStatus =>
   asEnum(v, ITEM_STATUSES, f);
 export const asBacklogItemState = (v: unknown, f = "status"): BacklogItemState =>
   asEnum(v, BACKLOG_ITEM_STATES, f);
+export const asItemDetailStatus = (v: unknown, f = "status"): ItemDetailStatus =>
+  asEnum(v, ITEM_DETAIL_STATUSES, f);
 export const asChannelKind = (v: unknown, f = "channel_kind"): ChannelKind =>
   asEnum(v, CHANNEL_KINDS, f);
 export const asScopeAssignmentType = (v: unknown, f = "scope_type"): ScopeAssignmentType =>
@@ -2840,7 +2858,7 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
       title: asStr(it.title, "item.title"),
       prompt: it.prompt === undefined ? null : asOptStr(it.prompt, "item.prompt"),
       intent: it.intent === undefined ? null : asOptStr(it.intent, "item.intent"),
-      status: asItemStatus(it.status, "item.status"),
+      status: asItemDetailStatus(it.status, "item.status"),
       priority: asNum(it.priority, "item.priority"),
       files: asArr(it.files, "item.files").map((f, idx) => asStr(f, `item.files[${idx}]`)),
       project: asOptStr(it.project, "item.project"),
