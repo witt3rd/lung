@@ -10,7 +10,9 @@ Continue authorized work while its expected benefit justifies the next action's 
 
 ## Current delivery brief
 
-**Owner review, not a dispatch order.** New features remain paused. The [story verdicts](#story-verdicts) below are the single current assessment. The [historical review](docs/mission-reconciliation.md#disposition-of-the-original-seven-corrections) explains earlier evidence, not a second backlog. No change to live plans until owner review.
+**When a fleet worker repeats a mistake, misses guidance or spends time rediscovering it**, revisit [the M4 handoff](#memory-in-real-work) with that assignment. Do not start a separate research campaign.
+
+**Scorecard, not a dispatch order.** Supervised LAN engineering has resumed. Only current, explicitly funded assignments in the control plane authorize execution. The earlier review and stop decisions below describe their respective exercises; do not reopen them. The [story verdicts](#story-verdicts) below are the single current assessment. The [historical review](docs/mission-reconciliation.md#disposition-of-the-original-seven-corrections) explains earlier evidence, not a second backlog. No change to live plans until owner review.
 
 **Stop at value (2.2.2) passed for one supervised LAN case.** The [fresh run](#live-stop-at-value) closed against the original requirement and a further wake queued nothing. Stop here. The [paired replay](docs/mission-reconciliation.md#stop-at-value-222) records why delivery alone was insufficient.
 
@@ -388,6 +390,12 @@ These constraints apply to every relevant journey. Retain the original 3.3 refer
 - **3.3.3 Proportionate validation.** As a contributor I can land a harmless edit quickly without skipping a check that depends on it. **Done when** replay of the edit selects only its real checks and a gate input still invalidates affected evidence. **Observed downstream:** 289 s validation versus 0.764 s selected checks after local mapping. Upstream `2bfdf4d` on main is not proof of a released or adopted default. No blanket exemption for gate-read Markdown. Full release checks remain.
 
 ## M4. Memory, identity and continuing beings
+
+### Memory in real work
+
+Resume from [the theory](docs/theory/memory.md) and [the dispatch comparison](#from-a-timeout-to-a-dispatch-manifest), not another blank slate. A worker found the revised skill before acting, but the control caught every fault too. The open question is **what difference did experience make?** Take an actual failure (for example, using post-edit instructions to govern the edit itself). On a later, different assignment trace the cue available before the answer, what reached the agent before its decision, what it did and what the recipient experienced. Compare against the earlier practice where feasible. Missing evidence is not proof of non-use.
+
+Still open: discovery across destinations beyond a supplied skill collection, reconciling conflicts and simplifying without losing qualifications, avoiding repeated expansion, useful recall under interruption and correction, and sustained benefit. Let delivery expose the next gap. For continuing Beings, distinguish a working mechanism from meaningful continuity, anticipation and closure over time. Preserve private interpretation; no inspection or migration implied.
 
 ### Epic 4.1. Continue the right conversation (D, P, I-21, I-23)
 
