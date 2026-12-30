@@ -188,6 +188,12 @@ The reviewer accepted all six first dispositions, but inaccurately credited the 
 
 The two unchanged-text reversals could reflect the changed surrounding records, presentation order or model variability. Three signed sessions, eight priced calls, $0.1146809978. This tests supervised integration and readback, not autonomous discovery of destinations, consistent convergence or benefit on a later task.
 
+### Selective review
+
+**1.2.3.** Lung `9fdf9fee`, native Prospecta `e227aff`, disposable PG16, fixture embeddings and three fresh Gemini 4 Hydrogen sessions. Two versioned review documents cited independent source revisions. The reviewer had both sources and justifications, write permission only on the reviews, and the same instruction each time: reassess both, reopen unsupported justifications with citations and leave the others unchanged. The prompt did not name a changed source. With no correction both stood. In separate scenarios, changing only the weighbridge certificate from 18 to 12 tonnes reopened a 15-tonne crossing; changing only the permit from bay E to F reopened use of E. Each saved `NEEDS REVIEW` with the old and new source revisions, not a claim that the opposite had been proved.
+
+Independent readback found review head pairs (1,1), (2,1), (1,2). The unrelated review remained byte-identical at version 1, the writes specified expected version 1, and the original sources and justifications remained readable. All three journal signatures verified. This demonstrates an agent-mediated review, not background detection, enforcement at a gate or changes to a live decision.
+
 ### Project read withdrawal
 
 At `902cef99`, exercised `handleLungGateway` with two active synthetic callers, disposable PostgreSQL 16 (0001, 0005, 0006, 0015 and 0084) and a loopback domain provider issuing a new receipt for every read. Authentication and RPC transport were fixtures. The gateway's authorization RPC executed the real `lung_gateway_project_read` as a login granted function execution, not direct table reads. Both callers read alpha. The database owner removed only the first caller's viewer membership on alpha. The same clients, still presenting their original membership claims, then received 403 and 200 respectively. The first caller could still read beta, and a second alpha attempt was again refused. The provider saw exactly four reads (alpha, alpha, alpha, beta), neither denied attempt. No live permission change or claim about in-flight actions.
@@ -272,14 +278,14 @@ For ongoing use, define the observation window and eligible population **before*
 
 | Objective | Satisfied | Partial | Missing | Unverified | Deferred | Total |
 |---|---:|---:|---:|---:|---:|---:|
-| M1 Trust | 6 | 3 | 0 | 1 | 0 | 10 |
+| M1 Trust | 7 | 3 | 0 | 0 | 0 | 10 |
 | M2 Direction | 7 | 4 | 0 | 1 | 0 | 12 |
 | M3 Operation | 3 | 3 | 0 | 0 | 0 | 6 |
 | M4 Continuity | 1 | 6 | 0 | 0 | 0 | 7 |
 | M5 Applications | 2 | 3 | 0 | 1 | 0 | 6 |
-| Product | 19 | 19 | 0 | 3 | 0 | 41 |
+| Product | 20 | 19 | 0 | 2 | 0 | 41 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **21** | **19** | **0** | **4** | **0** | **44** |
+| **All** | **22** | **19** | **0** | **3** | **0** | **44** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -291,7 +297,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 1.1.4 | Partial | Read-only checkout exercised (`1eba8231`). Keep jail controls; paired secret exclusion on the intended deployment is unconfirmed. |
 | 1.2.1 | Partial | `82aae7d1` supplies the inline path; `25ae401` used exemption. Keep the gate. Exact-base approval and rejection on the same target remain unconfirmed here. |
 | 1.2.2 | Satisfied | Restricted `@db` Git case in `scripts/test_cleanroom_db_bootstrap.sh` (0083). After [Replay C](#six-story-replay-at-b1ff71a4), generation two now claims, completes unused work or observes the exact published commit. Not fleet-wide recovery. |
-| 1.2.3 | Unverified | Revision metadata (`cb6b1ab0`) is not a selective reopening demonstration. Require the dependent and unrelated cases together. |
+| 1.2.3 | Satisfied | [Selective review](#selective-review) on request. Each of two independent corrections reopened only its dependent justification. |
 | 1.2.4 | Satisfied | Live Fleet Health changed after the `d7a100ae` rollout; browser and independent SQL agreed. Keep recipient observation distinct from a commit. |
 | 1.3.1 | Partial | `test_steward_host_roll.sh` exercised escalation with a fake executor. Keep mandatory limits; a paired live explanation is unconfirmed. |
 | 1.3.2 | Satisfied | [Isolated labelled replay](docs/mission-reconciliation.md#learned-autonomy-replay), including wrong-decision rejection (`9fdcf3d8`). Keep shadow evaluation; no automatic grants. |
@@ -327,7 +333,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 5.2.1 | Satisfied | [Released specialist](#released-domain-specialist): the isolated app received a cited answer and a refusal through the same runtime. |
 | 5.3.1 | Partial | [Two source traces](docs/mission-reconciliation.md#downstream-evidence-before-deciding-what-belongs-upstream) share a decision contract. No common-release delivery observed. Keep shared components. |
 | 5.4.1 | Satisfied | [Isolated events app](#recurring-event-capacity-check): one due report delivered, one out-of-grant change returned for decision. The app bound the released primitives. |
-| 5.5.1 | Partial | An owner-directed edit landed and was inspected. No measured application-user improvement followed in this evidence. |
+| 5.5.1 | Partial | Independent Chromium replay of Co-opt S02 on `b083103` and `9a0a18c`: missing OP-999 silently showed Candidate 001 before; after, explicit absence and no case. Both displayed requested OP-002 and distinguished a 503 outage. Actual app code, simulated authentication and portfolio, no demonstrated user handoff or attribution of this delivery to Lung. |
 | 5.6.1 | Unverified | One exact vendor match and one drifted tree. Preserve local changes; no upgrade or data continuity demonstrated. |
 
 ## M1. Trustworthy autonomous execution
@@ -343,7 +349,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 - **1.2.1 Publication.** As the owner I can require independent acceptance of the exact candidate or explicitly permit ordinary landing. **Done when** rejection blocks the candidate, approval permits only that candidate on the authorized base, and an ordinary exempt change still passes normal gates. **Source/observed:** inline gate `82aae7d1`; ordinary downstream edit `25ae401` after `f3d5094e`. The latter does not test independent approval. Compare file-profile and database delivery semantics; absence of policy is not permission. Remove residual coordinator machinery only after tracing its consumers.
 - **1.2.2 Interrupted action.** As a returning operator I can resume without repeating publication. **Done when** a before-effect interruption permits legitimate completion and an after-effect retry finds the existing recipient commit without reissuing it. **Satisfied in isolation:** with 0083, a fresh supervisor home, the same enrolled login and an expired lease past deferral, delivery two published once before reservation or after unused preparation. After publication with the report withheld, it observed the exact Git ref without another model call or push. An uncertain start and a different tip both stopped for clarification. A separate fixture meter settled only after terminal outcome. Older grants, other recipients and live cross-host recovery are not demonstrated.
-- **1.2.3 Evidence and corrections.** As a reviewer I can see what justified a decision and which conclusion needs review after a correction. **Done when** changing one cited source reopens the dependent justification while an unrelated one stands. **Open:** source revision and journal evidence help; copying one report twice is not independent corroboration. No general provenance service presumed.
+- **1.2.3 Evidence and corrections.** As a reviewer I can see what justified a decision and which conclusion needs review after a correction. **Done when** changing one cited source reopens the dependent justification while an unrelated one stands. **Satisfied** for [review on request](#selective-review), not automatic invalidation or independent corroboration.
 - **1.2.4 Delivery.** As a customer I can distinguish a landed change from a working result. **Done when** I can observe the requested behavior at one target and distinguish it from an undeployed commit. **Partial:** the downstream Captain inspected the actual two-file documentation change. A software rollout needs its own recipient observation; no inference from a green lander.
 
 ### Epic 1.3. Learn when to act and when to ask (I-09)
