@@ -657,7 +657,7 @@ for scope in ordinary private; do
   chat_archive "$prof" hello && chat_archive "$prof" --continue "$j" --message ambient || fail 'probe chat failed'
   jq -se '[.[].query]==["ambient","explicit"]' "$T/held" >/dev/null || fail 'missing probe'
   if [ "$scope" = private ]; then
-    jq -se 'all(.bank=="b1" and .agent_id=="a" and (has("session_id")|not) and .acl=={principal:"reader",allow_shared:false,authorized_scopes:[]})' "$T/held" >/dev/null && ran_case || fail 'wrong probe reader'
+    jq -se '[.[].engine]==["A","B"] and all(.bank=="b1" and .agent_id=="a" and (has("session_id")|not) and .acl=={principal:"reader",allow_shared:false,authorized_scopes:[]})' "$T/held" >/dev/null && ran_case || fail 'wrong probe reader'
     grep -Fq ARCHIVED_ambient "$T/bo/2.json" && grep -Fq ARCHIVED_explicit "$T/bo/3.json" && ran_case || fail 'private evidence missing from model requests'
   else
     jq -se 'all((has("agent_id") or has("acl"))|not)' "$T/held" >/dev/null && ran_case || fail 'private probe without grant'
