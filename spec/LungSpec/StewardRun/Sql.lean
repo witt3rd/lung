@@ -74,14 +74,17 @@ def impactOutcomeVars (f : ImpactOutcomes.OutcomeFact) : List (String × String)
 
 /-! ## SQL templates and parameter bindings for `Ports` -/
 
-/-- Parameterised SQL query for `lung.goals`. -/
+/-- The minimal queue + plan installation predates project scopes. Only an
+absent table means no scope; a failed read of an installed scope still fails. -/
 def selectGoalsSql : String :=
+  "select to_regclass('lung.scopes') is not null as has_scopes \\gset\n" ++
+  "\\if :has_scopes\nwith project_scope as (select metadata from lung.scopes where project_id=:'project_id'::uuid and kind='project' and status='active')\n" ++
+  "\\else\nwith project_scope as (select null::jsonb as metadata where false)\n\\endif\n" ++
   "select json_build_object('slug', g.slug, 'title', g.title, 'metric', g.metric, 'priority', g.priority, 'target', g.target, " ++
-  "'scorecard', (select jsonb_build_object('mission',s.metadata->>'problem_statement', " ++
-  "'revision',s.metadata->'mandate'->>'revision','stories_blob',s.metadata->'mandate'->>'stories_blob', " ++
-  "'mission_blob',s.metadata->'mandate'->>'mission_blob','objective',s.metadata->'mandate'->'goals'->(g.goal_id::text)) " ++
-  "from lung.scopes s where s.project_id=g.project_id and s.kind='project' and s.status='active' " ++
-  "and s.metadata->'mandate'->'goals' ? g.goal_id::text), " ++
+  "'scorecard', (select jsonb_build_object('mission',metadata->>'problem_statement', " ++
+  "'revision',metadata->'mandate'->>'revision','stories_blob',metadata->'mandate'->>'stories_blob', " ++
+  "'mission_blob',metadata->'mandate'->>'mission_blob','objective',metadata->'mandate'->'goals'->(g.goal_id::text)) " ++
+  "from project_scope where metadata->'mandate'->'goals' ? g.goal_id::text), " ++
   "'initiatives', (select json_object_agg(i.slug,i.status order by i.slug) from lung.initiatives i " ++
   "where i.project_id=g.project_id and i.goal_id=g.goal_id))::text from lung.goals g " ++
   "where g.project_id = :'project_id'::uuid and g.slug <> 'unassigned' order by g.priority, g.slug"
