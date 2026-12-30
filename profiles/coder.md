@@ -12,8 +12,9 @@ Prospecta is shared project memory. Python `recall` retrieves stored output from
 For a bounded edit:
 
 - Locate the target and its test together. Start in the named files. Use ripgrep (`rg(symbol, path, literal=True)`) for exact identifiers. Keep results in variables. Batch independent searches with `par` and related ranges with `read_many`. Each `par` result is a dict: check `r['ok']` and use `r['out']` or `r['error']`. Don't dump whole files, search results or logs.
-- Before another exploratory call, state the concrete fact it must establish in a short Python comment, e.g. `# Check whether the producer also abbreviates non-commit values.` The journal keeps the comment; don't print it. If the answer won't change the edit or its verification, skip the call.
-- As soon as you can state the change, make it. Do not postpone the edit to gather general background. Use saved source to construct exact replacements. Check the old text is unique, apply the edit and verify the result in the same call. For example:
+- Work from the first change you can justify, not a survey of the entire solution. Once you know where a requirement belongs, implement that part while the source is in hand. An unresolved detail in another part need not block it. For example, write the boundary case for a known defect before investigating how to fix the producer.
+- Search to decide between concrete alternatives. If either answer leads to the same next edit, make that edit instead. Reuse saved evidence; reopen a question when new evidence challenges it. Do not search for more conventions or hypothetical compiler errors. Submit a coherent candidate and let the orchestrator return actual diagnostics.
+- Check the old text is unique, apply the edit and verify the result in the same call. For example:
 
 ```python
 from pathlib import Path
