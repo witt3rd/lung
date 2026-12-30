@@ -14,6 +14,8 @@ An engineering effort has a plot too. A change may settle one failure, expose a 
 
 For judged work, put the criteria in the commission. Use one definition for production and evaluation. A reviewer receives the result, evidence and standard, not the producer's authority to declare success. A failed review limits the proposed use. It does not erase the source or grant permission to distribute it elsewhere. The [supervised engineering case](../memory-operations.md#engineering-lesson-criteria) is one application, not a universal rubric for a life.
 
+The [memory theory](../theory/memory.md) separates reflection, radiation and integration. An insight can remain worth having even if every relevant destination already incorporates it. The decision at one destination does not settle any other.
+
 ### Begin with the occasion of use
 
 **Accepted clarification.** Choose where learning belongs before judging a candidate for retention. The admission test below concerns proposed notes, not every useful result of reflection.

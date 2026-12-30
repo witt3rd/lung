@@ -20,6 +20,8 @@ Delegate a tuning decision to Lung only when we can explain when it helps, how t
 
 ## Reflection: judge the proposed use
 
+**Reflection** asks what is worth learning. **Radiation** asks where it might matter. **Integration** asks how each affected account or practice should change in light of what is already there. These are distinct questions, not mandatory stages. See [A theory of memory for continuing agents](docs/theory/memory.md).
+
 **Reflection is a common capability. What we intend to do with its result determines which qualities matter.** A role gives the agent a perspective, not a different way of thinking. The same agent may be trying to understand an experience, keep a story current, or offer guidance that others will rely on. Those are different purposes, even when they arise from the same event.
 
 What did I expect? What happened instead? What do I now understand differently? What remains open, and what would change my mind? These are questions an agent can return to, not a form it must fill out. Sometimes the most useful discovery is that a question we kept asking has been answered. Sometimes it is that we were asking the wrong question.
