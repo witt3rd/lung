@@ -188,6 +188,18 @@ The reviewer accepted all six first dispositions, but inaccurately credited the 
 
 The two unchanged-text reversals could reflect the changed surrounding records, presentation order or model variability. Three signed sessions, eight priced calls, $0.1146809978. This tests supervised integration and readback, not autonomous discovery of destinations, consistent convergence or benefit on a later task.
 
+### Assignment and wake
+
+**2.4.1.** At `9fdf9fee`, the live endpoint returned the finding for 7824, but the drawer rejected `finding` as an invalid backlog status. Pool item 7950 landed `159784b9`, widening only the detail decoder. Chromium mounted the shipped WorkUnitDrawer with GatewayClient against the live LAN proxy, without mocked responses. The browser rendered:
+
+| Assignment | Result | Separate follow-up |
+|---|---|---|
+| 7824 | finding · report | 7829 blocked (stewardFailed in PostgreSQL) |
+| 7935 | blocked · checksFailed | 7936 done |
+| 7944 | landed · verified | 7946 done |
+
+An independent join of the queue archive and outcomes by task, project and generation agreed on IDs, hosts, enqueue and outcome timestamps, wall time, cost and wake status. For 7944 the drawer showed 10m 8s and commit `9fdf9feeac91f7d0d122588083c3de70e994b271`, confirmed on recipient main. The API preserved 639253125000 picodollars; the drawer truncates to $0.63, not nearest-cent $0.64. Unknown strings still failed decoding; `finding` remained invalid for backlog and ordinary item status. This checks the drawer, not navigation or provider billing.
+
 ### From a timeout to a dispatch manifest
 
 **4.2.1–2 · Still Partial.** Given the timeout insight, but no target file, an integrator searched 42 skill entry files from `2590505c`, inspected alternatives and proposed one insertion in `lung-engineer-practice` step 5, independently rediscovering the destination of `e6ec4dea`. An independent reviewer accepted it under the same criteria. The supervisor applied the exact replacement in an isolated copy. No other file changed. This was discovery within a supplied collection, not a search across all memory.
@@ -253,13 +265,13 @@ For ongoing use, define the observation window and eligible population **before*
 | Objective | Satisfied | Partial | Missing | Unverified | Deferred | Total |
 |---|---:|---:|---:|---:|---:|---:|
 | M1 Trust | 5 | 3 | 0 | 2 | 0 | 10 |
-| M2 Direction | 5 | 6 | 0 | 1 | 0 | 12 |
+| M2 Direction | 6 | 5 | 0 | 1 | 0 | 12 |
 | M3 Operation | 3 | 3 | 0 | 0 | 0 | 6 |
 | M4 Continuity | 1 | 6 | 0 | 0 | 0 | 7 |
 | M5 Applications | 2 | 3 | 0 | 1 | 0 | 6 |
-| Product | 16 | 21 | 0 | 4 | 0 | 41 |
+| Product | 17 | 20 | 0 | 4 | 0 | 41 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **18** | **21** | **0** | **5** | **0** | **44** |
+| **All** | **19** | **20** | **0** | **5** | **0** | **44** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -285,7 +297,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 2.3.1 | Unverified | Single-worker outcomes do not demonstrate steering and synthesis. No team runtime justified by this evidence. |
 | 2.3.2 | Partial | Fixed-host and shared-scope admission (`0059`, `0060`) exist. Contended progress, privacy and no paid spillover together remain open. |
 | 2.3.3 | Satisfied | [Pi across a live pool delivery](#five-journey-sweep-at-211ccea3): one assignment and one matching result on resume. Not a crash-atomic guarantee. |
-| 2.4.1 | Partial | [Trace F](#six-story-replay-at-b1ff71a4) replayed with corrected SQL: job 7844 shows enqueue 1798006842, outcome 1798007373, prebuild 303s and wake 7845 separately. Failed wake exercised with a gateway fixture, not live. |
+| 2.4.1 | Satisfied | [Live archived jobs in the operator drawer](#assignment-and-wake): landed work matched the queue and Git; a failed wake and a failed assignment were distinguishable. |
 | 2.4.2 | Partial | Isolated drain plus four-host installed parity at `cf067c48`. No combined interrupted-job rollout observation. Retain rollback material. |
 | 3.1.1 | Satisfied | [Portable read-only assignment](#five-journey-sweep-at-211ccea3) passed with explicit operator mesh and loopback provider. The earlier database closure was not evidence. |
 | 3.1.2 | Partial | Signed `v0.2.0` exists. No clean compatible restore of the current path observed. Preserve prior releases. |
@@ -357,7 +369,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 ### Epic 2.4. See and steer operations (E, I-01, I-05, I-14)
 
-- **2.4.1 Oversight.** As an operator I can see queued, running, blocked and landed work, causal history, owner decisions, model usage and cost. **Done when** one dashboard job matches its queue and recipient records and a failed follow-up wake is distinguishable from a failed assignment. **Partial:** the original dashboard mixed failed wakes with assignments. [Fleet Health now distinguishes them](docs/mission-reconciliation.md#disposition-of-the-original-seven-corrections); verify individual job visibility and settlement separately. A direct `scripts/task` run is not evidence of pool accounting.
+- **2.4.1 Oversight.** As an operator I can see queued, running, blocked and landed work, causal history, owner decisions, model usage and cost. **Done when** one dashboard job matches its queue and recipient records and a failed follow-up wake is distinguishable from a failed assignment. **Satisfied** for the [three archived LAN cases](#assignment-and-wake). A direct `scripts/task` run is not evidence of pool accounting.
 - **2.4.2 Intervention.** As an operator I can drain a host or stop a job without losing accountability. **Done when** no new job starts on the drained host, the held job finishes or records uncertainty, and service resumes on the intended binary. **Partial:** the failed rollout was corrected at `cf067c48`. Installed parity and isolated drain controls are separate observations, not one interrupted-job recovery.
 
 ## M3. Independent deployment and operation
@@ -375,7 +387,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 ### Epic 3.4. Operate continuously without manual cleanup
 
-- **3.4.1 Retire disposable resources.** As an operator I can keep workers running without periodic manual cleanup. **Done when** repeated success, failure, cancellation and recovery after a killed worker leave no abandoned worktrees, scratch directories, containers, volumes or experimental images. Show ownership and disposition for each resource, report failed cleanup, and demonstrate cache reclamation under storage pressure without disturbing concurrent jobs, unpublished changes, evidence or rollback material. **Partial:** normal exit and interruption during the first HEAD read now retire the owned checkout in isolation. Cancellation, storage pressure and the other resource classes remain unverified by this replay.
+- **3.4.1 Retire disposable resources.** As an operator I can keep workers running without periodic manual cleanup. **Done when** repeated success, failure, cancellation and recovery after a killed worker leave no abandoned worktrees, scratch directories, containers, volumes or experimental images. Show ownership and disposition for each resource, report failed cleanup, and demonstrate cache reclamation under storage pressure without disturbing concurrent jobs, unpublished changes, evidence or rollback material. **Partial:** normal exit and interruption during the first HEAD read now retire the owned checkout in isolation. Independent disposable replays on all four installed workers at `9fdf9fee` also forced scratch removal and journal-copy failures separately: each returned nonzero with source and run record retained, then a successful retry kept the journal and removed the scratch and record. Cancellation, storage pressure and the other resource classes remain unverified by this replay.
 
 ## Engineering objectives across M1–M5 (G, H, I-02–04, I-10–11, I-19, I-27)
 
