@@ -1,4 +1,5 @@
 import LungSpec.WorkEnv
+import LungSpec.VerificationPlan
 import LungSpec.WorkPrompt
 import LungSpec.MemoryBanks
 import LeanJson.Compat
@@ -891,6 +892,11 @@ def fundedBody (row : Json) (queue id : String) (target : Option String) (body :
     guard (!pid.isEmpty && text body "project_id" == some pid && id == s!"direction-{pid}-{rev}" &&
       text body "task_kind" == some "report" && text body "deliverable" == some "finding" &&
       target.isNone && (body.getObjVal? "retry_of").toOption.isNone)
+  | some "verify_outcome" =>
+    let pid ← text body "project_id"
+    let iid ← text body "initiative_id"
+    guard (VerificationPlan.accepts ⟨project,pid,iid,rev⟩ queue id grant &&
+      WorkItem.delivery body == .report && target.isNone && (body.getObjVal? "retry_of").toOption.isNone)
   | some "plan_wave" => guard (text body "task_kind" == some "plan_wave")
   | some "impl" =>
     let d ← text grant "deliverable_id"

@@ -407,11 +407,28 @@ jq '.lane="unlisted"' "$T/direction" > "$T/unlisted"
 runs --wake-file "$T/unlisted" && jq -e '.unlisted_ready==1 and .dispatched==0 and .plan_dispatched==0' "$T/out" >/dev/null &&
   runq snapshot pool | jq -se 'all(.body.id != "restore-item")' >/dev/null && ran_case || fail 'unfunded work did not wait'
 
+# Existing proposals are evidence for a verification plan, not an edit queue.
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
+alter table lung.initiatives add column if not exists criterion_revision uuid;
+update lung.initiatives set next_step='verify_outcome',criterion_revision=gen_random_uuid(),summary='Rehearse recovery first' where project_id='$pid';
+insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
+select gen_random_uuid(),project_id,'operator','upsert_provider',jsonb_build_object('task_budget',jsonb_build_object('assignments',jsonb_build_object(
+ 'verify-'||initiative_id||'-'||criterion_revision,jsonb_build_object('kind','verify_outcome','project','demo','project_id',project_id,'initiative_id',initiative_id,'criterion_revision',criterion_revision,'allowance_usd','0.15','fuse_usd','0.75')))),2
+from lung.initiatives where project_id='$pid';
+SQL
+for step in first again stale; do
+  if [ "$step" = stale ];then docker exec "$ID" psql -XAtq -U postgres -c "update lung.initiatives set criterion_revision=gen_random_uuid() where project_id='$pid'";fi
+  jq --arg lane "verify-$step" '.lane=$lane' "$T/direction" > "$T/verify"
+  expected=0; if [ "$step" = first ];then expected=1;fi
+  runs --wake-file "$T/verify" && jq -e --argjson n "$expected" '.dispatched==$n and .plan_dispatched==0' "$T/out" >/dev/null && ran_case || fail "verification plan $step"
+done
+runq snapshot pool | jq -se --arg p "$pid" '[.[] | .body | select(.project_id==$p and .initiative_id!=null)] | length==1 and (.[0] | .task_kind=="report" and .deliverable=="finding" and .retries==0 and (has("files")|not) and (.intent|contains("Rehearse recovery first") and contains("restore-item")))' >/dev/null && ran_case || fail 'verification did not use scoped finding'
+
 # Signed-off verification proposals are data, not arbitrary instructions or a grant.
 jq -cn '{project:"p",revision:"base",goal:"g",story:"case"} as $b | $b + {goal_id:"goal-id",
  proposal:($b+{id:1,reply:({disposition:"propose",goal:"g",story:"case",title:"T",rationale:"R",done_when:"D",scope:"isolated_verification"}|tojson)}|tojson),
  review:($b+{id:2,reply:({proposal_id:1,decision:"approve",reason:"Independent check"}|tojson)}|tojson)}' > "$T/pair"
-"$S" --prepare-plan <"$T/pair" | jq -e '.slug=="reviewed-1" and .done_when=="D" and .review_id==2 and (has("task_budget")|not)' >/dev/null && ran_case || fail 'paired decision refused'
+"$S" --prepare-plan <"$T/pair" | jq -e '.slug=="reviewed-1" and .next_step=="verify_outcome" and .done_when=="D" and .review_id==2 and (has("task_budget")|not)' >/dev/null && ran_case || fail 'paired decision refused'
 for mutate in '.project="foreign"' '.revision="moved"' '.review |= (fromjson | .reply |= (fromjson | .decision="reject" | tojson) | tojson)' '.review |= (fromjson | .reply |= (fromjson | .proposal_id=3 | tojson) | tojson)'; do
   rc=0; jq "$mutate" "$T/pair" | "$S" --prepare-plan >"$T/refusal" 2>/dev/null || rc=$?
   [ "$rc" = 2 ] && [ ! -s "$T/refusal" ] && ran_case || fail 'invalid pair admitted'

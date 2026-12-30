@@ -98,10 +98,10 @@ public def prepare (raw : String) : Option Json := do
   let slug := s!"reviewed-{pid}"
   let goal : PlanState.Goal := ⟨gid,expected.project,expected.goal,"","",none,0,""⟩
   let ini : PlanState.Initiative := ⟨slug,expected.project,gid,slug,title,.proposed,.none,.none,"",none,[],0,1⟩
-  let .ok next := PlanState.step ⟨[goal],[ini],[],[],[],[]⟩ (.activateInitiative slug .planItems) | none
+  let .ok next := PlanState.step ⟨[goal],[ini],[],[],[],[]⟩ (.activateInitiative slug .verifyOutcome) | none
   let [a] := next.initiatives | none
-  guard (a.status == .active && a.nextStep == .planItems)
-  return Json.mkObj [("slug", .str a.slug), ("title", .str a.title), ("goal_id", .str a.goalId),
+  guard (a.status == .active && a.nextStep == .verifyOutcome)
+  return Json.mkObj [("next_step", .str "verify_outcome"), ("slug", .str a.slug), ("title", .str a.title), ("goal_id", .str a.goalId),
     ("project_id", .str a.projectId), ("story", .str expected.story), ("revision", .str expected.revision),
     ("summary", .str (← text doc "rationale")), ("done_when", .str (← text doc "done_when")),
     ("proposal_id", pid), ("review_id", rid)]
