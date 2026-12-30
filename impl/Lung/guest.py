@@ -96,25 +96,28 @@ _BASE = os.getcwd()
 
 def _nested(path: str) -> str:
     with _lock:
-        return _nested_locked(path)
+        note, paths = _nested_locked(path)
+        _SEEN.update(paths)
+        return note
 
 
-def _nested_locked(path: str) -> str:
+def _nested_locked(path: str) -> tuple[str, list[str]]:
+    """Prepare the whole notice before consuming any of it. Caller holds _lock."""
     try:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else Path(_BASE) / p
         d = p if p.is_dir() else p.parent
         rel = Path(os.path.normpath(d)).relative_to(_BASE)
     except (ValueError, OSError):
-        return ""
-    notes, cur = [], Path(_BASE)
+        return "", []
+    notes, paths, cur = [], [], Path(_BASE)
     for part in rel.parts:
         cur = cur / part
         f = cur / "AGENTS.md"
         if str(f) not in _SEEN and f.is_file():
-            _SEEN.add(str(f))
             notes.append(f"[AGENTS.md for {cur} applies to this path:\n{f.read_text()}]")
-    return ("\n".join(notes) + "\n") if notes else ""
+            paths.append(str(f))
+    return ("\n".join(notes) + "\n" if notes else ""), paths
 
 
 # ---- helper library (names injected into the namespace; not persisted) --------------------------------------
@@ -190,7 +193,8 @@ def read(path: str, offset: int = 1, limit: int | None = None) -> str:
     """Read a text file WHOLE, as numbered lines from `offset` (1-based). There is no page limit: a long file comes back in full,
     and the harness admits the result like any other (a long one is kept out of line as a pointer), so the reader never cuts it.
     `offset` and an explicit `limit` are there for a caller that asks for a range."""
-    return _nested(path) + _lines(path, offset, limit)
+    body = _lines(path, offset, limit)
+    return _nested(path) + body
 
 
 def recall(handle: int, offset: int = 1, limit: int | None = None) -> str:
@@ -203,16 +207,11 @@ def recall(handle: int, offset: int = 1, limit: int | None = None) -> str:
     return read(str(p), offset, limit)
 
 
-def _read_lines(path: str, offset: int = 1, limit: int | None = None) -> str:
-    body = _lines(path, offset, limit)
-    return _nested(path) + body
-
-
 def _read_item(item: Any) -> str:
     """One `read_many` item: a path (the whole file) or a (path, start, end) range of 1-based lines, both ends included. Anything
     else is an error line for THAT item. The only parsing is of the path and the line numbers the caller states."""
     if not isinstance(item, (tuple, list)):
-        return _read_lines(os.fspath(item))
+        return read(os.fspath(item))
     if len(item) not in (2, 3):
         return f"[read_many: {item!r} is not (path, start, end)]"
     path, start = item[0], item[1]
@@ -222,10 +221,10 @@ def _read_item(item: Any) -> str:
     if not isinstance(start, int) or isinstance(start, bool) or (end is not None and (not isinstance(end, int) or isinstance(end, bool))):
         return f"[read_many: {os.fspath(path)}: {start!r}..{end!r} is not a line range]"
     if end is None:
-        return _read_lines(os.fspath(path), start)
+        return read(os.fspath(path), start)
     if end < start:
         return f"[read_many: {os.fspath(path)}: the range {start}..{end} ends before it starts]"
-    return _read_lines(os.fspath(path), start, end - start + 1)
+    return read(os.fspath(path), start, end - start + 1)
 
 
 def _item_head(item: Any) -> str:
@@ -269,7 +268,6 @@ def write(path: str, content: str) -> str:
 def edit(path: str, old: str, new: str, replace_all: bool = False) -> str:
     """Exact text replacement. `old` must occur exactly once (else it is an error, with the count), unless
     replace_all. Returns a short diff of what changed."""
-    note = _nested(path)
     p = Path(path).expanduser()
     text = p.read_text()
     if old == "":
@@ -280,10 +278,15 @@ def edit(path: str, old: str, new: str, replace_all: bool = False) -> str:
     if n > 1 and not replace_all:
         raise ValueError(f"edit: `old` occurs {n} times in {path}; add context to make it unique, or pass replace_all=True")
     out = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-    p.write_text(out)
     import difflib
     d = "\n".join(difflib.unified_diff(text.split("\n"), out.split("\n"), f"a/{path}", f"b/{path}", lineterm="", n=2))
-    return note + _head(d, "diff")
+    diff = _head(d, "diff")  # spilling also uses _lock
+    with _lock:
+        # The target may itself be AGENTS.md. Show the rules in force before the edit.
+        note, paths = _nested_locked(path)
+        p.write_text(out)
+        _SEEN.update(paths)
+    return note + diff
 
 
 def rg(pattern: str, path: str = ".", glob: str | None = None, ignore_case: bool = False,

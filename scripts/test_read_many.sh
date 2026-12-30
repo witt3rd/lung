@@ -21,15 +21,20 @@ long.write_text("".join("L%d\n" % n for n in range(1, 2501)))
 guest = subprocess.Popen([sys.executable, str(Path("impl/Lung/guest.py").resolve())], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          text=True, env={**os.environ, "LUNG_PY_STORE": str(store), "LUNG_AGENTS_SEEN": ""}, cwd=str(ws))
 n = 0
-def strike(code):
+def raw(code):
     global n
     n += 1
     guest.stdin.write(json.dumps({"id": str(n), "op": "strike", "code": code}) + "\n"); guest.stdin.flush()
-    r = json.loads(guest.stdout.readline())
+    return json.loads(guest.stdout.readline())
+def strike(code):
+    r = raw(code)
     assert r["ok"], (code, r)
     return r["value"]
+checks = 0
 def check(what, got, want):
+    global checks
     assert got == want, "%s: got %r, want %r" % (what, got, want)
+    checks += 1
 a, b = str(ws / "a.txt"), str(ws / "b.txt")
 # read_many: several files, in the order given, each introduced by its path, with read's numbered lines
 many = strike("read_many([%r, %r])" % (a, b))
@@ -95,11 +100,36 @@ check("read_many line range shows nested AGENTS.md once and keeps range", (sub2_
 sub4_read = strike("read(%r)" % str(sub4 / "first.txt"))
 sub4_many = strike("read_many([%r])" % str(sub4 / "second.txt"))
 check("read consumes nested AGENTS.md before read_many", (sub4_read.count("Rule S4"), sub4_many.count("Rule S4")), (1, 0))
+# A failed standalone operation leaves both notices for the next successful access.
+for op in ('read', 'edit'):
+    outer = ws / op
+    inner = outer / 'inner'
+    inner.mkdir(parents=True)
+    (outer / 'AGENTS.md').write_text('Outer rule')
+    target = inner / 'AGENTS.md'
+    target.write_text('Inner rule')
+    if op == 'read':
+        bad = raw(f"read({str(inner / 'missing')!r})")
+        check('missing read still raises', (bad['ok'], 'FileNotFoundError' in bad['error']), (False, True))
+        first = strike(f"read({str(target)!r})")
+        body = '     1\tInner rule'
+    else:
+        bad = raw(f"edit({str(target)!r}, 'missing', 'x')")
+        check('bad edit still raises', (bad['ok'], 'ValueError' in bad['error']), (False, True))
+        check('failed edit leaves file alone', target.read_text(), 'Inner rule')
+        first = strike(f"edit({str(target)!r}, 'Inner rule', 'New rule')")
+        check('edit committed', target.read_text(), 'New rule')
+        body = '@@'
+    check(op + ' shows original notices once before output',
+          (first.count('[AGENTS.md for '), first.index('Outer rule') < first.index('Inner rule') < first.index(body)), (2, True))
+    check(op + ' shares once-only state', '[AGENTS.md for ' in strike(f"read_many([{str(target)!r}])"), False)
 # par carries read_many (one call, several files, concurrently)
 guest.stdin.write(json.dumps({"id": "par", "op": "strike", "code": "sum(1 for r in par([('read_many', [%r, %r]), ('read', %r)]) if r['ok'])" % (a, b, str(long))}) + "\n"); guest.stdin.flush()
 check("par runs read_many", json.loads(guest.stdout.readline())["value"], 2)
 guest.stdin.write(json.dumps({"id": "end", "op": "shutdown"}) + "\n"); guest.stdin.flush(); guest.wait(timeout=30)
+(T / 'checks').write_text(str(checks))
 PY
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do ran_case; done   # the 25 checks the Python above makes, all reached (a failed one exits the script before this line)
+checks=$(<"$T/checks")
+for ((i=0; i<checks; i++)); do ran_case; done
 ran_done test_read_many
 echo "read_many: many files in one call in order, ranges, a bad path is its own error line; read and recall return the whole text with no page limit: ok"
