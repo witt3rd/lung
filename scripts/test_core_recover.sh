@@ -663,5 +663,19 @@ for scope in ordinary private; do
     jq -se 'all((has("agent_id") or has("acl"))|not)' "$T/held" >/dev/null && ran_case || fail 'private probe without grant'
   fi
 done
+# One mandatory effective procedure, never an ordinary unbound head or a second cached instruction.
+digest=$(printf 'CHECK-UNITS' | sha256sum | cut -d' ' -f1)
+assignment='["b1","base","estimate",1,8]'
+fixture=$(jq -cn --arg h "$digest" '{memory:{token:"mt",substitute_doc:{bank:"b1",path:"estimate",version:1,content:"CHECK-UNITS",content_hash:$h,updated_at:"today",truncated:false},procedure:{local_rev:1,parent:["base","estimate",1,8,12,$h]}},replies:["answer"]}')
+docmock "$fixture"
+proc_run() { wenv specialist "$(mem_profile "$port")" LUNG_REQUIRED_SKILL="$assignment" LUNG_JOURNAL="$T/assigned" LUNG_NO_PYTHON=1 timeout 60 .lake/build/bin/lung-agent chat estimate >"$T/out1" 2>&1; }
+proc_run && jq -e '[.messages[] | select(.role=="system") | .content | split("CHECK-UNITS") | length]==[2]' "$T/bo/1.json" >/dev/null && [ "$(recs "$T/assigned" procedure.selected)" = 1 ] && ran_case || fail 'effective procedure missing or duplicated'
+rc=0; wenv specialist "$(mem_profile "$port")" LUNG_NO_PYTHON=1 timeout 60 .lake/build/bin/lung-agent chat --continue "$T/assigned" --message again >"$T/out2" 2>&1 || rc=$?
+[ "$rc" != 0 ] && [ ! -e "$T/bo/2.json" ] && ran_case || fail 'cached specialist resumed without authority'
+for change in 'del(.memory.procedure)' '.memory.procedure.parent[2]=2' '.memory.procedure.parent[3]=9' '.memory.substitute_doc.content="changed"' '.memory.substitute_doc.truncated=true' '.memory.procedure.local_rev=3'; do
+  docmock "$(jq -c "$change" <<<"$fixture")"
+  rc=0; proc_run || rc=$?
+  [ "$rc" = 2 ] && [ ! -e "$T/bo/1.json" ] && ran_case || fail 'invalid assignment reached inference'
+done
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

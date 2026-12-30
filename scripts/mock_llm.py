@@ -152,7 +152,9 @@ class H(BaseHTTPRequestHandler):
         elif op == "doc_get":
             b, p, ver = req.get("bank", ""), req.get("path", req.get("source", "")), req.get("version", req.get("rev"))
             if "substitute_doc" in mem:
-                out = json.dumps({"status": "ok", "doc": mem["substitute_doc"], "retention": att})
+                reply = {"status": "ok", "doc": mem["substitute_doc"], "retention": att}
+                if "procedure" in mem: reply["procedure"] = mem["procedure"]
+                out = json.dumps(reply)
             elif mem.get("foreign"):
                 out = json.dumps({"status": "ok", "doc": {"bank": "b9", "path": p, "version": 1, "content": "foreign doc secret", "updated_at": "2026-12-01", "author": "foreign"}, "retention": att})
             else:

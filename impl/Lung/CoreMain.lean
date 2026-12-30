@@ -30,6 +30,7 @@ import LungSpec.MemoryRetain
 import LungSpec.RoundArchive
 import LungSpec.ArchiveHandoff
 import LungSpec.SovereignReflection
+import LungSpec.Procedure
 import LungSpec.MemoryRecallJudge
 import LungSpec.MemoryPromote
 import LungSpec.RecoverPlan
@@ -336,6 +337,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
       let finish ← Lung.Instances.startBeat jr jpath
       try
         if ChatTrace.retiredAccess entries then return .error ChatTrace.retiredRefusal
+        if Procedure.pinned entries then return .error "procedure requires a fresh assignment"
         streamRef.set (LungSpec.CoreMainRead.ndjsonInit none entries.toList)
         let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
           | .ok r => pure r
@@ -507,6 +509,7 @@ private def mkHooksWithAcp (continueJournal : Option String)
     let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req)
     try
       if ChatTrace.retiredAccess entries then throw (IO.userError ChatTrace.retiredRefusal)
+      if Procedure.pinned entries then throw (IO.userError "procedure requires a fresh assignment")
       return (jr, entries)
     catch e =>
       Lung.Jnl.Journal.release jr
@@ -651,4 +654,14 @@ def main (args : List String) : IO UInt32 := do
     | .error err =>
       IO.eprintln s!"lung-agent: {err}"
       return 2
-  LungSpec.CoreMainRead.ioMainNdjson (mkHooksWithAcp (acpContinueJournal restArgs)) Lung.Instances.leaving restArgs imgPrefix
+  let make := mkHooksWithAcp (acpContinueJournal restArgs)
+  let some required ← IO.getEnv Procedure.variableName |
+    return ← CoreMainRead.ioMainNdjson make Lung.Instances.leaving restArgs imgPrefix
+  let .ok (some w) ← memoryWiring | IO.eprintln "required skill needs memory"; return 2
+  unless Procedure.compatible (← IO.getEnv MemoryWiring.profileVar) do
+    IO.eprintln "incompatible skill assignment"; return 2
+  let post ← Lung.Memory.connect Lung.Memory.http w.settings
+  let some skill ← Procedure.fetch required w post |
+    IO.eprintln "required skill unavailable or mismatched"; return 2
+  CoreMainRead.ioMainNdjson (fun sink => Procedure.specialize (make sink)
+    (fun setup text => {setup with sysText := text}) skill) Lung.Instances.leaving restArgs imgPrefix
