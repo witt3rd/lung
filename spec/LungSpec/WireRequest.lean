@@ -108,9 +108,63 @@ def lastGenuineUserIdx (msgs : List Stored.Msg) : Option Nat :=
     | m :: rest => go (i + 1) (if isGenuineUserMsg m then some i else acc) rest
   go 0 none msgs
 
+/-- Label a single line as historical when it parses as a `Media.ImageRef` under
+`Media.extractImageRefs`, preserving the marker identity and leaving any other line unchanged. -/
+def labelHistoricalLine (line : String) : String :=
+  match Media.extractImageRefs line with
+  | [_] => s!"{line} (historical, pixels not included)"
+  | _ => line
+
+/-- Label valid `Media.ImageRef` marker lines in `text` as historical (`pixels not included`),
+leaving ordinary text and non-marker lines byte-for-byte unchanged. -/
+def labelHistoricalImageRefs (text : String) : String :=
+  if (Media.extractImageRefs text).isEmpty then text
+  else "\n".intercalate ((text.splitOn "\n").map labelHistoricalLine)
+
+/-- Label image references in historical genuine user turns and historical tool results; leave
+system, assistant, and synthetic user messages (`.synthUser`) untouched. -/
+def labelHistoricalMsg : Stored.Msg → Stored.Msg
+  | .text "user" t => .text "user" (labelHistoricalImageRefs t)
+  | .tool id t => .tool id (labelHistoricalImageRefs t)
+  | other => other
+
+/-- Relabel image references in messages strictly before `cutoff?` (the last genuine user turn). -/
+def labelHistoricalMessages (cutoff? : Option Nat) (msgs : List Stored.Msg) : List Stored.Msg :=
+  match cutoff? with
+  | none => msgs
+  | some cutoff => (msgs.take cutoff).map labelHistoricalMsg ++ msgs.drop cutoff
+
+/-- Only the historical prefix is transformed, including when a tool or
+synthetic failure follows the current user message. -/
+theorem labelHistoricalMessages_append (past current : List Stored.Msg) :
+    labelHistoricalMessages (some past.length) (past ++ current) =
+      past.map labelHistoricalMsg ++ current := by
+  simp [labelHistoricalMessages]
+
+theorem labelHistoricalImageRefs_no_refs (text : String)
+    (h : Media.extractImageRefs text = []) :
+    labelHistoricalImageRefs text = text := by
+  simp [labelHistoricalImageRefs, h]
+
+theorem labelHistoricalMessages_none (msgs : List Stored.Msg) :
+    labelHistoricalMessages none msgs = msgs := rfl
+
+@[simp] theorem labelHistoricalMessages_length (cutoff? : Option Nat) (msgs : List Stored.Msg) :
+    (labelHistoricalMessages cutoff? msgs).length = msgs.length := by
+  cases cutoff? with
+  | none => rfl
+  | some cutoff =>
+    simpa only [labelHistoricalMessages, List.length_append, List.length_map] using
+      congrArg List.length (List.take_append_drop cutoff msgs)
+
+theorem labelHistoricalMsg_synthUser (t : String) :
+    labelHistoricalMsg (.synthUser t) = .synthUser t := rfl
+
 /-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, `tool_choice: none` when tools are switched off, and optional `modalities` when opted in (`LUNG_MODALITIES`). -/
 def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) (modalities : Option (List String) := none) (resolveMedia : Media.ImageRef → Option String := fun _ => none) : Request :=
-  let expanded := Media.expandLatestTurnWith resolveMedia (lastGenuineUserIdx msgs.toList) (msgs.toList.map message)
+  let cutoff? := lastGenuineUserIdx msgs.toList
+  let labeled := labelHistoricalMessages cutoff? msgs.toList
+  let expanded := Media.expandLatestTurnWith resolveMedia cutoff? (labeled.map message)
   { model, messages := RepeatObservation.project {} expanded, tools := ts,
     toolChoice := if toolsOff && !ts.isEmpty then some .never else none,
     stream := if stream then some true else none,
@@ -139,6 +193,39 @@ example :
       , .text "user" "turn 1"
       , .synthUser "[oversized]"
       , .text "user" "turn 2" ] = some 3 := ⟨rfl, rfl⟩
+
+/-- Non-vacuity witness: historical genuine user and tool image references are labeled
+`(historical, pixels not included)` while preserving marker identity, surrounding text, ordinary
+text without markers, synthetic user messages (`.synthUser`), and current-turn references. -/
+private def sampleHistRef : Media.ImageRef :=
+  { name := "old.jpg", mime := .jpeg, sha256 := "abc123", detail := some "auto" }
+
+private def sampleCurRef : Media.ImageRef :=
+  { name := "new.png", mime := .png, sha256 := "def456", detail := some "auto" }
+
+#guard decide (
+    labelHistoricalImageRefs "plain text\nno image here" = "plain text\nno image here" ∧
+    labelHistoricalImageRefs ("before\n" ++ Media.marker sampleHistRef ++ "\nafter") =
+      ("before\n" ++ Media.marker sampleHistRef ++ " (historical, pixels not included)\nafter") ∧
+    labelHistoricalMessages (lastGenuineUserIdx
+      [ .text "system" "sys"
+      , .text "user" (Media.marker sampleHistRef ++ "\nturn 1")
+      , .asst "" #[⟨"c1", "python", "{}"⟩]
+      , .tool "c1" (Media.marker sampleHistRef)
+      , .synthUser (Media.marker sampleHistRef)
+      , .text "user" (Media.marker sampleCurRef ++ "\nturn 2") ])
+      [ .text "system" "sys"
+      , .text "user" (Media.marker sampleHistRef ++ "\nturn 1")
+      , .asst "" #[⟨"c1", "python", "{}"⟩]
+      , .tool "c1" (Media.marker sampleHistRef)
+      , .synthUser (Media.marker sampleHistRef)
+      , .text "user" (Media.marker sampleCurRef ++ "\nturn 2") ] =
+      [ .text "system" "sys"
+      , .text "user" (Media.marker sampleHistRef ++ " (historical, pixels not included)\nturn 1")
+      , .asst "" #[⟨"c1", "python", "{}"⟩]
+      , .tool "c1" (Media.marker sampleHistRef ++ " (historical, pixels not included)")
+      , .synthUser (Media.marker sampleHistRef)
+      , .text "user" (Media.marker sampleCurRef ++ "\nturn 2") ])
 
 theorem request_model (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).model = model := rfl

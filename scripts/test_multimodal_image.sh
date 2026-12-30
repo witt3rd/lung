@@ -235,6 +235,23 @@ for idx, path in enumerate(sys.argv[1:]):
     assert len(img_urls) == 1, (idx, img_urls)
     assert img_urls[0].startswith("data:image/png;base64,"), (idx, img_urls)
     assert not any(u.startswith("data:image/jpeg;base64,") for u in img_urls), (idx, img_urls)
+    hist_user_msgs = [
+        m["content"]
+        for m in req["messages"]
+        if m["role"] == "user" and isinstance(m.get("content"), str) and "turn 1 old" in m["content"]
+    ]
+    assert len(hist_user_msgs) == 1, (idx, req["messages"])
+    assert "[image: fixture.jpg (image/jpeg," in hist_user_msgs[0], hist_user_msgs[0]
+    assert "(historical, pixels not included)" in hist_user_msgs[0], hist_user_msgs[0]
+    cur_text_parts = [
+        p["text"]
+        for m in req["messages"]
+        if m["role"] == "user" and isinstance(m.get("content"), list)
+        for p in m["content"]
+        if p.get("type") == "text" and "turn 2 cur" in p.get("text", "")
+    ]
+    assert len(cur_text_parts) == 1, (idx, req["messages"])
+    assert "(historical, pixels not included)" not in cur_text_parts[0], cur_text_parts[0]
 req6 = json.load(open(sys.argv[2]))
 elided_msgs = [m for m in req6["messages"] if m["role"] == "user" and isinstance(m.get("content"), str) and "[earlier input elided" in m["content"]]
 assert len(elided_msgs) >= 1, req6["messages"]
