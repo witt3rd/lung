@@ -315,6 +315,38 @@ reap_handoff && [ ! -e "$wt" ] && [ ! -e "$rec" ] && [ ! -e "$T/tmp/lung-run.han
   [ "$(leftovers)" = 2 ] && [ "$(cat "$sibling/local")" = unrelated ] &&
   git -C "$T/clone" show-ref --verify --quiet refs/heads/agent/handoff && ran_case || fail 'handoff retry or sibling preservation failed'
 mv "$sibling/local" "$T/saved-other"; git -C "$T/clone" worktree remove "$sibling"
+# reap must retain the run record and report nonzero when rmScratch or rmRunDir fails,
+# preserve kept evidence, and succeed on retry once the fault is removed.
+rec_fail="$T/home/runs/rmfail"; scr_fail="$T/tmp/lung-run.rmfail"
+mkdir -p "$rec_fail" "$scr_fail/journals" "$T/shim-bin"
+echo "$T/clone" > "$rec_fail/repo"; echo proj > "$rec_fail/project"
+echo "$scr_fail" > "$rec_fail/scratch"; echo journal-rmfail > "$scr_fail/journals/j"
+real_rm=$(command -v rm)
+cat > "$T/shim-bin/rm" <<SHIM
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = "\${FAIL_RM_TARGET:-}" ]; then
+    echo "simulated rm failure on \$a" >&2
+    exit 1
+  fi
+done
+exec "$real_rm" "\$@"
+SHIM
+chmod +x "$T/shim-bin/rm"
+rc=0; env -i FAIL_RM_TARGET="$scr_fail" PATH="$T/shim-bin:$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap rmfail 2>"$T/rmfail.err" || rc=$?
+[ "$rc" = 2 ] && [ -s "$T/rmfail.err" ] && [ -d "$rec_fail" ] && [ -d "$scr_fail" ] &&
+  [ "$(cat "$T/kept/rmfail/journals/j" 2>/dev/null)" = journal-rmfail ] && ran_case || fail "reap did not fail nonzero or retain record/evidence on rmScratch failure (exit $rc): $(cat "$T/rmfail.err" 2>/dev/null)"
+# Retry without the rmScratch fault: reap succeeds, removes scratch and run record, preserves kept evidence.
+env -i PATH="$T/shim-bin:$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap rmfail &&
+  [ ! -e "$scr_fail" ] && [ ! -e "$rec_fail" ] &&
+  [ "$(cat "$T/kept/rmfail/journals/j" 2>/dev/null)" = journal-rmfail ] && ran_case || fail "reap retry after clearing rmScratch fault failed"
+# Also report rmRunDir failure nonzero and retain the run record.
+rec_rundir="$T/home/runs/rmrundir"
+mkdir -p "$rec_rundir"
+echo proj > "$rec_rundir/project"
+rc=0; env -i FAIL_RM_TARGET="$rec_rundir" PATH="$T/shim-bin:$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap rmrundir 2>"$T/rmrundir.err" || rc=$?
+[ "$rc" = 2 ] && [ -s "$T/rmrundir.err" ] && [ -d "$rec_rundir" ] && ran_case || fail "reap did not fail nonzero or retain record on rmRunDir failure (exit $rc): $(cat "$T/rmrundir.err" 2>/dev/null)"
+"$real_rm" -rf "$rec_rundir"
 # hard-cap escalation and salvage (HardCapEscalation): hitting LUNG_FUSE_USD preserves change.patch, writes escalation.json, attaches escalation to report, and opens exactly one lung.asks row with silence_default='wait'
 claim fuse1 proj; work fuse1 ORCH_FUSE=1 ASK_LOG="$T/fuse1.asks" ASK_SQL="$T/fuse1.sql" && ran_case || fail "hard-cap escalation run failed: $(cat "$T/out.fuse1")"
 grep -q "partial salvage work" "$T/kept/fuse1/change.patch" && ran_case || fail "hard-cap stop did not preserve worktree patch in kept/fuse1/change.patch"

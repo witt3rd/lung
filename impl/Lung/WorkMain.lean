@@ -142,7 +142,7 @@ def pruneKept (keep runId : String) : IO Unit := do
       let md ← e.path.metadata; pure (some ((md.modified.sec : Int), e.path.toString))) catch _ => pure [])
   for p in WorkRun.toPrune (entries.filterMap id) (WorkSteps.keepDest keep runId) do discard <| sh "rm" #["-rf", "--", p]
 
-/-- Keep the evidence and destroy what the run made: the acts and their order are `WorkSteps.finishActs`, each run here. Idempotent. -/
+/-- Keep the evidence and destroy what the run made: the acts and their order are `WorkSteps.finishStepActs`, interpreted by `WorkSteps.runEndStepActs`. Idempotent. -/
 def finish (c : Ctx) (m : Made) : IO Unit := do
   let work ← match ← WorkSteps.retirePending perform m.project m.repo m.work m.branch m.base with
     | .error why => throw (IO.userError why)
@@ -151,12 +151,16 @@ def finish (c : Ctx) (m : Made) : IO Unit := do
   let keep ← keepRoot c
   let ws : Lung.OrchestrateWorkspace.Workspace := { repo := m.repo, path := m.work, branch := m.branch, scratch := m.scratch, base := m.base }
   let workExists ← if m.work.isEmpty then pure false else exists? m.work
-  for a in WorkSteps.finishActs m.project m.repo m.work m.branch m.scratch m.base m.landed keep c.home c.id workExists do
-    match a with
-    | .inl 0 => Lung.OrchestrateWorkspace.keepPatch ws
-    | .inl 1 => keepEvidence keep c.id m.scratch
-    | .inl _ => pruneKept keep c.id
-    | .inr (cmd, args, cwd) => discard <| sh cmd args.toArray cwd
+  let runFile : Nat → IO Unit
+    | 0 => Lung.OrchestrateWorkspace.keepPatch ws
+    | 1 => keepEvidence keep c.id m.scratch
+    | _ => pruneKept keep c.id
+  let runProc (p : WorkSteps.Proc) : IO (UInt32 × String × String) :=
+    sh p.1 p.2.1.toArray p.2.2
+  let stepActs := WorkSteps.finishStepActs m.project m.repo m.work m.branch m.scratch m.base m.landed keep c.home c.id workExists
+  match ← WorkSteps.runEndStepActs runFile runProc stepActs with
+  | .ok () => pure ()
+  | .error why => throw (IO.userError why)
 
 /-! ## The route at launch (mesh wiring step 2: flag `identities`, `LungSpec.LaunchRoute`) -/
 
