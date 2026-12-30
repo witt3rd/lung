@@ -153,6 +153,7 @@ private def runBlockedDigestCmd (c : Conn) (cfg : BlockedDigestArgs) : IO UInt32
     IO.println IO.eprintln
 
 def main (args : List String) : IO UInt32 :=
+  command args (do (← IO.getStdin).readToEnd) IO.println IO.eprintln fun _ =>
   runMainWithConnM args (fun k => IO.getEnv k)
     (fun path => try IO.FS.readFile path catch _ => pure "")
     connFromHost

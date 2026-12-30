@@ -23,6 +23,7 @@ import LungSpec.Requeue
 import LungSpec.WorkItem
 import LungSpec.WorkProfile
 import LungSpec.StewardDirection
+import LungSpec.ReviewedPlan
 import LungSpec.StewardAskPersist
 import LungSpec.BlockedDigestSteward
 import LungSpec.StewardAgreement
@@ -313,6 +314,15 @@ def runMainWithConnM {m : Type → Type} [Monad m] {conn : Type}
       (runBlockedDigest c)
       (runWake c profJson home)
       errLine
+
+/-- The operator can prepare a reviewed plan without connecting to the queue.
+This produces data only; submitting a wake never invokes this command. -/
+def command {m : Type → Type} [Monad m] (args : List String) (stdin : m String)
+    (out err : String → m Unit) (ordinary : Unit → m UInt32) : m UInt32 := do
+  if args != ["--prepare-plan"] then return ← ordinary ()
+  match ReviewedPlan.prepare (← stdin) with
+  | some draft => out draft.compress; return 0
+  | none => err "lung-steward: invalid or unapproved verification proposal"; return 2
 
 /-- Decoded wake message and project/queue routing data. -/
 structure WakeInput where
@@ -2138,7 +2148,8 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let queued := (snapQueued ++ itemQueued ++ healed).eraseDups
   -- Finish-first + breadth-first round-robin scheduling (LungSpec.ScheduleScore):
   -- closing initiatives (<= 2 open items) drain first; within each tier, 1st item of every initiative beats 2nd item of any initiative.
-  let readyMetas := itemMetas.filter fun m => m.initiativeActive && m.status == "ready"
+  let readyWork := itemMetas.filter fun m => m.initiativeActive && m.status == "ready"
+  let readyMetas := readyWork.filter fun m => ReviewedPlan.listed (WorkProfile.assignments funding) m.entry.id
   let openCountByIni (iniId : String) : Nat :=
     (itemMetas.filter fun m => m.initiativeId == iniId &&
       (m.status == "ready" || m.status == "queued" || m.status == "claimed" || m.status == "draft")).length
@@ -2341,6 +2352,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     ("wake_id", .str wi.wake.idempotencyKey),
     ("proposals_written", toJson effStats.proposalsWritten),
     ("asks_written", toJson asksWritten),
+    ("unlisted_ready", toJson (readyWork.length - readyMetas.length)),
     ("dispatched", toJson effStats.dispatched.length),
     ("plan_dispatched", toJson effStats.planDispatched.length),
     ("plans_imported", toJson importedPlans.length),

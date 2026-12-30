@@ -396,4 +396,24 @@ runq snapshot pool | jq -se --arg key "$key" --arg pid "$pid" '
       contains("Recover the original") and contains("Verify recovery") and contains("fixture-pin") and
       (contains("private-control")|not) and (contains("unrelated-control")|not)))' >/dev/null && ran_case || fail 'direction was not a single scoped report'
 
+# A named assessment is not authority for a newly ready implementation.
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
+insert into lung.initiatives(initiative_id,project_id,goal_id,slug,title,status,next_step,priority)
+select gen_random_uuid(),project_id,goal_id,'restore-one','Restore one','active','dispatch_ready',1 from lung.goals where project_id='$pid';
+insert into lung.items(item_id,project_id,initiative_id,slug,title,status,priority)
+select gen_random_uuid(),project_id,initiative_id,'restore-item','Restore item','ready',1 from lung.initiatives where project_id='$pid';
+SQL
+jq '.lane="unlisted"' "$T/direction" > "$T/unlisted"
+runs --wake-file "$T/unlisted" && jq -e '.unlisted_ready==1 and .dispatched==0 and .plan_dispatched==0' "$T/out" >/dev/null &&
+  runq snapshot pool | jq -se 'all(.body.id != "restore-item")' >/dev/null && ran_case || fail 'unfunded work did not wait'
+
+# Signed-off verification proposals are data, not arbitrary instructions or a grant.
+jq -cn '{project:"p",revision:"base",goal:"g",story:"case"} as $b | $b + {goal_id:"goal-id",
+ proposal:($b+{id:1,reply:({disposition:"propose",goal:"g",story:"case",title:"T",rationale:"R",done_when:"D",scope:"isolated_verification"}|tojson)}|tojson),
+ review:($b+{id:2,reply:({proposal_id:1,decision:"approve",reason:"Independent check"}|tojson)}|tojson)}' > "$T/pair"
+"$S" --prepare-plan <"$T/pair" | jq -e '.slug=="reviewed-1" and .done_when=="D" and .review_id==2 and (has("task_budget")|not)' >/dev/null && ran_case || fail 'paired decision refused'
+for mutate in '.project="foreign"' '.revision="moved"' '.review |= (fromjson | .reply |= (fromjson | .decision="reject" | tojson) | tojson)' '.review |= (fromjson | .reply |= (fromjson | .proposal_id=3 | tojson) | tojson)'; do
+  rc=0; jq "$mutate" "$T/pair" | "$S" --prepare-plan >"$T/refusal" 2>/dev/null || rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$T/refusal" ] && ran_case || fail 'invalid pair admitted'
+done
 ran_done test_steward_autonomy
