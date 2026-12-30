@@ -384,7 +384,7 @@ for lane in wrong first again; do
 done
 runq snapshot pool | jq -se --arg key "$key" --arg pid "$pid" '
   [.[] | .body | select(.id==$key)] | length==1 and (.[0] | .project_id==$pid and .project=="demo" and
-    .task_kind=="report" and .deliverable=="finding" and .reply_to=="steward:demo" and .retries==0 and
+    .task_kind=="report" and .deliverable=="finding" and .reply_to=="steward:demo" and .retries==0 and .priority==0 and
     .allowance_usd=="0.15" and .fuse_usd=="0.75" and (.intent|contains("Recover the receipt")))' >/dev/null && ran_case || fail 'direction was not a single scoped report'
 
 ran_done test_steward_autonomy

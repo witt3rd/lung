@@ -1,6 +1,7 @@
 import LungSpec.StewardWakes
 import LungSpec.WorkProfile
 import LungSpec.WorkItem
+import LungSpec.PoolRowsRead
 
 /-! Decision 0053 duties 2 and 5: when there is no initiative to plan, ask
 what is worth pursuing. A named assessment buys one finding, never authority
@@ -51,7 +52,7 @@ def body (a : Mandate) (goals : List String) : Json :=
     ("criterion_revision", .str a.revision), ("task_kind", .str "report"),
     ("deliverable", .str "finding"), ("intent", .str intent),
     ("done_when", .str "Return a justified proposal or reason to wait, without changes."),
-    ("class", .str "impl"), ("needs", .arr #[]), ("keys", .arr #[]), ("deps", .arr #[]),
+    ("class", .str "impl"), ("priority", toJson (0 : Nat)), ("needs", .arr #[]), ("keys", .arr #[]), ("deps", .arr #[]),
     ("reply_to", .str (implicitSteward a.project))]
 
 /-- Check the actual worker discriminator, not just the name of a grant. -/
@@ -61,8 +62,17 @@ theorem read_only (a : Mandate) (goals : List String) : WorkItem.delivery (body 
 
 private def sample := Json.mkObj [("task_budget", Json.mkObj [("assignments", Json.mkObj
   [("direction-p-r", Json.mkObj [("kind", .str "direction"), ("project", .str "demo"),
-    ("project_id", .str "p"), ("criterion_revision", .str "r"), ("context", .str "Brief")])])])]
+    ("project_id", .str "p"), ("criterion_revision", .str "r"), ("context", .str "Brief"),
+    ("allowance_usd", .str "0.40"), ("fuse_usd", .str "0.75")])])])]
 #guard (mandate sample "p" "steward:demo").map (·.id) == some "direction-p-r"
 example : (mandate sample "p" "steward:other").isSome = false := by decide +kernel
 example : (mandate sample "q" "steward:demo").isSome = false := by decide +kernel
+
+-- A missing scheduler field makes the whole shared snapshot unreadable.
+-- Test the funded body plus the id inserted by lung.send with the dispatch decoder.
+#guard (do
+  let a ← mandate sample "p" "steward:demo"
+  let j ← WorkProfile.fundedBody sample "pool" a.id none (body a ["goal"])
+  let r ← (PoolRowsRead.bodyOf (j.setObjVal! "id" (.str a.id))).toOption
+  return r.id == a.id && r.retries == 0 && WorkItem.delivery j == .report) == some true
 end LungSpec.StewardDirection
