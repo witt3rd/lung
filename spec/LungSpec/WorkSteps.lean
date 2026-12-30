@@ -1134,7 +1134,7 @@ theorem required_failure_stops {m : Type → Type} [Monad m] [LawfulMonad m]
     (failed : rc ≠ 0) (reply : runProc proc = pure { code := rc, out, err }) :
     runEndStepActs runFile runProc ((step, .inr proc) :: rest) =
       pure (.error s!"{proc.1} failed on {proc.2.1.getLast?.getD proc.1} (exit {rc}): {trim err}") := by
-  simp [runEndStepActs, reply, procExcept_nonzero _ _ failed, required]
+  simp [runEndStepActs, reply, procExcept, failed, required]
 
 /-- A failed required file step (such as `keepEvidence`) stops cleanup before `rmScratch` or `rmRunDir`. -/
 theorem required_file_failure_stops {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -1152,7 +1152,7 @@ theorem runEndStepActs_rmdirWt_continues
     (proc : Proc) (rest : List (WorkRun.Step × Sum Nat Proc)) :
     runEndStepActs runFile runProc ((.rmdirWt, .inr proc) :: rest) =
       runEndStepActs runFile runProc rest := by
-  rw [runEndStepActs]
+  dsimp [runEndStepActs, bind]
   cases procExcept proc (runProc proc) <;> simp [endStepRequired]
 
 #guard (Id.run (runEndStepActs (fun _ => pure (.ok ()))
