@@ -74,10 +74,11 @@ def impactOutcomeVars (f : ImpactOutcomes.OutcomeFact) : List (String × String)
 
 /-! ## SQL templates and parameter bindings for `Ports` -/
 
-/-- The minimal queue + plan installation predates project scopes. Only an
-absent table means no scope; a failed read of an installed scope still fails. -/
+/-- Goal-only logins and minimal queue installations retain their existing
+projection. Never grant scope access to read the optional scorecard. A failed
+query of an accessible table still fails rather than becoming an empty result. -/
 def selectGoalsSql : String :=
-  "select to_regclass('lung.scopes') is not null as has_scopes \\gset\n" ++
+  "select coalesce(has_table_privilege(to_regclass('lung.scopes'),'SELECT'),false) as has_scopes \\gset\n" ++
   "\\if :has_scopes\nwith project_scope as (select metadata from lung.scopes where project_id=:'project_id'::uuid and kind='project' and status='active')\n" ++
   "\\else\nwith project_scope as (select null::jsonb as metadata where false)\n\\endif\n" ++
   "select json_build_object('slug', g.slug, 'title', g.title, 'metric', g.metric, 'priority', g.priority, 'target', g.target, " ++
