@@ -374,7 +374,8 @@ def sh(cmd: str, timeout: float | int | None = None, cwd: str | None = None,
        remaining_round_budget: float | int | None = None) -> str:
     """Run a shell command (bash -c). Returns the exit status and the *tail* of the combined output
     (the full output is spilled to a file when long). A command over `timeout` seconds, when one is given,
-    is killed, and `timeout` is hard-clamped to at most `remaining_round_budget` (and any active round budget)."""
+    is killed, and `timeout` is hard-clamped to at most `remaining_round_budget` (and any active round budget).
+    A killed command still reports what it had written, stdout then stderr, before the kill marker."""
     budget = _clamp_cmd_timeout(remaining_round_budget, _active_round_budget())
     effective_timeout = _clamp_cmd_timeout(timeout, budget)
     try:
@@ -382,8 +383,9 @@ def sh(cmd: str, timeout: float | int | None = None, cwd: str | None = None,
         out = (r.stdout or "") + (r.stderr or "")
         code = r.returncode
     except subprocess.TimeoutExpired as e:
-        raw = e.stdout or b""
-        raw = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else raw
+        # TimeoutExpired can carry bytes even with text=True. Decode each stream separately.
+        raw = "".join(part.decode("utf-8", "replace") if isinstance(part, (bytes, bytearray)) else (part or "")
+                      for part in (e.stdout, e.stderr))
         return _tail(raw, "output") + f"\n[killed: still running after {effective_timeout}s]"
     body = _tail(out.rstrip("\n"), "output")
     return f"[exit {code}]\n{body}" if code != 0 else (body if body else "[exit 0]")

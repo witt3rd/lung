@@ -32,13 +32,21 @@ grep -q "follow-up queue   : 3 at once" <<<"$out" && ! grep -q "follow-up queue 
   && ran_case || { echo "tier1: limits: LUNG_FOLLOW_CAP did not change the printed follow-up bound: $out" >&2; exit 1; }
 rc=0; out=$(lim "http://127.0.0.1:9/v1" env) || rc=$?
 [ "$rc" = 2 ] && grep -q "LUNG_WINDOW" <<<"$out" && ran_case || { echo "tier1: limits: unknown window was not refused naming LUNG_WINDOW (exit $rc): $out" >&2; exit 1; }
-# cmd_timeout <= remaining_round_budget clamp conformance (guest process boundary, offline)
+# cmd_timeout <= remaining_round_budget clamp conformance (guest process boundary, offline), and the output of a KILLED
+# command: what it had written on stdout and on stderr reaches the caller, stdout then stderr, before the kill marker.
 mkdir -p "$T/clamp-store" "$T/clamp-ws"
-python3 - "$T/clamp-store" "$T/clamp-ws" <<'PY' || { echo "tier1: limits: cmd_timeout <= remaining_round_budget clamp failed" >&2; exit 1; }
+python3 - "$T/clamp-store" "$T/clamp-ws" "$T/checks" <<'PY' || { echo "tier1: limits: cmd_timeout <= remaining_round_budget clamp or a killed command's output failed" >&2; exit 1; }
 import json, os, subprocess, sys
 from pathlib import Path
-store, ws = Path(sys.argv[1]), Path(sys.argv[2])
+store, ws, tally = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 guest_path = str(Path("impl/Lung/guest.py").resolve())
+checks = 0
+
+def check(cond, why, value):
+    global checks
+    if not cond:
+        raise AssertionError((why, value))
+    checks += 1
 
 def run_guest(extra_env=None):
     env = {**os.environ, "LUNG_PY_STORE": str(store), "LUNG_AGENTS_SEEN": ""}
@@ -65,16 +73,16 @@ g = run_guest()
 try:
     # 1. Explicit cmd_timeout > remaining_round_budget -> clamped to remaining_round_budget
     v1 = strike(g, "c1", "sh('sleep 5', timeout=10, remaining_round_budget=0.2)")
-    assert "killed: still running after 0.2s" in v1, v1
+    check("killed: still running after 0.2s" in v1, "an explicit cmd_timeout above the round budget was not clamped", v1)
     # 2. Unbounded cmd_timeout (None) with remaining_round_budget -> clamped to remaining_round_budget
     v2 = strike(g, "c2", "sh('sleep 5', remaining_round_budget=0.2)")
-    assert "killed: still running after 0.2s" in v2, v2
+    check("killed: still running after 0.2s" in v2, "an unbounded cmd_timeout was not clamped to the round budget", v2)
     # 3. Explicit cmd_timeout < remaining_round_budget -> preserves cmd_timeout
     v3 = strike(g, "c3", "sh('sleep 5', timeout=0.15, remaining_round_budget=10)")
-    assert "killed: still running after 0.15s" in v3, v3
+    check("killed: still running after 0.15s" in v3, "a cmd_timeout below the round budget was not preserved", v3)
     # 4. Zero remaining_round_budget -> clamped to 0s
     v4 = strike(g, "c4", "sh('sleep 1', timeout=10, remaining_round_budget=0)")
-    assert "killed: still running after 0s" in v4, v4
+    check("killed: still running after 0s" in v4, "a zero round budget did not clamp the timeout to 0s", v4)
 finally:
     shutdown(g)
 
@@ -82,13 +90,30 @@ finally:
 g_env = run_guest({"LUNG_ROUND_BUDGET_S": "0.2"})
 try:
     v5 = strike(g_env, "c5", "sh('sleep 5', timeout=10)")
-    assert "killed: still running after 0.2s" in v5, v5
+    check("killed: still running after 0.2s" in v5, "LUNG_ROUND_BUDGET_S did not clamp sh(timeout=10)", v5)
     # 6. Explicit remaining_round_budget smaller than LUNG_ROUND_BUDGET_S wins (min)
     v6 = strike(g_env, "c6", "sh('sleep 5', timeout=10, remaining_round_budget=0.1)")
-    assert "killed: still running after 0.1s" in v6, v6
+    check("killed: still running after 0.1s" in v6, "an explicit budget below LUNG_ROUND_BUDGET_S did not win", v6)
 finally:
     shutdown(g_env)
+
+# Emit stderr first to distinguish stream order from arrival order.
+g_out = run_guest()
+try:
+    for name, emit, want in [
+        ('both', 'printf beta >&2; printf alpha; ', 'alphabeta'),
+        ('stderr', 'printf beta >&2; ', 'beta'),
+        ('stdout', 'printf alpha; ', 'alpha'),
+        ('silent', '', ''),
+    ]:
+        cmd = emit + 'exec sleep 5'
+        result = strike(g_out, name, f'sh({cmd!r}, timeout=0.3)')
+        check(result == want + '\n[killed: still running after 0.3s]', name, result)
+finally:
+    shutdown(g_out)
+tally.write_text(str(checks))
 PY
-for _ in 1 2 3 4 5 6; do ran_case; done
+checks=$(<"$T/checks")
+for ((i=0; i<checks; i++)); do ran_case; done
 ran_done test_limits
-echo "limits: window from the environment, then the provider, else typed refusal naming LUNG_WINDOW; caps derived from it; no max_tokens invented: ok"
+echo "limits: window from the environment, then the provider, else typed refusal naming LUNG_WINDOW; caps derived from it; no max_tokens invented; cmd_timeout clamped to the round budget; a killed command's stdout and stderr reach the caller before the kill marker: ok"
