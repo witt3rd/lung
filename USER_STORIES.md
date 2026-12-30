@@ -128,6 +128,18 @@ An isolated consumer called `Lung.Memory.reflectEnd` after a compiled pool worke
 
 The consumer checked the staged text, used fixture judgments and `MemoryPromote.verdict` (hold without approval), then simulated owner approval and posted the reviewed text through conditional `/retain`. With the same task and fresh workspaces and journals, the compiled agent wrote `pending` while the note was staged, `confirmed` after promotion, and `received` after an operator correction using the prior `source_state`. A stale overwrite returned 409. The loopback model chose its tool argument from the quoted observation. This demonstrates a change in action, not the accuracy of independent model judgments. It does not establish withdrawal, crash recovery during reflection, or automatic invocation from the default agent.
 
+**4.2.2 · Does sharing the criteria improve a lesson?** One controlled replay of `pool:7908:1` (`d5aec71e`) used the identical `lung-work learn` facts, original writer task and schema, plus the [engineering lesson criteria](docs/memory-operations.md#engineering-lesson-criteria) at `ee9fd235` and the original comparison context. The writer and both judging steps received the same passage. One new candidate, no retries. The admission judge saw the candidate JSON. Fresh independent reviews on the original reviewer route each saw one staged text, the same evidence and comparison context, not the earlier votes. The original rejection stands.
+
+| Text | Admission support / durability | Independent support / durability |
+|---|---|---|
+| Original, historical | 940 / 860 | 740 / 590 |
+| Original, fresh review with shared criteria | Not repeated | 700 / 660 |
+| Revised, shared criteria | 930 / 820 | 800 / 640 |
+
+The revised cue covers adding new file readers, but the advice still describes the completed patch. Worse, `_nested(path) + _lines(...)` suggests evaluating the stateful notice first. [`guest.py` at the delivery](https://github.com/witt3rd/lung/blob/d5aec71ea291310f1c4553f9d7858f011d1a4d03/impl/Lung/guest.py#L206-L208) reads the body **before** consuming the notice, then displays the notice first. A future task could test whether a worker distinguishes evaluation order from display order on another failing operation. That is a hypothesis, not published guidance. Failed standalone reads and edits were still open at that revision.
+
+The revised lesson was staged and read back in disposable Prospecta, then rejected by `lung-work learn` (durability below 700). No publication. Eight priced calls, $0.05254969932. A single pair with different scores on the unchanged original cannot establish improvement or transfer. The rubric is supervisor-supplied, not automatically injected by the binary. **Still Partial.**
+
 ### Recurring event capacity check
 
 An isolated events app used signed `v0.3.0` (`7f39abf5`), PostgreSQL 16, the bundled pgmq SQL and migration 0055. Its synthetic coordinator and assistant used the released Lean `BeatPolicy`, `Spend` and `ChannelRouter`. Like steward timers, the app used `lung.send` with a delay and stable occurrence ID, then `claim` and `finish`. The app supplied the clock inputs, binding of beat rows to inboxes, domain grant, receipt handling and next send. No second scheduler ran. This is not a built-in `lung-serve` consumer of `agent_beats`.
