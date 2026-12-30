@@ -22,6 +22,16 @@ Suppose a release was published but the acknowledgement never arrived. The next 
 
 A fact may be found by its subject. An open question may belong in the account of a project that a steward resumes. A friend's preference may come to mind through the relationship. A skill helps only if the agent actually loads it in time. Follow the chosen path to the next decision: what brought the insight to bear, and what changed? If nothing did, distinguish a failure to reach the agent from a failure of the advice itself.
 
+### One worker, many contexts
+
+**Experience is what happened. Reflection is what we make of it. Learning is what changes because of it.** Reflection starts with what, if anything, should change. It does not start with a commission to manufacture a note or edit a skill.
+
+Keep four questions distinct: what was learned, who owns it, where it applies, and how it will reach the next decision. A worker moving between projects can use a shared release skill, a local exception to it, a person's preference about announcements and the current state of a particular release. Those four things do not travel together. Scope follows the knowledge, not the worker. A lesson can apply widely without its author having permission to share it widely.
+
+Use the existing source of truth. A live fact may need a lookup rather than a copy. A relationship may call for an attributed, revisable preference. A story can carry an expectation; a commitment that must fire needs the actual work or scheduling system. When the question is who made the commitment, under which decision and on what evidence, preserve the links to those records. A graph can expose recorded relationships; similarity alone cannot establish them. Change a skill for recurring practice, and the implementation for behavior that should not depend on remembering. One experience may justify several consequences or none.
+
+These are choices, not a taxonomy of agents or a bank per category. Preserve a Being's experience even when its future significance is unknowable. See the [current integration assessment](../mission-reconciliation.md#where-learning-reaches-a-decision).
+
 ## The owner's requirement (2026-11-22) and the finding
 
 1. **Auto-recall**: given the TASK the agent is about to do, recall whatever from memory might be useful; if something is found AND THE JUDGE AGREES it is useful, it is injected.
