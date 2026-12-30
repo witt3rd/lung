@@ -630,6 +630,55 @@ theorem docIntent_not_autoIntent (key bank path : String) (h : Nat) (ev : Option
     autoIntent (docIntentRec key bank path h ev au rs) = false := by
   simp [autoIntent, docIntentRec, docIntentKind, intentKind]
 
+/-- J4: losing a reply is not a refusal. A read can establish recipient
+state, not which writer produced it. Never rely on attribution for this. -/
+inductive DocEffect where
+  | settled (result : DocPutOutcome)
+  | observed (version : Nat)
+  | pending (reason : Reason)
+
+def successorMatches (bank path content : String) (expected : Nat) (d : DocRecord) : Bool :=
+  d.bank == bank && d.path == path && d.version == expected + 1 &&
+    d.evidence.truncated == some false && d.content == content
+
+theorem observed_exact (b p text : String) (n : Nat) (d : DocRecord)
+    (h : successorMatches b p text n d = true) :
+    d.bank = b ∧ d.path = p ∧ d.version = n + 1 ∧ d.evidence.truncated = some false ∧ d.content = text := by
+  simp only [successorMatches, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1.1.1,h.1.1.1.2,h.1.1.2,h.1.2,h.2⟩
+
+private def received : DocRecord := ⟨"b","p",2,"new","time","",{truncated := some false}⟩
+example : successorMatches "b" "p" "new" 1 received = true := by decide
+example : successorMatches "b" "p" "new" 1 {received with evidence := {truncated := some true}} = false := by decide
+
+/-- The read uses the same bank, provider and retention constraints as the write. -/
+def observeDoc {m : Type → Type} [Monad m] (post : PostM m) (c : Config)
+    (bank path : String) (version : Option Nat) : m DocGetOutcome := do
+  let req := DocRequest.docGet bank path version
+  unless req.permitted c.banks && req.ok do return .unavailable .scope
+  match ← post req.toJson.compress with
+  | .error e => return .unavailable (reasonOfError e)
+  | .ok raw => match Json.parse raw with
+    | .error _ => return .unavailable .malformed
+    | .ok j => return settleDocGet c.zdr c.banks ((decodeDocGet j).forRequest req)
+
+/-- Before CAS replay require evidence that its predecessor is still current.
+If it advanced, inspect the original successor, not any later similar text. -/
+def reconcileDoc {m : Type → Type} [Monad m] (post : PostM m) (c : Config)
+    (bank path content : String) (n : Nat) : m (Option DocEffect) := do
+  match ← observeDoc post c bank path none with
+  | .notFound => return if n == 0 then none else some (.pending .provider)
+  | .unavailable r => return some (.pending r)
+  | .found d =>
+    if d.version == n then return none
+    if d.version < n then return some (.pending .provider)
+    let observed ← if d.version == n+1 then pure (DocGetOutcome.found d)
+      else observeDoc post c bank path (some (n+1))
+    let .found v := observed | return some (.pending .provider)
+    if successorMatches bank path content n v then return some (.observed v.version)
+    if v.evidence.truncated != some false then return some (.pending .malformed)
+    return some (.settled (.unavailable .conflict))
+
 /-- **Words said on stderr for a settled `doc_write`** (typed, never includes document body). -/
 def sayDocWrite (key : String) : DocPutOutcome → String
   | .written m => s!"[memory] doc written {key} ({m.bank}/{m.path} v{m.version})"
