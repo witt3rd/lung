@@ -783,7 +783,7 @@ def docWriteKey (runId : String) (n : Nat) : String := s!"doc:{runId}:{n}"
 decodes args, redacts content through `Policy.redactText`, checks `DocRequest.permitted c.banks`,
 stores the redacted content in the journal (`store`), appends `doc.write` intent (`docIntentRec`),
 runs `afterIntent` (counter increment + test crash hook), posts `doc_put`, settles with `settleDocPut`,
-and appends one terminal record (`doc.written` or `doc.unwritten`). -/
+and records the receipt, observed revision, refusal or pending effect. -/
 def docWriteCall {m : Type → Type} [Monad m] (store : String → m Payload) (append : Entry → m Unit)
     (afterIntent : m Unit) (post : String → m (Except String String)) (say' : String → m Unit)
     (c : Config) (runId : String) (n : Nat) (args : String) (stories : Option StoryGrant := none) : m (Bool × String) :=
@@ -804,15 +804,12 @@ def docWriteCall {m : Type → Type} [Monad m] (store : String → m Payload) (a
         let key := docWriteKey runId n
         append (docIntentRec key a.bank a.path h a.expectedVersion author a.reason)
         afterIntent
-        let o ← match ← post req.toJson.compress with
-          | .ok body =>
-            match Json.parse body with
-            | .ok j => pure (settleWrite c.zdr c.banks a.bank a.path a.expectedVersion j)
-            | .error _ => pure (.unavailable .malformed)
-          | .error e => pure (.unavailable (reasonOfError e))
-        append (docSettledRec key o)
-        say' (sayDocWrite key o)
-        pure (docWriteReply o)
+        let effect ← deliverDoc post c req false
+        recordDoc append say' key effect
+        return match effect with
+          | .settled o => docWriteReply o
+          | .observed v => (true, s!"(doc_write: intended revision {v} observed; writer unconfirmed)")
+          | .pending r => (false, s!"(doc_write: effect unknown: {r.word}; reconcile before retry)")
 
 theorem docWriteCall_bad_args {m : Type → Type} [Monad m] (store : String → m Payload) (append : Entry → m Unit)
     (afterIntent : m Unit) (post : String → m (Except String String)) (say' : String → m Unit)

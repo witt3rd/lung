@@ -161,6 +161,7 @@ class H(BaseHTTPRequestHandler):
                 if hit:
                     doc_obj = {"bank": hit["bank"], "path": hit["path"], "version": hit["version"], "content": hit["content"], "updated_at": hit["updated_at"]}
                     if hit.get("author"): doc_obj["author"] = hit["author"]
+                    if mem.get("drop_doc_ack"): doc_obj["truncated"] = False
                     out = json.dumps({"status": "ok", "doc": doc_obj, "retention": att})
                 elif mem.get("missing_as_scope"):
                     out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "document not found", "retention": att})
@@ -181,6 +182,9 @@ class H(BaseHTTPRequestHandler):
                 vs.append(entry)
                 open(LOG, "a").write(f"doc_held {b} {p} {new_v}\n")
                 doc_meta = {"bank": b, "path": p, "version": new_v, "updated_at": "2026-12-01"}
+                if mem.get("drop_doc_ack"):
+                    self.close_connection = True
+                    return
                 if author: doc_meta["author"] = author
                 out = json.dumps({"status": "ok", "doc": doc_meta, "retention": att})
         elif op == "doc_list":

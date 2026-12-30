@@ -456,6 +456,7 @@ private theorem mkObj_get_miss (l : List (String × Json)) (k : String)
 def docIntentKind : String := "doc.write"
 def docWrittenKind : String := "doc.written"
 def docUnwrittenKind : String := "doc.unwritten"
+def docObservedKind : String := "doc.observed"
 
 /-- A document write intent as the journal holds it (keyed by `key = doc:<runId>:<n>`, content stored in-journal under `text` handle). -/
 structure DocIntent where
@@ -508,7 +509,7 @@ def docIntentOf : Entry → Option DocIntent
 
 /-- Read the key settled by a `doc.written` or `doc.unwritten` terminal record. -/
 def docSettledKey : Entry → Option String
-  | .record k j => if k = docWrittenKind ∨ k = docUnwrittenKind then (Json.parse j).toOption.bind (getS · "key") else none
+  | .record k j => if k = docWrittenKind ∨ k = docUnwrittenKind ∨ k = docObservedKind then (Json.parse j).toOption.bind (getS · "key") else none
   | _ => none
 
 /-- A pending `doc_write` ready for `--recover` replay: the intent together with its stored redacted content. -/
@@ -684,6 +685,39 @@ def sayDocWrite (key : String) : DocPutOutcome → String
   | .written m => s!"[memory] doc written {key} ({m.bank}/{m.path} v{m.version})"
   | .unavailable r => s!"[memory] doc NOT written {key}: {r.say} (journaled as {docUnwrittenKind})"
 
+/-- Share the same receiver check between normal delivery and crash recovery.
+A lost reply to a conditional write is never reason to issue a second PUT now. -/
+def deliverDoc {m : Type → Type} [Monad m] (post : PostM m) (c : Config)
+    (req : DocRequest) (replay : Bool) : m DocEffect := do
+  let .docPut b p text expected _ _ := req | return .settled (.unavailable .scope)
+  if replay then
+    if let some n := expected then
+      if let some result ← reconcileDoc post c b p text n then return result
+  let response ← post req.toJson.compress
+  let outcome := match response with
+    | .ok raw => match Json.parse raw with
+      | .ok j => settleWrite c.zdr c.banks b p expected j
+      | .error _ => .unavailable .malformed
+    | .error err => match delivery c (.error err) with
+      | .ok (.unavailable r) => .unavailable r
+      | _ => .unavailable (reasonOfError err)
+  if let some n := expected then
+    if let .unavailable reason := outcome then
+      if [.transport,.timeout,.provider,.malformed].contains reason.kind then
+        return (← reconcileDoc post c b p text n).getD (.pending reason)
+  return .settled outcome
+
+def recordDoc {m : Type → Type} [Monad m] (append : Entry → m Unit) (say' : String → m Unit)
+    (key : String) (effect : DocEffect) : m Unit := do
+  match effect with
+  | .settled o => append (docSettledRec key o); say' (sayDocWrite key o)
+  | .observed v =>
+    append (.record docObservedKind (Json.mkObj [("key",.str key),("version",toJson v)]).compress)
+    say' s!"[memory] observed intended revision {v} for {key}; writer unconfirmed"
+  | .pending r =>
+    append (.record "doc.pending" (Json.mkObj [("key",.str key),("reason",.str r.word)]).compress)
+    say' s!"[memory] document effect unknown for {key}: {r.word}"
+
 /-- **Whether `--recover` has any unsettled `doc.write` intents** when memory is on. -/
 def docResendOwed (w : Option Wiring) (es : List Entry) : Bool :=
   w.isSome && !(pendingDocWrites es).isEmpty
@@ -699,15 +733,9 @@ def sendDocWrites {m : Type → Type} [Monad m] (post : String → m (Except Str
     let req : DocRequest := .docPut p.intent.bank p.intent.path (Policy.redactText p.content) p.intent.expectedVersion author p.intent.reason
     let o ←
       if req.permitted c.banks && req.ok && permitsPut stories p.intent.bank p.intent.path p.intent.expectedVersion then
-        match ← post req.toJson.compress with
-        | .ok body =>
-          match Json.parse body with
-          | .ok j => pure (settleWrite c.zdr c.banks p.intent.bank p.intent.path p.intent.expectedVersion j)
-          | .error _ => pure (.unavailable .malformed)
-        | .error e => pure (.unavailable (reasonOfError e))
-      else pure (.unavailable .scope)
-    append (docSettledRec p.intent.key o)
-    say' (sayDocWrite p.intent.key o)
+        deliverDoc post c req true
+      else pure (.settled (.unavailable .scope))
+    recordDoc append say' p.intent.key o
     sendDocWrites post append say' c stories ps
 
 /-- Non-vacuity witnesses for `doc.write` intent round trip and `pendingDocWrites`. -/

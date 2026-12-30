@@ -167,9 +167,9 @@ This is a write restriction, **not a read ACL**. The whole attached bank and all
 - **`doc_write` intent-before-post & `--recover`:**
   1. Redacts `content` via `Policy.redactText` and verifies `bank` is in `memory_banks`.
   2. Stores the redacted body in the journal and appends a `doc.write` intent (`key: "doc:<runId>:<n>"`, `bank`, `path`, `text` handle, optional `expected_version`, `author`, `reason`).
-  3. Posts `doc_put` and appends one terminal record: `doc.written` (`key`, `bank`, `path`, `version`) or `doc.unwritten` (`key`, `reason`, `detail`).
+  3. Posts `doc_put`. An acknowledgement records `doc.written`; a refusal records `doc.unwritten`. For conditional writes, an uncertain response triggers a read of the recipient. Only the full, exact redacted content at the expected successor revision counts as `doc.observed`. This settles the desired state without attributing it to a particular writer. `doc.pending` leaves the effect unresolved.
   4. Optimistic-concurrency conflicts return `(doc_write conflict: <detail>)` (or `(doc_write conflict)`) and journal `doc.unwritten` with `reason: "conflict"`.
-  5. On `lung-agent --recover`, `pendingDocWrites` finds every `doc.write` intent with no `doc.written`/`doc.unwritten` terminal record and `sendDocWrites` replays `doc_put` (checking `bank` is still attached) and appends the terminal record.
+  5. On `lung-agent --recover`, check permission again. Before replaying a conditional write, read the current head. Retry only at the original expected revision (or absent for create). If it advanced, reconcile against the exact successor, even if that revision is now historical. Unconditional writes have no successor coordinate and do not carry this guarantee.
 
 ## 11. Queryable Memory (`POST /epochs/put` & `POST /ghost-probe`)
 

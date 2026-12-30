@@ -478,6 +478,14 @@ PY
   env_ timeout 60 .lake/build/bin/lung-agent --recover "$j" > "$T/out2" 2>&1 && grep -q 'settled as interrupted; none is run again. External effects are unknown' "$T/out2" && ran_case || fail "effect: $phase not settled"
   if [ "$phase" = before ]; then [ ! -e "$T/effect" ]; else [ "$(cat "$T/effect")" = x ]; fi && [ "$(calls)" = "$n" ] && ran_case || fail "effect: recovery changed recipient or called provider"
 done
+# A lost CAS reply is neither a refusal nor proof of who wrote the revision.
+docmock '{"memory":{"token":"mt","drop_doc_ack":true,"docs":[{"bank":"b1","path":"story","content":"before"}]},"replies":[{"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"story","content":"after","expected_version":1}}]},"done"]}'
+j="$T/doc-ack"
+prof=$(mem_profile "$port" | jq -c '.dynamic_docs=["story"]')
+wenv ack "$prof" LUNG_NO_PYTHON=1 LUNG_JOURNAL="$j" timeout 60 .lake/build/bin/lung-agent chat question >"$T/out1" 2>&1 || fail 'lost document reply'
+jq -se 'any(.kind=="doc.observed" and (.j|fromjson|.version)==2) and all(.kind!="doc.written" and .kind!="doc.unwritten")' "$j" >/dev/null && ran_case || fail 'lost acknowledgement reported as success or refusal'
+wenv ack "$prof" LUNG_NO_PYTHON=1 LUNG_JOURNAL="$j" timeout 60 .lake/build/bin/lung-agent chat --recover "$j" >"$T/out2" 2>&1 || fail 'recovery after observed write'
+[ "$(count '^memory doc_put')" = 1 ] && [ "$(count '^doc_held b1 story 2')" = 1 ] && ran_case || fail 'observed revision replayed'
 # The real chat journal, not synthetic user records. Only the first response is lost.
 docmock '{"replies":["answer one","answer two"],"memory":{"token":"mt","records":[],"epoch_receipts":[null,
   {"outcome":"replayed","readback":true,"acl_principals":["reader"],"bank_id":"b1","agent_id":"a","session_id":"s","epoch_seq":0,"standing":"active","visibility_scope":"confined","skeletal_text":"[user#0] question one\n[assistant#1] answer one"},
