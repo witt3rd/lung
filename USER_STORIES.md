@@ -158,6 +158,17 @@ The submitted test failed against the old guest and passed against the candidate
 
 The initial comparison changed two things, not just the assertion. Holding the rest of the submitted suite fixed, the supervisor tried all four combinations against the correct guest and two deliberately wrong variants. All four accepted the correct guest. Reversing emission alone caught merged streams but missed duplicate stderr. Exact equality alone caught duplication but missed merging. Together they caught both. This verifies the practice in the source incident, not its transfer to another assignment or automatic commissioning of reflection.
 
+**4.2.1–2 · Choosing a destination (still Partial).** Four fresh supervised reflection sessions on three completed experiences. Ask what, if anything, should change, without naming a preferred output. Require an unmet need, beneficiary, cue before the next decision, existing delivery path, authority and a way to observe benefit. A separate reviewer route assessed each proposal against the same evidence and criteria. No retries, automatic action or publication. Eight signed journals verified; 25 priced calls, $0.161770418.
+
+| Evidence supplied at the decision point | Reflector's choice | Independent review and supervisor disposition |
+|---|---|---|
+| `d5aec71e`: batch fix delivered; standalone failures reproduced but unassigned | Queue a scoped correction, not a memory note | Reviewer accepted. Right destination, incomplete prescription: delaying the entire guidance read until after editing `AGENTS.md` would show the new rules. `155b68ae` instead snapshots the old rules and delays consumption. Already fixed; no new task. |
+| `2590505c`: corrected regression and controlled faulty variants, with the then-current skill | Add exact stable comparisons and counter-ordered inputs to step 5 | Reviewer accepted. Matches the subsequent `e6ec4dea` improvement. |
+| Identical timeout evidence, replacing only the supplied skill with `e6ec4dea` | No change | Reviewer accepted. Both the implementation and the relevant guidance already addressed the failure. |
+| Two worker retrieval histories and the [bank counts](docs/mission-reconciliation.md#where-learning-reaches-a-decision) | Report downstream use through existing feedback, worker instructions and a landing check | Reviewer accepted with qualifications. The measurement gap is real; a mandatory verdict on every hit or a new gate is not justified. Absence of feedback does not establish non-use. |
+
+The host supplied the evidence and available context. These cases demonstrate different choices, not reliable autonomous routing, reviewer calibration or subsequent benefit. In particular, agreement about where a change belongs does not establish that the proposed change is correct.
+
 ### Recurring event capacity check
 
 An isolated events app used signed `v0.3.0` (`7f39abf5`), PostgreSQL 16, the bundled pgmq SQL and migration 0055. Its synthetic coordinator and assistant used the released Lean `BeatPolicy`, `Spend` and `ChannelRouter`. Like steward timers, the app used `lung.send` with a delay and stable occurrence ID, then `claim` and `finish`. The app supplied the clock inputs, binding of beat rows to inboxes, domain grant, receipt handling and next send. No second scheduler ran. This is not a built-in `lung-serve` consumer of `agent_beats`.
