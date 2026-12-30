@@ -77,6 +77,11 @@ def impactOutcomeVars (f : ImpactOutcomes.OutcomeFact) : List (String × String)
 /-- Parameterised SQL query for `lung.goals`. -/
 def selectGoalsSql : String :=
   "select json_build_object('slug', g.slug, 'title', g.title, 'metric', g.metric, 'priority', g.priority, 'target', g.target, " ++
+  "'scorecard', (select jsonb_build_object('mission',s.metadata->>'problem_statement', " ++
+  "'revision',s.metadata->'mandate'->>'revision','stories_blob',s.metadata->'mandate'->>'stories_blob', " ++
+  "'mission_blob',s.metadata->'mandate'->>'mission_blob','objective',s.metadata->'mandate'->'goals'->(g.goal_id::text)) " ++
+  "from lung.scopes s where s.project_id=g.project_id and s.kind='project' and s.status='active' " ++
+  "and s.metadata->'mandate'->'goals' ? g.goal_id::text), " ++
   "'initiatives', (select json_object_agg(i.slug,i.status order by i.slug) from lung.initiatives i " ++
   "where i.project_id=g.project_id and i.goal_id=g.goal_id))::text from lung.goals g " ++
   "where g.project_id = :'project_id'::uuid and g.slug <> 'unassigned' order by g.priority, g.slug"

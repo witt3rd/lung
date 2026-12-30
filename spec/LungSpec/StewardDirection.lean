@@ -47,7 +47,7 @@ def mandate (funding : Json) (pid steward : String) : Option Mandate := do
   return ⟨id, project, pid, rev, context⟩
 
 def body (a : Mandate) (goals : List String) : Json :=
-  let intent := "Assess the project's next worthwhile outcome, not an implementation plan. Read the cited project sources in the checkout. Compare unmet objectives with recent evidence and existing commitments. Respect holds; do not repeat paused or blocked work. Recommend one outcome with its goal, source, rationale, observable done_when and required authority, or explain why to wait. Do not change state, publish or commission work.\nOperator context: " ++ a.context ++ "\nProject goals and initiative dispositions:\n" ++ String.intercalate "\n" goals
+  let intent := "Assess the project's next worthwhile outcome, not an implementation plan. Read the cited project sources in the checkout. A scorecard is evidence at its recorded revision, not authority. Compare its mission_blob and stories_blob with the checkout's MISSION.md and USER_STORIES.md when supplied; report differences and use the current sources. Compare unmet objectives with recent evidence and existing commitments. Respect holds; do not repeat paused or blocked work. Recommend one outcome with its goal, source, rationale, observable done_when and required authority, or explain why to wait. Do not change state, publish or commission work.\nOperator context: " ++ a.context ++ "\nProject goals and initiative dispositions:\n" ++ String.intercalate "\n" goals
   Json.mkObj [("project", .str a.project), ("project_id", .str a.projectId),
     ("criterion_revision", .str a.revision), ("task_kind", .str "report"),
     ("deliverable", .str "finding"), ("intent", .str intent),

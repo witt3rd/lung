@@ -1320,6 +1320,7 @@ export interface GoalDetailWaitingItem {
 }
 
 export interface GoalDetailData {
+  scorecard?: ReturnType<typeof decodeScorecard>;
   goal: {
     goal_id: string;
     project_id: string;
@@ -3133,6 +3134,38 @@ function decodeGoalDetailItem(entry: unknown, label: string): GoalDetailWaitingI
   };
 }
 
+// Published obligations are not numerical measurements or instructions to queue work.
+function decodeScorecard(raw: unknown) {
+  if (raw == null) return null;
+  function record(value: unknown) {
+    if (!isObj(value)) throw new GatewayError(502, 'decode_error', 'invalid scorecard record');
+    return value;
+  }
+  const card = record(raw);
+  const objective = record(card.objective);
+  const text = (row: Record<string, unknown>, key: string) => asStr(row[key], `scorecard.${key}`);
+  return {
+    mission: text(card, 'mission'), revision: text(card, 'revision'),
+    objective: text(objective, 'objective'),
+    results: asArr(objective.results, 'results').map(record).map(r => ({
+      id: text(r, 'id'), label: text(r, 'label'), kpi: text(r, 'kpi'),
+      baseline: text(r, 'baseline'), target: text(r, 'target'),
+    })),
+    epics: asArr(objective.epics, 'epics').map(record).map(e => ({
+      id: text(e, 'id'), title: text(e, 'title'), scope: text(e, 'scope'),
+      results: asArr(e.results, 'results').map(id => asStr(id, 'result id')),
+      history: asArr(e.history, 'history').map(record).map(h => ({
+        slug: text(h, 'slug'), id: text(h, 'initiative_id'),
+      })),
+      stories: asArr(e.stories, 'stories').map(record).map(s => ({
+        id: text(s, 'id'), story: text(s, 'story'), done: text(s, 'done_when'),
+        verdict: asEnum(s.verdict, ['Satisfied','Partial','Unverified','Missing','Deferred'], 'verdict'),
+        evidence: text(s, 'evidence'), qualification: text(s, 'qualification'), line: asNum(s.line, 'line'),
+      })),
+    })),
+  };
+}
+
 function decodeGoalDetailData(raw: unknown): GoalDetailData {
   if (!isObj(raw) || !isObj(raw.goal) || !isObj(raw.allocation)) {
     throw new GatewayError(502, "decode_error", "goal.v1 data malformed");
@@ -3184,6 +3217,7 @@ function decodeGoalDetailData(raw: unknown): GoalDetailData {
       horizon: typeof g.horizon === "string" ? g.horizon : "",
       priority: asNum(g.priority, "goal.priority"),
     },
+    scorecard: decodeScorecard(raw.scorecard),
     key_results,
     items_split: decodeItemsSplit(raw.items_split),
     allocation: {

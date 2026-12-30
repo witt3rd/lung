@@ -40,6 +40,7 @@
   let loadError = $state<string | null>(null);
 
   let selectedInitiative = $state<InitiativeRow | null>(null);
+  let historyId = $state<string | null>(null);
   let selectedAskId = $state<string | null>(null);
   let selectedItemId = $state<string | null>(null);
   let showAllWaiting = $state(false);
@@ -136,6 +137,7 @@
 
   $effect(() => {
     const id = goalId;
+    historyId = null;
     detail = null;
     backlogData = null;
     if (!id) return;
@@ -151,6 +153,7 @@
   }
 
   function openInitiative(ini: GoalDetailInitiative) {
+    historyId = null;
     selectedAskId = null;
     selectedItemId = null;
     const goalSlug = detail?.goal.slug ?? summary?.slug ?? null;
@@ -352,6 +355,47 @@
           </div>
         {/if}
       </div>
+    </section>
+  {/if}
+
+  {#if detail?.scorecard && (detail.goal.goal_id === goalId || detail.goal.slug === goalId)}
+    {@const card = detail.scorecard}
+    <section class="panel scorecard" aria-label="Mission and acceptance">
+      <h2>Mission</h2>
+      <p>{card.mission}</p>
+      <p><strong>Objective:</strong> {card.objective}</p>
+      <p class="muted">MISSION.md and USER_STORIES.md at <code>{card.revision.slice(0, 12)}</code>. Acceptance evidence, not permission to start work.</p>
+      <details>
+        <summary>Key results and measures ({card.results.length})</summary>
+        {#each card.results as result (result.id)}
+          <h3>{result.id} · {result.label}</h3>
+          <p><strong>Measure:</strong> {result.kpi}</p>
+          <p><strong>Baseline:</strong> {result.baseline}</p>
+          {#if result.target !== result.label}<p><strong>Proposed target:</strong> {result.target}</p>{/if}
+        {/each}
+      </details>
+      {#each card.epics as epic (epic.id)}
+        <details>
+          <summary>{epic.id} · {epic.title} ({epic.stories.length})</summary>
+          {#if epic.results.length}<p>Key results: {epic.results.join(', ')}</p>{/if}
+          {#if epic.scope}<p class="muted">{epic.scope}</p>{/if}
+          {#each epic.stories as story (story.id)}
+            <details>
+              <summary><strong>{story.verdict}</strong> · {story.id} · {story.story}</summary>
+              <p><strong>Done when:</strong> {story.done}</p>
+              <p><strong>Evidence:</strong> {story.evidence}</p>
+              {#if story.qualification}<p>{story.qualification}</p>{/if}
+              <p class="muted">USER_STORIES.md:{story.line}</p>
+            </details>
+          {/each}
+          {#if epic.history.length}
+            <p>Related initiatives (not proof of acceptance)</p>
+            {#each epic.history as prior (prior.id)}
+              <button type="button" class="btn-ghost btn-sm" onclick={() => { selectedInitiative = null; selectedAskId = null; selectedItemId = null; historyId = prior.id; }}>{prior.slug}</button>
+            {/each}
+          {/if}
+        </details>
+      {/each}
     </section>
   {/if}
 
@@ -605,18 +649,21 @@
 <InitiativeDrawer
     onMutated={onRefresh}
   {client}
-  slug={selectedInitiative?.slug ?? null}
+  slug={historyId ?? selectedInitiative?.slug ?? null}
   summary={selectedInitiative}
-  onClose={() => (selectedInitiative = null)}
+  onClose={() => { historyId = null; selectedInitiative = null; }}
   onSelectAsk={(askId) => {
+    historyId = null;
     selectedInitiative = null;
     selectedAskId = askId;
   }}
   onSelectItem={(itemId) => {
+    historyId = null;
     selectedInitiative = null;
     selectedItemId = itemId;
   }}
   onAskSteward={(ctx) => {
+    historyId = null;
     selectedInitiative = null;
     onAskSteward(ctx);
   }}
@@ -680,6 +727,11 @@
     color: var(--lung-accent);
     border: 1px solid var(--lung-accent);
   }
+  .scorecard { overflow-wrap: anywhere; }
+  .scorecard details { border-top: 1px solid var(--lung-border); padding: 0.65rem 0; }
+  .scorecard details details { margin-left: 1rem; }
+  .scorecard summary { cursor: pointer; line-height: 1.5; }
+  .scorecard p { white-space: pre-line; line-height: 1.5; }
   .goal-metric {
     margin: 0;
     font-size: 13px;

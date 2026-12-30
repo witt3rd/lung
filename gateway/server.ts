@@ -3687,6 +3687,14 @@ select case
   when not exists (select 1 from target_goal) then null
   else (
     select jsonb_build_object(
+      'scorecard', (select jsonb_build_object(
+        'mission', s.metadata->>'problem_statement',
+        'revision', s.metadata->'mandate'->>'revision',
+        'stories_blob', s.metadata->'mandate'->>'stories_blob',
+        'mission_blob', s.metadata->'mandate'->>'mission_blob',
+        'objective', s.metadata->'mandate'->'goals'->(tg.goal_id::text))
+        from lung.scopes s where s.project_id=tg.project_id and s.kind='project' and s.status='active'
+        and s.metadata->'mandate'->'goals' ? tg.goal_id::text),
       'goal', jsonb_build_object(
         'goal_id', tg.goal_id::text,
         'project_id', tg.project_id::text,
@@ -3737,7 +3745,7 @@ select case
           'status', ini.status,
           'next_step', (
             case
-              when ini.status in ('completed', 'abandoned', 'paused') then 'none'
+              when ini.status in ('completed', 'abandoned', 'paused') or (ini.status = 'proposed' and ini.next_step = 'none') then 'none'
               when ini.status = 'waiting_decision' then 'wait_for_ask'
               when ini.status = 'blocked' then
                 case ini.waiting_on_kind
@@ -4954,7 +4962,7 @@ select case
       'summary', ini.summary,
       'status', ini.status,
       'next_step', case
-        when ini.status in ('completed', 'abandoned') then 'none'
+        when ini.status in ('completed', 'abandoned', 'paused') or (ini.status = 'proposed' and ini.next_step = 'none') then 'none'
         when coalesce(ic.running_cnt, 0) > 0 then 'verify_outcome'
         when coalesce(ic.left_cnt, 0) > 0 then 'dispatch_ready'
         when ini.waiting_on_kind = 'ask' and exists (select 1 from lung.asks a where a.status = 'open' and (a.ask_id = ini.waiting_ask_id or a.evidence_refs->>'initiative_slug' = ini.slug or a.evidence_refs->>'initiative_id' = ini.initiative_id::text)) then 'wait_for_ask'

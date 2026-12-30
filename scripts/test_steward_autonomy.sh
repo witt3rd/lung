@@ -371,6 +371,13 @@ key=direction-$pid-next
 docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
 insert into lung.goals(goal_id,project_id,slug,title,metric,target,priority)
 values(gen_random_uuid(),'$pid','restore','Recover the receipt','receipt',1,1);
+insert into lung.scopes(scope_id,kind,slug,title,project_id,metadata)
+select gen_random_uuid(),'project','demo','Demo','$pid',jsonb_build_object(
+  'problem_statement','Recover the original','unrelated','private-control',
+  'mandate',jsonb_build_object('revision','fixture-pin','goals',jsonb_build_object(
+    goal_id::text,jsonb_build_object('objective','Verify recovery'),
+    '$GOAL',jsonb_build_object('objective','unrelated-control'))))
+from lung.goals where project_id='$pid';
 insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
 values(gen_random_uuid(),'$pid','operator','upsert_provider',
 '{"task_budget":{"assignments":{"$key":{"kind":"direction","project":"demo","project_id":"$pid","criterion_revision":"next","context":"Assess the current objective","allowance_usd":"0.15","fuse_usd":"0.75"}}}}',1);
@@ -385,6 +392,8 @@ done
 runq snapshot pool | jq -se --arg key "$key" --arg pid "$pid" '
   [.[] | .body | select(.id==$key)] | length==1 and (.[0] | .project_id==$pid and .project=="demo" and
     .task_kind=="report" and .deliverable=="finding" and .reply_to=="steward:demo" and .retries==0 and .priority==0 and
-    .allowance_usd=="0.15" and .fuse_usd=="0.75" and (.intent|contains("Recover the receipt")))' >/dev/null && ran_case || fail 'direction was not a single scoped report'
+    .allowance_usd=="0.15" and .fuse_usd=="0.75" and (.intent|contains("Recover the receipt") and
+      contains("Recover the original") and contains("Verify recovery") and contains("fixture-pin") and
+      (contains("private-control")|not) and (contains("unrelated-control")|not)))' >/dev/null && ran_case || fail 'direction was not a single scoped report'
 
 ran_done test_steward_autonomy
