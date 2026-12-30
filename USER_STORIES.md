@@ -186,6 +186,14 @@ The reviewer accepted all six first dispositions, but inaccurately credited the 
 
 The two unchanged-text reversals could reflect the changed surrounding records, presentation order or model variability. Three signed sessions, eight priced calls, $0.1146809978. This tests supervised integration and readback, not autonomous discovery of destinations, consistent convergence or benefit on a later task.
 
+### From a timeout to a dispatch manifest
+
+**4.2.1–2 · Still Partial.** Given the timeout insight, but no target file, an integrator searched 42 skill entry files from `2590505c`, inspected alternatives and proposed one insertion in `lung-engineer-practice` step 5, independently rediscovering the destination of `e6ec4dea`. An independent reviewer accepted it under the same criteria. The supervisor applied the exact replacement in an isolated copy. No other file changed. This was discovery within a supplied collection, not a search across all memory.
+
+Before integration we fixed a different task and six faults. Two fresh agents got identical prompts to replace a weak dispatch CLI smoke case. Both knew where repository practices lived; neither was told about the incident, the lesson or the particular skill. Both found step 5 in search results on call 2, opened the skill on call 3 and wrote their cases on call 4. Only the revised copy returned the lesson: make incidental order disagree with required order and check exact stable output.
+
+Both agents chose three jobs whose input and alphabetical orders differed from numeric priority order, and compared stdout exactly. Applying each submitted comparison to its own fixtures accepted correct output and rejected input order, alphabetical order, descending order, a duplicated final name, a missing final newline and an extra line. These were output mutations, not a live CLI. The revised agent explicitly explained duplication and extra output, but **the control caught every fault too**. Retrieval before decision and behavior consistent with the lesson were observed; causal use and incremental benefit were not established. Four verified signed sessions, 32 priced calls, $0.172898339.
+
 ### Recurring event capacity check
 
 An isolated events app used signed `v0.3.0` (`7f39abf5`), PostgreSQL 16, the bundled pgmq SQL and migration 0055. Its synthetic coordinator and assistant used the released Lean `BeatPolicy`, `Spend` and `ChannelRouter`. Like steward timers, the app used `lung.send` with a delay and stable occurrence ID, then `claim` and `finish`. The app supplied the clock inputs, binding of beat rows to inboxes, domain grant, receipt handling and next send. No second scheduler ran. This is not a built-in `lung-serve` consumer of `agent_beats`.
