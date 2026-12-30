@@ -22,6 +22,7 @@ import LungSpec.QueueCli
 import LungSpec.Requeue
 import LungSpec.WorkItem
 import LungSpec.WorkProfile
+import LungSpec.StewardDirection
 import LungSpec.StewardAskPersist
 import LungSpec.BlockedDigestSteward
 import LungSpec.StewardAgreement
@@ -2197,9 +2198,17 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let landedIds := StewardPlan.landedIds planInputs
   let planSlots := freeSlots - queued.length
   let initStats : EffectStats := { planDispatched := decomposePlans }
-  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 initStats effects planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows with
+  let mut effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 initStats effects planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows with
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
+  -- Decision 0053, duty 2. A direction grant cannot fund a plan or code.
+  -- The ordinary scoped send path applies the terms and deduplicates the ID.
+  if StewardDirection.eligible effects goalLines initLines && goals.length == goalLines.length then
+    if let some a := StewardDirection.mandate funding wi.projectId wi.wake.steward then
+      match ← p.sendPool wi.poolQueue a.id (StewardDirection.body a goalLines).compress 0 with
+      | .error e => p.errLine e.message; return e.exit
+      | .ok none => pure ()
+      | .ok (some _) => effStats0 := { effStats0 with dispatched := effStats0.dispatched ++ [a.id] }
   let effStats ← match mode with
     | .shadow => pure effStats0
     | .live =>

@@ -886,6 +886,11 @@ def fundedBody (row : Json) (queue id : String) (target : Option String) (body :
   guard (!project.isEmpty && !rev.isEmpty && text body "project" == some project &&
     text body "criterion_revision" == some rev)
   match text grant "kind" with
+  | some "direction" =>
+    let pid ← text grant "project_id"
+    guard (!pid.isEmpty && text body "project_id" == some pid && id == s!"direction-{pid}-{rev}" &&
+      text body "task_kind" == some "report" && text body "deliverable" == some "finding" &&
+      target.isNone && (body.getObjVal? "retry_of").toOption.isNone)
   | some "plan_wave" => guard (text body "task_kind" == some "plan_wave")
   | some "impl" =>
     let d ← text grant "deliverable_id"
