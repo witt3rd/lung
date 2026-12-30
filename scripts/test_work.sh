@@ -347,6 +347,32 @@ echo proj > "$rec_rundir/project"
 rc=0; env -i FAIL_RM_TARGET="$rec_rundir" PATH="$T/shim-bin:$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap rmrundir 2>"$T/rmrundir.err" || rc=$?
 [ "$rc" = 2 ] && [ -s "$T/rmrundir.err" ] && [ -d "$rec_rundir" ] && ran_case || fail "reap did not fail nonzero or retain record on rmRunDir failure (exit $rc): $(cat "$T/rmrundir.err" 2>/dev/null)"
 "$real_rm" -rf "$rec_rundir"
+# reap must retain scratch journal and run record and report nonzero when cp -a fails on journals,
+# and succeed on retry once the fault is removed.
+rec_cp="$T/home/runs/cpfail"; scr_cp="$T/tmp/lung-run.cpfail"
+mkdir -p "$rec_cp" "$scr_cp/journals"
+echo "$T/clone" > "$rec_cp/repo"; echo proj > "$rec_cp/project"
+echo "$scr_cp" > "$rec_cp/scratch"; echo journal-cpfail > "$scr_cp/journals/j"
+real_cp=$(command -v cp)
+cat > "$T/shim-bin/cp" <<SHIM
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = "\${FAIL_CP_TARGET:-}" ]; then
+    echo "simulated cp failure on \$a" >&2
+    exit 1
+  fi
+done
+exec "$real_cp" "\$@"
+SHIM
+chmod +x "$T/shim-bin/cp"
+rc=0; env -i FAIL_CP_TARGET="$scr_cp/journals" PATH="$T/shim-bin:$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap cpfail 2>"$T/cpfail.err" || rc=$?
+[ "$rc" = 2 ] && [ -s "$T/cpfail.err" ] && [ -d "$rec_cp" ] && [ "$(cat "$scr_cp/journals/j" 2>/dev/null)" = journal-cpfail ] && ran_case ||
+  fail "reap did not fail nonzero or retain record/source journal on cp -a failure (exit $rc): $(cat "$T/cpfail.err" 2>/dev/null)"
+# Retry without the cp fault: reap succeeds, copies intact journal, removes scratch and run record.
+env -i PATH="$T/shim-bin:$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap cpfail &&
+  [ ! -e "$scr_cp" ] && [ ! -e "$rec_cp" ] &&
+  [ "$(cat "$T/kept/cpfail/journals/j" 2>/dev/null)" = journal-cpfail ] && ran_case ||
+  fail "reap retry after clearing cp fault failed"
 # hard-cap escalation and salvage (HardCapEscalation): hitting LUNG_FUSE_USD preserves change.patch, writes escalation.json, attaches escalation to report, and opens exactly one lung.asks row with silence_default='wait'
 claim fuse1 proj; work fuse1 ORCH_FUSE=1 ASK_LOG="$T/fuse1.asks" ASK_SQL="$T/fuse1.sql" && ran_case || fail "hard-cap escalation run failed: $(cat "$T/out.fuse1")"
 grep -q "partial salvage work" "$T/kept/fuse1/change.patch" && ran_case || fail "hard-cap stop did not preserve worktree patch in kept/fuse1/change.patch"

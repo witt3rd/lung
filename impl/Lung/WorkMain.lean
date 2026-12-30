@@ -125,16 +125,22 @@ def loadMade (home id : String) : IO Made := do
          branch := ← readLine s!"{d}/branch", scratch := ← readLine s!"{d}/scratch", base := ← readLine s!"{d}/base",
          landed := ← exists? (WorkSteps.landedFlagPath home id) }
 
-/-- Copy each of the run's evidence files that exists into `keep/<id>/` (each on its own: a missing file never stops the others). -/
-def keepEvidence (keep id scratch : String) : IO Unit := do
+def runWorkProc (p : WorkSteps.Proc) : IO WorkSteps.ProcResult := do
+  let (code, out, err) ← sh p.1 p.2.1.toArray p.2.2
+  pure { code, out, err }
+
+/-- Copy each of the run's evidence files that exists into `keep/<id>/` (each on its own: a missing file never stops the others),
+and fail closed if copying an existing scratch `journals` directory fails. -/
+def keepEvidence (keep id scratch : String) : IO (Except String Unit) := do
   let dest := WorkSteps.keepDest keep id
   IO.FS.createDirAll dest
   for (src, dst) in WorkSteps.evidenceCopies keep id scratch do
     if ← exists? src then discard <| sh "cp" #["-a", src, dst]
   let jsrc := WorkSteps.scratchPath scratch "journals"
   if ← exists? jsrc then
-    discard <| sh "rm" #["-rf", "--", s!"{dest}/journals"]
-    discard <| sh "cp" #["-a", jsrc, dest]
+    WorkSteps.keepJournal runWorkProc keep id scratch
+  else
+    pure (.ok ())
 
 /-- Remove the runs `WorkRun.toPrune` names from the evidence directory (the directories' modification times are what this reads). -/
 def pruneKept (keep runId : String) : IO Unit := do
@@ -151,12 +157,11 @@ def finish (c : Ctx) (m : Made) : IO Unit := do
   let keep ← keepRoot c
   let ws : Lung.OrchestrateWorkspace.Workspace := { repo := m.repo, path := m.work, branch := m.branch, scratch := m.scratch, base := m.base }
   let workExists ← if m.work.isEmpty then pure false else exists? m.work
-  let runFile : Nat → IO Unit
-    | 0 => Lung.OrchestrateWorkspace.keepPatch ws
+  let runFile : Nat → IO (Except String Unit)
+    | 0 => do Lung.OrchestrateWorkspace.keepPatch ws; pure (.ok ())
     | 1 => keepEvidence keep c.id m.scratch
-    | _ => pruneKept keep c.id
-  let runProc (p : WorkSteps.Proc) : IO (UInt32 × String × String) :=
-    sh p.1 p.2.1.toArray p.2.2
+    | _ => do pruneKept keep c.id; pure (.ok ())
+  let runProc := runWorkProc
   let stepActs := WorkSteps.finishStepActs m.project m.repo m.work m.branch m.scratch m.base m.landed keep c.home c.id workExists
   match ← WorkSteps.runEndStepActs runFile runProc stepActs with
   | .ok () => pure ()
