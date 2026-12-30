@@ -302,7 +302,13 @@ example : lastLine "progress\n{\"landed\":1}\n\n" = some "{\"landed\":1}" := by 
 
 /-- **The evidence a run keeps** (each copied if it exists, on its own), then its `journals` directory. -/
 def evidenceFiles : List String :=
-  ["change.patch", "agent.out", "summary.json", "land.log", "review.json", "orch-spec.json", "orch-report.json", "orch.err", "trace.jsonl", "escalation.json"]
+  ["change.patch", "agent.out", "summary.json", "land.log", "review.json", "orch-spec.json", "orch-report.json", "orch.err", "trace.jsonl", "escalation.json",
+   "home/judgments.jsonl"]
+
+/-- The agent's checkpoint trail survives normal finish and reap without copying
+    the rest of the private scratch home. `cp -a` keeps the file's basename. -/
+theorem checkpoint_evidence : "home/judgments.jsonl" ∈ evidenceFiles ∧ "home" ∉ evidenceFiles := by
+  decide
 
 theorem evidenceFiles_nodup : evidenceFiles.Nodup := by decide
 
