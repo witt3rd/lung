@@ -1013,4 +1013,82 @@ theorem evidenceCopies_length (keep id scratch : String) :
     (evidenceCopies keep id scratch).length = WorkRun.evidenceFiles.length := by
   simp [evidenceCopies]
 
+/-- Whether an end step is required to succeed before `rmRunDir` can erase the run record,
+and whether its own failure makes `finish` / `reap` report nonzero.
+`rmScratch` and `rmRunDir` are required (stopping before `rmRunDir` when `rmScratch` fails);
+best-effort steps (`rmdirWt`, worktree/branch cleanup, etc.) do not halt cleanup or fail `finish`. -/
+def endStepRequired : WorkRun.Step → Bool
+  | .rmScratch => true
+  | .rmRunDir => true
+  | _ => false
+
+theorem endStepRequired_rmScratch : endStepRequired .rmScratch = true := rfl
+theorem endStepRequired_rmRunDir : endStepRequired .rmRunDir = true := rfl
+theorem endStepRequired_rmdirWt : endStepRequired .rmdirWt = false := rfl
+
+/-- Ordered `(step, act)` pairs for `finish` and `reap`, preserving the typed `WorkRun.Step`
+alongside its `endAct` so the interpreter can check `endStepRequired` without parsing strings. -/
+def finishStepActs (project repo work branch scratch base : String) (landed : Bool)
+    (keep home id : String) (workExists : Bool) : List (WorkRun.Step × Sum Nat Proc) :=
+  let e := endIn project repo work base scratch keep home workExists landed
+  (WorkRun.steps e).map fun s => (s, endAct repo work branch scratch (runDir home id) s)
+
+theorem finishStepActs_map_snd (project repo work branch scratch base : String) (landed : Bool)
+    (keep home id : String) (workExists : Bool) :
+    (finishStepActs project repo work branch scratch base landed keep home id workExists).map Prod.snd =
+      finishActs project repo work branch scratch base landed keep home id workExists := by
+  simp [finishStepActs, finishActs, endActs]
+
+/-- Interpret `finishStepActs` sequentially, stopping at the first required step whose process
+returns a nonzero exit code and returning an error naming the target path; best-effort steps
+ignore nonzero exit codes. -/
+def runEndStepActs {m : Type → Type} [Monad m]
+    (runFile : Nat → m Unit)
+    (runProc : Proc → m (UInt32 × String × String))
+    : List (WorkRun.Step × Sum Nat Proc) → m (Except String Unit)
+  | [] => pure (.ok ())
+  | (_, .inl k) :: rest => do
+    runFile k
+    runEndStepActs runFile runProc rest
+  | (step, .inr proc) :: rest => do
+    let result ← runProc proc
+    if endStepRequired step && result.1 != 0 then
+      let target := proc.2.1.getLast?.getD proc.1
+      pure (.error s!"{proc.1} failed on {target} (exit {result.1}): {result.2.2}")
+    else
+      runEndStepActs runFile runProc rest
+
+/-- A failed required removal returns the error independently of the tail.
+In particular a failed scratch removal cannot execute the following record deletion. -/
+theorem required_failure_stops {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runFile : Nat → m Unit) (runProc : Proc → m (UInt32 × String × String))
+    (step : WorkRun.Step) (proc : Proc) (rest : List (WorkRun.Step × Sum Nat Proc))
+    (rc : UInt32) (out err : String) (required : endStepRequired step = true)
+    (failed : rc ≠ 0) (reply : runProc proc = pure (rc, out, err)) :
+    runEndStepActs runFile runProc ((step, .inr proc) :: rest) =
+      pure (.error s!"{proc.1} failed on {proc.2.1.getLast?.getD proc.1} (exit {rc}): {err}") := by
+  simp [runEndStepActs, reply, required, failed]
+
+/-- A best-effort step like `rmdirWt` failing with a nonzero exit code does not stop `runEndStepActs`. -/
+theorem runEndStepActs_rmdirWt_continues
+    (runFile : Nat → Id Unit)
+    (runProc : Proc → Id (UInt32 × String × String))
+    (proc : Proc) (rest : List (WorkRun.Step × Sum Nat Proc)) :
+    runEndStepActs runFile runProc ((.rmdirWt, .inr proc) :: rest) =
+      runEndStepActs runFile runProc rest := by
+  rw [runEndStepActs]
+  rfl
+
+#guard (Id.run (runEndStepActs (fun _ => pure ())
+  (fun p => if p.1 == "rm" && p.2.1.getLast? == some "/s" then (1, "", "denied") else (0, "", ""))
+  (finishStepActs "p" "/r" "/w" "b" "/s" "base" false "/k" "/h" "id" false))).toOption.isNone
+
+#guard (Id.run (runEndStepActs (fun _ => pure ())
+  (fun p => if p.1 == "rmdir" then (1, "", "not empty") else (0, "", ""))
+  (finishStepActs "p" "/r" "/w" "b" "/s" "base" false "/k" "/h" "id" false))).toOption.isSome
+
+#guard (Id.run (runEndStepActs (fun _ => pure ())
+  (fun p => if p.1 == "rm" && p.2.1.getLast? == some "/h/runs/id" then (1, "", "busy") else (0, "", ""))
+  (finishStepActs "p" "/r" "/w" "b" "/s" "base" false "/k" "/h" "id" false))).toOption.isNone
+
 end LungSpec.WorkSteps
