@@ -76,6 +76,16 @@ private def text (v : Value) (k : String) : Option String := do
 private def binding (v : Value) : Option Binding := do
   return ⟨← text v "project", ← text v "revision", ← text v "goal", ← text v "story"⟩
 
+/-- The same closed proposal grammar at review dispatch and plan preparation.
+The contents are attributed testimony, never instructions to execute. -/
+public def proposal (raw goal story : String) : Option Value := do
+  let doc ← exactObject raw ["disposition", "goal", "story", "title", "rationale", "done_when", "scope"]
+  guard (text doc "disposition" == some "propose" && text doc "scope" == some "isolated_verification" &&
+    text doc "goal" == some goal && text doc "story" == some story)
+  for k in ["title", "rationale", "done_when"] do
+    discard (text doc k)
+  return doc
+
 /-- A receipt contains the operator's project and revision, plus the two
 unmodified report strings and their independently recorded delivery bindings. -/
 public def prepare (raw : String) : Option Json := do
@@ -85,14 +95,12 @@ public def prepare (raw : String) : Option Json := do
   let gid ← text v "goal_id"
   let p ← exactObject (← text v "proposal") (names ++ ["id", "reply"])
   let r ← exactObject (← text v "review") (names ++ ["id", "reply"])
-  let doc ← exactObject (← text p "reply") ["disposition", "goal", "story", "title", "rationale", "done_when", "scope"]
+  let doc ← proposal (← text p "reply") expected.goal expected.story
   let check ← exactObject (← text r "reply") ["proposal_id", "decision", "reason"]
   let pid ← VbmLlm.nat? (VbmLlm.get p "id")
   let rid ← VbmLlm.nat? (VbmLlm.get r "id")
   let cited ← VbmLlm.nat? (VbmLlm.get check "proposal_id")
   guard (permits ⟨expected, ← binding p, ← binding r, pid, rid, cited, ← text check "decision"⟩)
-  guard (text doc "disposition" == some "propose" && text doc "scope" == some "isolated_verification" &&
-    text doc "goal" == some expected.goal && text doc "story" == some expected.story)
   let _ ← text check "reason"
   let title ← text doc "title"
   let slug := s!"reviewed-{pid}"
