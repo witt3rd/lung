@@ -25,12 +25,12 @@ structure Job where
   calls : Nat
   seconds : Nat
 
-private def text (j : Json) (k : String) : Option String := do
+def text (j : Json) (k : String) : Option String := do
   let v ← (j.getObjValAs? String k).toOption
   guard (!v.isEmpty && v == v.trimAscii.toString && !v.contains '\x00')
   return v
 
-private def oid (s : String) : Bool :=
+def oid (s : String) : Bool :=
   (s.length == 40 || s.length == 64) && s.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f'))
 
 /-- Both the delivery and role must agree with the trusted binding. Object
