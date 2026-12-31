@@ -67,6 +67,7 @@ structure Env where
   money : IO.Ref Lung.Spend.Ctx   -- the run's exact spend (decision 0032, `LUNG_SPEND=1`): the account and the extensions the judge granted; off, it never moves
   intent : String := ""                                       -- the item's INTENT: the first message of the run, as it was given (what a checkpoint's judge reads, `LungSpec.SpendQuestions.taskKey`)
   append : Lung.Jnl.Journal → LungSpec.Entry → IO Unit := Lung.Jnl.Journal.append -- journal append callback (may mirror to NDJSON stream)
+  authorizeSend : IO String → IO String := id
 
 
 /-- Write a per-call number (`LungSpec.CallNumbers`) to the journal via `LungSpec.RoleGuard.ioNote`. -/

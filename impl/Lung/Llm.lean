@@ -57,13 +57,13 @@ private def decodeReplyOpenResponsesAware (raw : String) : Except String LungSpe
   | some r => r
   | none => Lung.Native.decodeReply raw
 
-private abbrev hooks : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress UInt32 (Task (Except IO.Error String)) :=
+private abbrev guardedHooks (send : IO String → IO String) : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress UInt32 (Task (Except IO.Error String)) :=
   LungSpec.LlmWatch.ioLlmHooks
     Lung.Breaker.check
-    postOpenResponsesAware
-    postWatchedOpenResponsesAware
-    requestOpenResponsesAware
-    requestWatchedOpenResponsesAware
+    (fun u b d t c => send (postOpenResponsesAware u b d t c))
+    (fun u b d p t c => send (postWatchedOpenResponsesAware u b d p t c))
+    (fun m u b h k d t c => send (requestOpenResponsesAware m u b h k d t c))
+    (fun m u b h k d p t c => send (requestWatchedOpenResponsesAware m u b h k d p t c))
     @Lung.Copilot.bearer
     Lung.CopilotNet.mint
     decodeReplyOpenResponsesAware
@@ -78,6 +78,11 @@ private abbrev hooks : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress 
     Lung.Cancel.close
     Lung.Cancel.none
     Lung.HttpProgress.new
+
+private abbrev hooks := guardedHooks id
+
+/-- The session guard wraps each HTTP attempt, including watched resends and bearer refresh. -/
+abbrev checkedReply (send : IO String → IO String) := LungSpec.LlmWatch.ioChatReplyW (guardedHooks send)
 
 /-- One raw chat-completions call (a server-sent-event stream when the provider streams). With a Copilot profile the
 bearer and host are resolved *per request* (the credential is minted on demand), the editor headers are added, and a

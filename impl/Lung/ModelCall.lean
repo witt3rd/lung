@@ -7,7 +7,7 @@ import Lung.Instances
 Thin I/O port binding over `LungSpec.ModelCallPlan`: `ioStoreCalls` and `ioCallModelWithStats`
 hold all orchestration, `IO` hook assembly, request-body encoding, error classification, context
 rendering, and limits/environment wiring; this file binds `Env` (`Lung.Instances.offActive`,
-`Lung.Llm.chatReplyW`, `Lung.Reasoning.record`, `note`, `put`, `statsAdapter`), `LUNG_MODALITIES`,
+`Lung.Llm.checkedReply`, `Lung.Reasoning.record`, `note`, `put`, `statsAdapter`), `LUNG_MODALITIES`,
 and out-of-line `<journal>.media/` image sidecar loading for `LungSpec.Media.expandLatestTurn`. -/
 open LungSpec LungSpec.System LungSpec.ModelCallPlan
 
@@ -93,7 +93,7 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
     statsAdapter
     e.stats
     Lung.Instances.offActive
-    Lung.Llm.chatReplyW
+    (Lung.Llm.checkedReply e.authorizeSend)
     (note e)
     (put e)
     Lung.Reasoning.record

@@ -31,6 +31,7 @@ import LungSpec.RoundArchive
 import LungSpec.ArchiveHandoff
 import LungSpec.SovereignReflection
 import LungSpec.Procedure
+import Lung.Delegation
 import LungSpec.MemoryRecallJudge
 import LungSpec.MemoryPromote
 import LungSpec.RecoverPlan
@@ -170,6 +171,7 @@ def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring
 /-- **The resend of a recovery of a finished run**: guarded by `resendOwed`, under `unfailing`. -/
 def resendEnded (path : String) (w : Option LungSpec.MemoryWiring.Wiring) (es : List Lung.Jnl.Entry) (requireSig : Bool := true) : IO Unit := do
   if ChatTrace.retiredAccess es.toArray then throw (IO.userError ChatTrace.retiredRefusal)
+  let .ok _ ← Lung.Delegation.authorize requireSig (some es) | throw (IO.userError DelegatedReplay.refusal)
   LungSpec.CoreMainRead.ioResendEnded Lung.Interp.onlyIf (LungSpec.MemoryRetain.resendOwed w es)
     (fun p req => do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced p) (some p) (requireSig := req)).1)
     (fun jr => retainWith w none es (fun _ => throw (IO.userError "no store: a recovery makes no fresh note")) jr.append (pure ()))
@@ -305,10 +307,12 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
       let lim ← match ← Lung.resolveLimits base key route.model route.copilot (Lung.Vars.get vars) route.cache with
         | .ok l => pure l
         | .error line => return .error line
-      let jr ← do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true) (requireSig := true)).1
+      let jr ← Lung.Delegation.fresh jpath true
       let finish ← Lung.Instances.startBeat jr jpath
       try
+        let .ok binding ← Lung.Delegation.authorize true none | return .error DelegatedReplay.refusal
         acpAppend jr (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)
+        if let some e := binding then acpAppend jr e
         let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
         let setup ← setupFor lim setupVars docActive false false
         if let some store := setup.sandbox.map (·.cfg.store.toString) then
@@ -338,6 +342,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
       try
         if ChatTrace.retiredAccess entries then return .error ChatTrace.retiredRefusal
         if Procedure.pinned entries then return .error "procedure requires a fresh assignment"
+        let .ok _ ← Lung.Delegation.authorize true (some entries.toList) | return .error DelegatedReplay.refusal
         streamRef.set (LungSpec.CoreMainRead.ndjsonInit none entries.toList)
         let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
           | .ok r => pure r
@@ -510,6 +515,7 @@ private def mkHooksWithAcp (continueJournal : Option String)
     try
       if ChatTrace.retiredAccess entries then throw (IO.userError ChatTrace.retiredRefusal)
       if Procedure.pinned entries then throw (IO.userError "procedure requires a fresh assignment")
+      let .ok _ ← Lung.Delegation.authorize req (some entries.toList) | throw (IO.userError DelegatedReplay.refusal)
       return (jr, entries)
     catch e =>
       Lung.Jnl.Journal.release jr
@@ -523,7 +529,7 @@ private def mkHooksWithAcp (continueJournal : Option String)
     Lung.moneyRefusal
     openReadOnly
     openFenced
-    (fun path req => do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (fresh := true) (requireSig := req)).1)
+    Lung.Delegation.fresh
     append
     Lung.Jnl.Journal.count
     Lung.Instances.startBeat
@@ -572,6 +578,9 @@ private def mkHooksWithAcp (continueJournal : Option String)
     hydrateDynamicFront
     (fun jr w es => Lung.Memory.resendDocWrites Lung.Memory.http w (append jr) es)
     (fun jr path w chat signed prior => do
+      if prior.isNone then
+        let .ok binding ← Lung.Delegation.authorize signed none | return .error DelegatedReplay.refusal
+        if let some e := binding then append jr e
       let profile ← IO.getEnv MemoryWiring.profileVar
       let project := ArchiveHandoff.project w profile
       RoundArchive.prepare (prior.map project) chat signed w profile

@@ -379,5 +379,73 @@ quota_chat chat --continue "$T/j-quota" --message 'fresh question' || fail 'quot
 [ "$(calls resumed)" = 1 ] && cmp -n "$(wc -c < "$T/quota-prefix")" "$T/quota-prefix" "$T/j-quota" &&
   jq -e '[.messages[].content] | contains(["prior question", "fresh question"]) and (index("not accepted") == null)' "$T/quota-bodies/1.json" >/dev/null &&
   env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-quota" | jq -e '.outcome == "done"' >/dev/null && ran_case || fail 'quota: lost history or failed continuation'
+# 8206: host-bound sessions. Current authority is checked again at send,
+# not inferred from the earlier approval, a bearer or a valid signature.
+stopmock; srv=
+mkdir -p "$T/delegated" "$T/authority"
+cat > "$T/authority/check" <<'PORT'
+#!/bin/bash
+set -eu
+cd "${0%/*}"
+[[ $# == 1 && -z ${LUNG_API_KEY+x} && $1 == "$(<current)" ]] || exit 1
+printf '%s\n' "$1"
+if [[ -f once ]]; then mv current revoked; fi
+PORT
+chmod +x "$T/authority/check"
+binding='["reader","job","v1"]'
+echo "$binding" > "$T/authority/current"
+MOCK_BODIES="$T/delegated-calls" MOCK_LOG="$T/mock-delegated.log" mock_serve "{\"replies\":[$(reply "$(fin '{"outcome":"done"}')"),$(reply "$(fin '{"outcome":"done"}')")]}"
+assigned() {
+  env -i HOME="$T" PATH="$PATH" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+    LUNG_JOURNAL="$T/j-D" LUNG_WORKDIR="$T/delegated" LUNG_PY_STATE="$T/state-D" "$@" > "$T/out" 2>&1
+}
+auth=(LUNG_DELEGATION="$binding" LUNG_DELEGATION_CHECK="$T/authority/check")
+agent=(timeout 45 .lake/build/bin/lung-agent --session)
+resume=("${agent[@]}" --continue "$T/j-D" --message 'next')
+assigned "${auth[@]}" "${agent[@]}" 'authorized task' || fail 'delegated creation'
+assigned "${auth[@]}" "${resume[@]}" || fail 'authorized continuation'
+jq -se '.[0].messages==.[1].messages[:(.[0].messages|length)]' "$T/delegated-calls/1.json" "$T/delegated-calls/2.json" >/dev/null && ran_case || fail 'authorized prefix changed'
+cp "$T/j-D" "$T/prior-D"
+refuse_delegated() {
+  local rc=0
+  assigned "$@" || rc=$?
+  [[ $rc != 0 && $rc != 124 && $(calls delegated) == 2 ]] && cmp "$T/j-D" "$T/prior-D" &&
+    grep -Fq 'delegated replay authority unavailable or changed' "$T/out" && ran_case || fail 'delegated replay did not explicitly refuse before use'
+}
+refuse_delegated "${resume[@]}"
+refuse_delegated "${auth[@]}" "${agent[@]}" 'do not reset'
+refuse_delegated "${auth[@]}" LUNG_DELEGATION_CHECK="$T/missing" "${resume[@]}"
+echo '["reader","job","v2"]' > "$T/authority/current"
+refuse_delegated "${auth[@]}" "${resume[@]}"
+refuse_delegated "${auth[@]}" LUNG_DELEGATION="$(<"$T/authority/current")" "${resume[@]}"
+refuse_delegated "${auth[@]}" "${agent[@]}" --recover "$T/j-D"
+# A long-lived ACP host must enforce the same fence, even if its environment
+# still carries the original delegation after the application revoked it.
+python3 - "$T" "$port" "$binding" <<'PY' && ran_case || fail 'ACP did not reject stale authority'
+import json, os, subprocess, sys
+t, port, binding = sys.argv[1:]
+with subprocess.Popen(['.lake/build/bin/lung-agent','--acp','--continue',t+'/j-D'],
+    env=dict(os.environ,LUNG_HOME=t+'/home',LUNG_API_KEY='x',LUNG_MODEL='mock',LUNG_DELEGATION=binding,
+             LUNG_DELEGATION_CHECK=t+'/authority/check',LUNG_BASE_URL=f'http://127.0.0.1:{port}/v1'),
+    stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as p:
+    def rpc(i,method,params):
+        print(json.dumps(dict(jsonrpc='2.0',id=i,method=method,params=params)),file=p.stdin,flush=True)
+        for line in p.stdout:
+            msg=json.loads(line)
+            if msg.get('id')==i: return msg
+        raise RuntimeError('missing response')
+    rpc(1,'initialize',dict(protocolVersion=1))
+    sid=rpc(2,'session/new',dict(cwd=t+'/delegated'))['result']['sessionId']
+    error=rpc(3,'session/prompt',dict(sessionId=sid,prompt=[dict(type='text',text='next')]))['error']
+    assert error['code']==-32603 and 'delegated replay authority unavailable or changed' in error['message'], error
+    p.stdin.close()
+    assert p.wait(timeout=15)==0
+PY
+cmp "$T/j-D" "$T/prior-D" && [ "$(calls delegated)" = 2 ] && ran_case || fail 'ACP replay changed history or sent'
+echo "$binding" > "$T/authority/current"; touch "$T/authority/once"
+rc=0; assigned "${auth[@]}" "${resume[@]}" || rc=$?
+[[ $rc == 0 && -f $T/authority/revoked && $(calls delegated) == 2 ]] &&
+  grep -Fq 'delegated replay authority unavailable or changed' "$T/out" &&
+  env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-D" | jq -e '.outcome=="blocked" and .kind=="runFailed"' >/dev/null && ran_case || fail 'revocation between replay and transport did not block the round'
 ran_done test_session
 echo "session driver (--session): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; direct CLI without --session ends the run directly: ok"

@@ -1,4 +1,5 @@
 import Lung.Vars
+import Lung.Delegation
 import Lung.Interp
 import Lung.Models
 import Lung.Instructions
@@ -117,6 +118,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false)
     (append : Lung.Jnl.Journal → LungSpec.Entry → IO Unit := Lung.Jnl.Journal.append) :
     IO (Lung.Interp.Env × Profile) := do
+  let authorizeSend ← Lung.Delegation.transport jpath
   let docs ← if mem.isSome then Lung.Memory.docHydrationOfEnv get else pure {}
   LungSpec.RolesRead.ioBuildEnvRun
     Lung.Reasoning.start
@@ -141,7 +143,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     LungSpec.Policy.Route.model
     LungSpec.Policy.Route.copilot
     (fun a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab =>
-      Lung.Interp.Env.mk a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab append)
+      Lung.Interp.Env.mk a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab append authorizeSend)
     @Lung.Interp.profileOf
     Setup.ports
     Setup.sysText
