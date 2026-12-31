@@ -8,7 +8,7 @@ import LungSpec.MemoryPromote
 import LungSpec.MemoryStage
 import Lung.Http
 import Lung.Ports
-/-! `Lung.Memory`: the memory provider (`lung-memory/1`, `LungSpec.MemoryWire`) reached through the one HTTP request this repository has (`Lung.httpPost`, `substrate/http.c`): no new C, no new extern.
+/-! `Lung.Memory`: the memory provider (`lung-memory/1`, `LungSpec.MemoryWire`) reached through the one HTTP request this repository has (`Lung.httpPostWithRefusal`, `substrate/http.c`): no new C, no new extern. A typed 503 retention refusal is returned as an unavailable reply, never as evidence or a receipt.
 Wired by `CoreMain` (the recall and the retain, slices 7 and 8) and `Roles.buildEnv` (the two tools, slice 9).
 
 What is the spec's, and not this file's: every decision (`LungSpec.MemoryRun`): which requests may be sent (`askPlan`, `retainPlan`), what a failed call is (`reasonOfError`), what a reply is (`recallReplyOf`, `retainReplyOf`),
@@ -30,7 +30,7 @@ abbrev Transport := MemoryRun.TransportM IO
 /-- The real transport: the substrate's HTTP request. -/
 def http : Transport := fun url bearer body ms => do
   let (op, bank, targetUrl, targetBody) := MemoryWire.nativeMemoryCall url body
-  let resp ← Lung.httpPost targetUrl bearer targetBody ms
+  let resp ← Lung.httpPostWithRefusal targetUrl bearer targetBody ms (MemoryWire.nativeRefusal op)
   pure (MemoryWire.normalizeNativeResponse op bank resp)
 
 /-- One call as the spec's programs take it: the body in, the result out; a failure is the error text, never an exception. -/

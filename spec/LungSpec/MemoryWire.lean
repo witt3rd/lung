@@ -2861,6 +2861,14 @@ theorem refusal_only (op : String) (code : Nat) (body : ByteArray) (reply : Stri
   grind
 
 private def denied := r#"{"reason":"retention","retention":"unattested"}"#.toUTF8
+theorem refusal_iff (op : String) (code : Nat) (body : ByteArray) (reply : String) :
+    nativeRefusal op code body = some reply ↔
+      (code = 503 ∧ op ∈ ["recall", "search", "retain"]) ∧
+      ∃ s j, String.fromUTF8? body = some s ∧ (Json.parse s).toOption = some j ∧
+        retentionDenied j = true ∧ (RecallReply.toJson ⟨.unavailable .retention, .unattested⟩).compress = reply := by
+  simp [nativeRefusal, guard, Option.bind_eq_some_iff]
+  grind
+
 #guard (nativeRefusal "retain" 503 denied).isSome
 #guard (nativeRefusal "recall" 503 denied).isSome
 #guard (nativeRefusal "search" 500 denied).isNone
@@ -2948,7 +2956,7 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
         (if bank != "" then [("bank", .str bank)] else []) ++
         [("questions", Json.arr #[.str q])] ++
         (match (optNat j "k").join with | some n => [("limit", (n : Json))] | none => [])
-      (op, bank, base ++ "/lookup", (Json.mkObj fs).compress)
+      (op, bank, base ++ "/lookup", (nativePayload j fs).compress)
     | "retain" =>
       let source := (str j "source").getD ((str j "key").getD ((str j "idempotency_key").getD "note"))
       let content := (str j "text").getD ""
@@ -2959,7 +2967,7 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
         [("source", .str source), ("content", .str content), ("create", Json.bool true),
          ("expected_state", .str "absent")] ++
         (match j.getObjVal? "tags" with | .ok t@(.arr _) => [("tags", t)] | _ => [])
-      (op, bank, base ++ "/retain", (Json.mkObj fs).compress)
+      (op, bank, base ++ "/retain", (nativePayload j fs).compress)
     | "epoch_put" =>
       let fs : List (String × Json) :=
         (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++

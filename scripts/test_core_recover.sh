@@ -213,6 +213,25 @@ for label in attested unattested omitted malformed unknown; do
   [ "$(recs "$j" memory.retained)" = "$good" ] && [ "$(recs "$j" memory.unretained)" = "$((3-good))" ] && ran_case || fail "native $label receipts"
 done
 
+# An ordinary 503 is pending. After profile relaxation a strict intent must
+# still require ZDR on recovery. A structured refusal ends delivery, even
+# if its typed fields come after the generic HTTP diagnostic excerpt.
+newmock ',"capture_policy":true,"retain_mode":"status"'
+wenv strict-retry "$(wprofile "$port" b1 true)" LUNG_JOURNAL="$T/strict" timeout 60 .lake/build/bin/lung-agent 'Compute.' > "$T/out1" 2>&1 || fail 'strict outage'
+[ "$(recs "$T/strict" memory.pending)" = 3 ] && ran_case || fail 'ordinary outage must stay pending'
+denial=$(jq -cn '{padding:("x"*256),reason:"retention",retention:"unattested"}')
+newmock ",\"capture_policy\":true,\"mode\":\"status\",\"refusal\":$denial"
+for _ in 1 2; do
+  rc=0
+  wenv strict-retry "$(wprofile "$port" b1 false)" timeout 60 .lake/build/bin/lung-agent --recover "$T/strict" > "$T/out2" 2>&1 || rc=$?
+  [ "$rc" = 1 ] || fail 'strict recovery should preserve the completed blocked result'
+done
+jq -se 'length==7 and all(.[1]==true) and .[0][0]=="/memory/lookup" and all(.[1:][];.[0]=="/memory/retain")' "$T/mock.log.policy" >/dev/null && ran_case || fail 'strict recovery downgraded or retried a denial'
+jq -se '[.[]|select(.kind=="memory.unretained")|.j|fromjson|.reason]==["retention","retention","retention"]' "$T/strict" >/dev/null && ran_case || fail 'retention not terminal'
+newmock ',"capture_policy":true'
+wenv permissive "$(wprofile "$port" b1 false)" LUNG_JOURNAL="$T/permissive" timeout 60 .lake/build/bin/lung-agent 'Compute.' > "$T/out1" 2>&1 || fail 'permissive turn'
+jq -se 'length==11 and all(.[7:][];.[1]==false)' "$T/mock.log.policy" >/dev/null && ran_case || fail 'permissive profile required strict processing'
+
 # O: OFF IS TODAY, for the retain too: the switch unset or 0 with a write bank in the profile, or on with no write bank: no retain record, no retain post, and the journal's stored texts and events are the run that never heard of memory
 # (a fresh mock for each run: it numbers the model's tool calls across a whole server, so two runs on one server differ in those ids)
 newmock ''

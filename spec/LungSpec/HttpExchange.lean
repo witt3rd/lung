@@ -44,7 +44,8 @@ theorem activity (previous now : Nat) : renew previous now true = now := rfl
   throw (IO.userError "lung:output:-1:response too large")
 
 @[specialize] def run {H : Type} (io : Transport H) (publish : Snapshot → IO Unit)
-    (m url b headers c d : String) (timeout cancel : UInt32) : IO (Std.Http.Headers × String) := do
+    (m url b headers c d : String) (timeout cancel : UInt32)
+    (refusal : Nat → ByteArray → Option String := fun _ _ => none) : IO (Std.Http.Headers × String) := do
   publish initial
   if timeout == 0 then throw (IO.userError "lung:http400:-1:timeout_ms must be positive")
   let some ep := HttpEndpoint.parse url
@@ -62,6 +63,11 @@ theorem activity (previous now : Nat) : renew previous now true = now := rfl
     | throw (IO.userError "lung:output:-1:malformed or incomplete HTTP response")
   match HttpDecode.result head body with
   | .ok text => pure (head.headers, text)
-  | .error msg => throw (IO.userError msg)
+  | .error msg =>
+    -- A protocol can recognize a structured denial using the complete body,
+    -- never the truncated diagnostic. Ordinary HTTP callers still throw.
+    match refusal head.status.toCode.toNat body with
+    | some denial => pure (head.headers, denial)
+    | none => throw (IO.userError msg)
 end
 end LungSpec.HttpExchange

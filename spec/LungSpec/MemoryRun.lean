@@ -269,13 +269,13 @@ theorem retainOutcome_error (c : Config) (e : String) : retainOutcome c (.error 
 def ask {m : Type → Type} [Monad m] (post : String → m (Except String String)) (c : Config) (reqs : List Request) : m MemoryWire.Outcome :=
   match askPlan c reqs with
   | none => pure (MemoryWire.Outcome.unavailable .scope)
-  | some qs => do pure (askOutcome c (← qs.mapM fun q => post q.toJson.compress))
+  | some qs => do pure (askOutcome c (← qs.mapM fun q => post (q.forTransport c.zdr).compress))
 
 /-- **A retain**: the note's request posted once, the result settled. -/
 def retain {m : Type → Type} [Monad m] (post : String → m (Except String String)) (c : Config) (n : Note) : m RetainOutcome :=
   match retainPlan c n with
   | none => pure (.unavailable .scope)
-  | some q => do pure (retainOutcome c (← post q.toJson.compress))
+  | some q => do pure (retainOutcome c (← post (q.forTransport c.zdr).compress))
 
 /-! ## Transport and connection orchestration -/
 

@@ -384,7 +384,7 @@ theorem outage_pending (c : Config) (e ra : String) (rest : List String)
 def deliver {m : Type → Type} [Monad m] (post : PostM m) (c : Config) (n : Note) : m (Except Reason RetainOutcome) := do
   unless c.writeBank == some n.bank do return .ok (.unavailable .scope)
   let some q := retainPlan c {n with text := postText n} | return .ok (.unavailable .scope)
-  return delivery c (← post q.toJson.compress)
+  return delivery c (← post (q.forTransport c.zdr).compress)
 
 /-- One attempt per note. Only another explicit recovery can retry it. -/
 def send {m : Type → Type} [Monad m] (post : String → m (Except String String)) (append : Entry → m Unit) (say' : String → m Unit) (c : Config) : List Note → m Unit
@@ -421,8 +421,10 @@ def retainEnd {m : Type → Type} [Monad m] (connect : Settings → m (String �
     let p := planOf x.config runId ctx es
     if p.fresh.isEmpty && p.resend.isEmpty then pure ()
     else do
+      let c := retryConfig x.config es
+      if x.config.zdr && !strictSeen es then append strictFloor
       let intended ← intend store append afterIntent p.fresh
-      send (← connect x.settings) append say' x.config (p.resend ++ intended)
+      send (← connect x.settings) append say' c (p.resend ++ intended)
 
 /-- **Nothing due, nothing performed**: with no write bank (or the switch off) the program is `pure ()`, whatever the effects. -/
 theorem retainEnd_off {m : Type → Type} [Monad m] (connect : Settings → m (String → m (Except String String))) (store : String → m Payload) (append : Entry → m Unit) (afterIntent : m Unit) (say' : String → m Unit)

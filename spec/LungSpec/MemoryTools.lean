@@ -347,6 +347,7 @@ def retainCall {m : Type → Type} [Monad m] (store : String → m Payload) (app
       match ← store note.text with
       | .failure _ => pure (false, failedLine)
       | .ref h _ => do
+        if c.zdr then append strictFloor
         append (noteIntentRec note h)
         afterIntent
         let o ← MemoryRun.retain post c note

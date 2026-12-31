@@ -26,12 +26,13 @@ private abbrev Socket := SocketPointed.type
 @[extern "lung_http_read"] private opaque readC (socket : @& Socket) (deadline : UInt64) : IO ByteArray
 @[extern "lung_http_close"] private opaque closeC (socket : @& Socket) : IO Unit
 
-private def exchange (m url b h c d : String) (t f : UInt32) (p : Option HttpProgress) :
+private def exchange (m url b h c d : String) (t f : UInt32) (p : Option HttpProgress)
+    (refusal : Nat → ByteArray → Option String := fun _ _ => none) :
     IO (Std.Http.Headers × String) := do
   let publish := fun snapshot => do
     if let some progress := p then progress.state.atomically (set snapshot)
   try
-    LungSpec.HttpExchange.run ⟨connectC, writeC, readC, closeC⟩ publish m url b h c d t f
+    LungSpec.HttpExchange.run ⟨connectC, writeC, readC, closeC⟩ publish m url b h c d t f refusal
   finally
     if let some progress := p then
       progress.state.atomically (modify fun (n, _, code, time) => (n, false, code, time))
@@ -60,6 +61,11 @@ abbrev httpPost (url bearer body : String)
     (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
     (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO String :=
   LungSpec.HttpPlan.postM hooks url bearer body timeoutMs cancel
+
+/-- Like `httpPost`, with a protocol decoder for structured refusal bodies. -/
+def httpPostWithRefusal (url bearer body : String) (timeoutMs : UInt32)
+    (refusal : Nat → ByteArray → Option String) : IO String :=
+  Prod.snd <$> exchange "POST" url bearer "" "application/json" body timeoutMs Cancel.none none refusal
 
 /-- A general request: method `GET`, `POST` or `PUT`, extra header lines (`Name: value`, separated by `
 `, no

@@ -327,6 +327,8 @@ using `zdr` and `banks` to record the settled outcome (`MemoryWire.settle` / `se
 def obsOfCall (zdr : Bool) (banks : List String) (reqBody : String) (res : Except String String) (ms : Nat) : Option Obs := do
   let reqJson ← (Json.parse reqBody).toOption
   let req ← MemoryWire.Request.ofJson reqJson
+  -- A recovery may be stricter than the current profile.
+  let zdr := zdr || MemoryWire.requiresZdr reqJson
   let bytes := match res with | .ok body => body.utf8ByteSize | .error _ => 0
   match req with
   | .recallTask _ bs =>

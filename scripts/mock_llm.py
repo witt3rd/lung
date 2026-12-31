@@ -133,11 +133,14 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(banks, list) or not banks:
             banks = [req.get("bank", "")] if req.get("bank") else []
         open(LOG, "a").write(f"memory {op} {','.join(banks)}\n")
+        if mem.get("capture_policy"):
+            with open(LOG + ".policy", "a") as stream:
+                print(json.dumps([self.path, req.get("require_zdr", False)]), file=stream)
         status, out = 200, ""
         att = mem.get("retention", "attested")
         mode = mem.get("retain_mode") if op in ("retain", "doc_put") and mem.get("retain_mode") else mem.get("mode")
         if mem.get("token") and self.headers.get("Authorization") != f"Bearer {mem['token']}": status, out = 401, json.dumps({"error": "unauthorized"})
-        elif mode == "status": status, out = mem.get("status", 503), json.dumps({"error": "mock provider refusal"})
+        elif mode == "status": status, out = mem.get("status", 503), json.dumps(mem.get("refusal", {"error": "mock provider refusal"}))
         elif mode == "garbage": out = "this is not json"
         elif self.path in mem.get("native_replies", {}): out = json.dumps(mem["native_replies"][self.path])
         elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "unknown bank: " + next(b for b in banks if b in mem["unknown_banks"]), "retention": att})
