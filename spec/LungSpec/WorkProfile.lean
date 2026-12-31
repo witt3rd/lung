@@ -1,5 +1,6 @@
 import LungSpec.WorkEnv
 import LungSpec.VerificationPlan
+import LungSpec.Salvage
 import LungSpec.WorkPrompt
 import LungSpec.MemoryBanks
 import LeanJson.Compat
@@ -898,12 +899,13 @@ def fundedBody (row : Json) (queue id : String) (target : Option String) (body :
     guard (VerificationPlan.accepts ⟨project,pid,iid,rev⟩ queue id grant &&
       WorkItem.delivery body == .report && target.isNone && (body.getObjVal? "retry_of").toOption.isNone)
   | some "plan_wave" => guard (text body "task_kind" == some "plan_wave")
-  | some "impl" =>
+  | some "impl" | some "salvage" =>
     let d ← text grant "deliverable_id"
     guard (!d.isEmpty && target == some d && (body.getObjVal? "task_kind").toOption.isNone &&
       (body.getObjVal? "retry_of").toOption.isNone)
   | _ => none
-  let funded ← commissionBody (Json.mkObj [("task_budget", grant)]) body
+  let authorized ← Salvage.bindGrant grant body
+  let funded ← commissionBody (Json.mkObj [("task_budget", grant)]) authorized
   return funded.setObjVal! "retries" (toJson (0 : Nat))
 
 theorem unlisted_refused (row grants body : Json) (q id : String) (d : Option String)

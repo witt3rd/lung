@@ -33,6 +33,7 @@ import Lung.HostProfileDb
 import Lung.ScopePreflight
 import LungSpec.PlanWaveSubmit
 import LungSpec.InlineAcceptance
+import LungSpec.Salvage
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -149,7 +150,7 @@ def pruneKept (keep runId : String) : IO Unit := do
   for p in WorkRun.toPrune (entries.filterMap id) (WorkSteps.keepDest keep runId) do discard <| sh "rm" #["-rf", "--", p]
 
 /-- Keep the evidence and destroy what the run made: the acts and their order are `WorkSteps.finishStepActs`, interpreted by `WorkSteps.runEndStepActs`. Idempotent. -/
-def finish (c : Ctx) (m : Made) : IO Unit := do
+def finish (c : Ctx) (m : Made) (ask : Option String := none) : IO Unit := do
   let work ← match ← WorkSteps.retirePending perform m.project m.repo m.work m.branch m.base with
     | .error why => throw (IO.userError why)
     | .ok path => pure path
@@ -158,7 +159,18 @@ def finish (c : Ctx) (m : Made) : IO Unit := do
   let ws : Lung.OrchestrateWorkspace.Workspace := { repo := m.repo, path := m.work, branch := m.branch, scratch := m.scratch, base := m.base }
   let workExists ← if m.work.isEmpty then pure false else exists? m.work
   let runFile : Nat → IO (Except String Unit)
-    | 0 => do Lung.OrchestrateWorkspace.keepPatch ws; pure (.ok ())
+    | 0 => do
+      Lung.OrchestrateWorkspace.keepPatch ws
+      if let some aid := ask then
+        let staged ← try
+          let some d := InlineAcceptance.delivery c.claim m.project c.id | pure false
+          let some patch ← readOpt (OrchestrateWorkspacePlan.patchPath m.scratch) | pure false
+          let .ok conn ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) | pure false
+          let result ← Lung.PoolQueue.run conn (Salvage.stageSql patch) [("ask", aid), ("delivery", d), ("base", m.base)]
+          pure (result.toOption == some "t")
+        catch _ => pure false
+        unless staged do say c s!"{aid}: shared patch unconfirmed; retaining local evidence"
+      pure (.ok ())
     | 1 => keepEvidence keep c.id m.scratch
     | _ => do pruneKept keep c.id; pure (.ok ())
   let runProc := runWorkProc
@@ -369,6 +381,20 @@ def run (c : Ctx) : IO UInt32 := do
   for d in ["home", "journals", "tmp"] do IO.FS.createDirAll s!"{scratch}/{d}"
   -- the project's toolchain on PATH (host profile tools.<project>)
   let tc := WorkSteps.toolchainPrepOf c.prof project ((← IO.getEnv "PATH").getD "")
+  let (planItem, readOnly) ← if (c.item.getObjVal? "salvage").isOk then do
+    let evidence ← try
+      let some d := deliveryId | pure none
+      let .ok conn ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) | pure none
+      let reply ← Lung.PoolQueue.run conn Salvage.readSql [("delivery", d), ("base", base)]
+      pure (reply.toOption.bind (Salvage.decode c.item base))
+    catch _ => pure none
+    let some (prior, patch) := evidence | do
+      say c "salvage: no current authorization and matching evidence at this base"
+      return ← endWith c made (WorkEnd.endNoAccess c.item)
+    let path := WorkSteps.scratchPath scratch "prior.patch"
+    IO.FS.writeFile path patch
+    pure (Salvage.orient c.item tc.xro path prior)
+  else pure (c.item, tc.xro)
   let penv : Env := tc.penv.toArray
   x := x.withEnv tc.penv tc.prepS tc.buildS
   -- THE REPOSITORY'S OWN HOOK (`.land/land.d/prepare`), for ANY project that has it: outside the jail, harness time, before the profile's prep; its exit is no verdict (`WorkSetup.next_hook`, `WorkSteps.gate_hook`)
@@ -467,9 +493,9 @@ def run (c : Ctx) : IO UInt32 := do
     let resolvedMembers := match mintedBroker with
       | some _ => WorkSteps.withCredFile (WorkSteps.brokerCredFile scratch) members
       | none => members
-    WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo tc.xro tc.xpath wall (WorkSteps.launchMembers route resolvedMembers rr.resolved.kind)
+    WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo readOnly tc.xpath wall (WorkSteps.launchMembers route resolvedMembers rr.resolved.kind)
   -- Preserve the provider launch's existing memory scope: no memory run ID supplied.
-  match WorkPlan.planWith launchEnv c.item c.prof cls facts "" (ProviderEnv.agentEnvWith (some rr.resolved)) with
+  match WorkPlan.planWith launchEnv planItem c.prof cls facts "" (ProviderEnv.agentEnvWith (some rr.resolved)) with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"
     endWith c made (WorkEnd.endNoPlan c.item)
@@ -572,7 +598,7 @@ def run (c : Ctx) : IO UInt32 := do
     -- the stages (`PoolEvent.stagedReport`) and route (`PoolEvent.RouteInfo.into`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
     let trace ← if reportOnly then pure none else readOpt (WorkRun.tracePath scratch)
     let tEnd ← nowMs
-    finish c made
+    finish c made (escOpt.bind (·.askId))
     let routeInfo := PoolEvent.RouteInfo.ofJson (WorkRun.routeInfoJson (some rr.cls) rte.reasoning (some rte.model))
     if let some r := WorkRun.preparedReport report escOpt then
       let cleanupMs := (← nowMs) - tEnd

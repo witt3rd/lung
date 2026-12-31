@@ -18,6 +18,9 @@ cat > "$T/bin/psql" <<'PSQL'
 #!/bin/sh
 q=$(cat)
 case "$q" in
+  *lung.read_patch*)
+    [ -n "${PRIOR_PATCH:-}" ] || exit 0
+    jq -nc --slurpfile c "$LUNG_CLAIM_FROM" --rawfile patch "$PRIOR_PATCH" '{body:$c[0].body,source:"fuse1",project:"proj",base:"old",choice:"salvage_and_split",spent:15,fuse:15,patch:$patch}';;
   *lung_worker.delivery_policy*)
     jq -c '{delivery:{project:.body.project,task:.claimed,message:.msg,generation:.gen},body:.body,project_requirement:"exempt",task_requirement:"exempt"} | if env.SUBSTITUTE_BODY then .body.intent="substitute" else . end' "$LUNG_CLAIM_FROM"; exit $? ;;
   *lung.acceptance_dispatch*)
@@ -378,6 +381,22 @@ claim fuse1 proj; work fuse1 ORCH_FUSE=1 ASK_LOG="$T/fuse1.asks" ASK_SQL="$T/fus
 grep -q "partial salvage work" "$T/kept/fuse1/change.patch" && ran_case || fail "hard-cap stop did not preserve worktree patch in kept/fuse1/change.patch"
 [ -s "$T/kept/fuse1/escalation.json" ] && [ "$(jq -r .item_id "$T/kept/fuse1/escalation.json")" = fuse1 ] && [ "$(jq -r .patch_dir "$T/kept/fuse1/escalation.json")" = "kept/fuse1/" ] && [ "$(jq -r .ask_id "$T/kept/fuse1/escalation.json")" != null ] && ran_case || fail "escalation.json missing or malformed: $(cat "$T/kept/fuse1/escalation.json" 2>/dev/null)"
 [ "$(jq -r '.outcome.kind' "$T/report.fuse1.json")" = fuse ] && [ "$(jq -r '.escalation.item_id' "$T/report.fuse1.json")" = fuse1 ] && [ "$(jq -r '.escalation.patch_dir' "$T/report.fuse1.json")" = "kept/fuse1/" ] && ran_case || fail "report did not carry typed escalation: $(cat "$T/report.fuse1.json")"
+# A distinct worker consumes only evidence returned for the reviewed base.
+for k in missing stale current; do
+  id="recover-$k"; claim "$id" proj
+  base=$(git -C "$T/clone" rev-parse origin/main)
+  if [ "$k" = stale ]; then base=old; fi
+  jq --arg base "$base" '.body.salvage={decision:"needed",target_base:$base}' "$T/claim.$id.json" > "$T/recovery.json"
+  mv "$T/recovery.json" "$T/claim.$id.json"
+  patch="$T/kept/fuse1/change.patch"; if [ "$k" = missing ]; then patch=; fi
+  rm -f "$T/orch.argv"
+  work "$id" PRIOR_PATCH="$patch" || fail "salvage $k worker failed"
+  if [ "$k" = current ]; then
+    jq -e '. as $s | (.agent.env.LUNG_TASK_RO == ($s.scratch+"/prior.patch")) and (.prompt | contains($s.scratch+"/prior.patch"))' "$T/kept/$id/orch-spec.json" >/dev/null && ran_case || fail 'candidate not handed to the agent read-only'
+  else
+    [ ! -e "$T/orch.argv" ] && jq -e '.landed==null' "$T/report.$id.json" >/dev/null && ran_case || fail "salvage $k started orchestration"
+  fi
+done
 [ "$(wc -l < "$T/fuse1.asks")" = 1 ] && [ "$(wc -l < "$T/fuse1.sql")" = 1 ] && ran_case || fail "expected exactly 1 lung.asks insert, got $(wc -l < "$T/fuse1.asks")"
 grep -q "'wait'" "$T/fuse1.sql" && grep -q "approve_tranche" "$T/fuse1.asks" && grep -q "salvage_and_split" "$T/fuse1.asks" && grep -q "abandon" "$T/fuse1.asks" && ran_case || fail "lung.asks insert lacked silence_default='wait' or the three typed choices"
 # zero-config host bootstrap (slice 3): without LUNG_HOST_PROFILE, lung-work loads from lung.host_profiles using DB pointer + LUNG_HOST and fails closed on unreachable DB or missing host row

@@ -34,18 +34,22 @@ cannot attach its own reference. Never fall through to ordinary work when a
 review rejected the candidate or omitted a binding. -/
 def bindGrant (grant body : Json) : Option Json := do
   guard (body.getObjVal? "salvage").isOk.not
-  let .ok ref := grant.getObjVal? "salvage" | return body
-  guard (field grant "kind" == some "impl" && field ref "decision" == some "needed")
+  if field grant "kind" != some "salvage" then
+    guard (grant.getObjVal? "salvage").isOk.not
+    return body
+  let ref ← (grant.getObjVal? "salvage").toOption
+  guard (field ref "decision" == some "needed")
   guard (["ask_id", "answer_id", "sha256", "target_base"].all fun k =>
     (field ref k).any fun v => !v.isEmpty)
   return body.setObjVal! "salvage" ref
 
-private def sample (decision : String) := Json.mkObj [("kind", .str "impl"), ("salvage", Json.mkObj
+private def sample (decision : String) := Json.mkObj [("kind", .str "salvage"), ("salvage", Json.mkObj
   [("decision", .str decision), ("ask_id", .str "a"), ("answer_id", .str "b"),
    ("sha256", .str "digest"), ("target_base", .str "base")])]
 #guard (bindGrant (sample "needed") (Json.mkObj [])).isSome
 #guard (bindGrant (sample "superseded") (Json.mkObj [])).isNone
 #guard (bindGrant (sample "needed") (sample "needed")).isNone
+#guard (bindGrant (Json.mkObj [("kind", .str "salvage")]) (Json.mkObj [])).isNone
 
 /-- The store returns JSON, not raw diff lines. The authenticated record
 binds the source and carries the original spend, never a fresh allowance. -/
@@ -53,6 +57,7 @@ def decode (body : Json) (base raw : String) : Option (String × String) := do
   let j ← (Json.parse raw).toOption
   guard ((j.getObjVal? "body").toOption == some body)
   let ref ← (body.getObjVal? "salvage").toOption
+  guard ((field body "intent").any fun s => !s.trimAscii.isEmpty)
   let source ← field j "source"
   let prior ← field j "base"
   let patch ← field j "patch"

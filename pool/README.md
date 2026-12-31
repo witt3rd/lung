@@ -1,5 +1,13 @@
 # pool/: the fleet work queue and agent inbox (Postgres + pgmq)
 
+## Recovering a fuse-stopped candidate (0085)
+
+For operator-profile pools apply [0085](migrations/0085_kept_candidates.json), refresh `pool/sql/lung.sql` and `pool/sql/grants.sql`, then upgrade workers and stewards before issuing recovery grants. A worker with permission to open a floor-cap ask stages the Git diff in private Postgres storage during its lease. The original outcome remains blocked. If staging is unconfirmed, check the retained evidence on the source host; a relative path alone is not a shared candidate. Do not grant readers access to `lung_worker.kept_patches`.
+
+A current human `salvage_and_split` answer permits consideration, not spending. Compare the failed work with the current source and outstanding criterion first. Stop if superseded. For still-needed work, commission a **new** bound item with the usual named implementation terms, `kind: "salvage"`, its `item_id` UUID and a `salvage` object containing `ask_id`, `answer_id`, `sha256` (the stored `digest`), `target_base` (full reviewed Git commit), and `decision: "needed"`. The commissioning operator owns that judgment. Do not authorize protected edits or disclosure outside the original project. No automatic tranche or retry.
+
+The store rechecks the answer, original fuse receipt and grant on send and read. Only the current claimant at the reviewed base gets the candidate as read-only evidence. The agent must reconcile it with current work; the host does not apply it. Normal gates still decide publication. Review again if the base moves before checkout. Withdrawal prevents a new read, not use of bytes already delivered.
+
 ## Authenticated domain views (0084)
 
 Before upgrading the LAN or edge gateway, apply [0084](migrations/0084_domain_project_read.json) after 0052 and grant `EXECUTE` on `public.lung_gateway_project_read(uuid,text)` only to the trusted gateway database role. Check deployment-specific default privileges; do not expose this principal lookup to application users. Without the RPC or its grant, database-backed reads fail closed. Roll back callers before removing the RPC.

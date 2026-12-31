@@ -45,6 +45,11 @@ begin
       v_body := v_body || jsonb_build_object('reply_to', 'steward:' || v_project);
     end if;
   end if;
+  if p_q = 'pool' and v_body ? 'salvage' then
+    if lung_worker.salvage_source(v_body || jsonb_build_object('id', p_id)) is null then
+      raise exception 'lung: no current salvage authorization';
+    end if;
+  end if;
   select pgmq.send(p_q, v_body || jsonb_build_object('id', p_id), jsonb_build_object('from', lung.host()), greatest(coalesce(p_delay, 0), 0)) into m;
   return m;
 end $$;
