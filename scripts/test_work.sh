@@ -18,6 +18,8 @@ cat > "$T/bin/psql" <<'PSQL'
 #!/bin/sh
 q=$(cat)
 case "$q" in
+  *grant_event*)
+    jq -c '{body:.body,grant_event:"issued"} | if env.CHANGED then .body.intent="other" else . end' "$LUNG_CLAIM_FROM"; exit $? ;;
   *lung.read_patch*)
     [ -n "${PRIOR_PATCH:-}" ] || exit 0
     jq -nc --slurpfile c "$LUNG_CLAIM_FROM" --rawfile patch "$PRIOR_PATCH" '{body:$c[0].body,source:"fuse1",project:"proj",base:"old",choice:"salvage_and_split",spent:15,fuse:15,patch:$patch}';;
@@ -210,6 +212,18 @@ REPORT
 claimto smallreport "$(jq -c '. + {task_kind:"report",deliverable:"finding"}' <<<"$budget")"; work smallreport
 [ "$(cat "$T/report-budget")" = '0.40|0.75' ] && ran_case || fail 'report process inherited the operator fuse'
 jq -e '.stagesS.agent >= 1 and .stagesS.prebuild == 0 and .stagesS.validate == 0 and .stagesS.push == 0' "$T/report.smallreport.json" >/dev/null && ran_case || fail 'untraced report lost its agent duration'
+for mode in live moved withdrawn substituted; do
+  rm -f "$T/report-budget"
+  checkout=$(git -C "$T/clone" rev-parse origin/main); event=issued; extra=()
+  case $mode in moved) checkout=old;; withdrawn) event=expired;; substituted) extra=(CHANGED=1);; esac
+  claimto "observe-$mode" "$(jq -c --arg checkout "$checkout" --arg event "$event" '. + {task_kind:"report",deliverable:"finding",verification_checkout:$checkout,verification_terms:$event}' <<<"$budget")"
+  work "observe-$mode" "${extra[@]}"
+  if [[ $mode == live ]];then
+    [ -s "$T/report-budget" ] && ran_case || fail 'authorized report not launched'
+  else
+    [ ! -e "$T/report-budget" ] && jq -e '.outcome.outcome=="blocked"' "$T/report.observe-$mode.json" >/dev/null && ran_case || fail "unauthorized report: $mode"
+  fi
+done
 cp "$T/task.orig" "$T/tool/scripts/task"
 cp "$T/home/host.json.noid" "$T/home/host.json"
 for invalid in '{"fuse_usd":"1.51"}' '{"fuse_usd":"0"}' '{"fuse_usd":null}' '{"fuse_usd":"invalid"}' '{"allowance_usd":"1","fuse_usd":"0.75"}'; do

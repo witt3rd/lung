@@ -431,6 +431,43 @@ SQL
       (.intent|split("\n")[1]|fromjson|.reply==$reply and .proposal_id==($msg|tonumber))) else length==0 end' >/dev/null && ran_case || fail "paired $variant"
 done
 
+# Three fresh grants: autonomous source verification is a third finding, not
+# a plan import. The reviewer uses a separate login; no extra operator wake.
+tip=$(printf '%040d' 1)
+source_id=direction-$pid-propose; review_id=direction-$pid-assess; observe_id=direction-$pid-observe
+docker exec -i "$ID" psql -XAtq -U postgres -v ON_ERROR_STOP=1 <<SQL
+create role h_checker login;
+grant usage on schema lung to h_checker;
+grant execute on function lung.claim(text,text,integer), lung.finish(text,bigint,integer,jsonb) to h_checker;
+with common as (select jsonb_build_object('project','demo','project_id','$pid','kind','direction','allowance_usd','0.40','fuse_usd','0.75') j)
+insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
+select gen_random_uuid(),'$pid','operator','upsert_provider',jsonb_build_object('task_budget',jsonb_build_object('assignments',jsonb_build_object(
+ '$source_id',j||jsonb_build_object('criterion_revision','propose','context','Assess'),
+ '$review_id',j||jsonb_build_object('criterion_revision','assess','review_of','$source_id','revision','$tip','goal','restore','story','case'),
+ '$observe_id',j||jsonb_build_object('criterion_revision','observe','verify_review','$review_id','revision','$tip','goal_id',goal_id,'story','case','question','Inspect the original receipt')))),5
+from common,lung.goals where project_id='$pid' and slug='restore';
+SQL
+jq '.lane="three"' "$T/direction" > "$T/first-three"
+runs --wake-file "$T/first-three" || fail 'chain start'
+for stage in proposal review observation;do
+  case $stage in
+    proposal) name=$source_id; doc=$proposal; login=postgres; expected=1 ;;
+    review) name=$review_id; doc=$(jq -cn --argjson id "$source_msg" '{proposal_id:$id,decision:"approve",reason:"Necessary"}'); login=h_checker; expected=1 ;;
+    observation) name=$observe_id; doc=observed; login=postgres; expected=0 ;;
+  esac
+  runq snapshot pool | jq -se --arg name "$name" --arg tip "$tip" --arg stage "$stage" '
+    [.[]|.body|select(.id==$name)] | length==1 and (.[0]| .verification_checkout==$tip and (.verification_terms|length)>0 and .retries==0 and .task_kind=="report" and .deliverable=="finding" and
+    ($stage!="observation" or (.intent|contains("Inspect the original receipt") and contains("Observe the recipient"))))' >/dev/null && ran_case || fail "wrong $stage delivery"
+  msg=$(docker exec "$ID" psql -XAtq -U "$login" -d postgres -c "select msg_id from lung.claim('pool','$name',30)")
+  if [[ $stage == proposal ]];then source_msg=$msg;fi
+  result=$(jq -nc --arg id "$name" --arg rev "$tip" --arg reply "$doc" '{id:$id,project:"demo",outcome:"finding",kind:"report",revision:$rev,reply:$reply}')
+  docker exec -i "$ID" psql -XAtq -U "$login" -d postgres -v ON_ERROR_STOP=1 -v result="$result" <<<"select 1/lung.finish('pool',$msg,1,:'result'::jsonb)::int" >/dev/null
+  runq snapshot pool | jq -se --arg id "$name" '[.[]|.body|select(.kind=="outcome_wake" and .item_id==$id)]|first' > "$T/next-three" || fail 'missing chain wake'
+  claim=$(runq claim pool "$(jq -er .id "$T/next-three")" 30)
+  runs --wake-file "$T/next-three" && jq -e --argjson n "$expected" '.dispatched==$n and .plan_dispatched==0' "$T/out" >/dev/null && ran_case || fail "chain wake $stage"
+  runq finish pool "$(jq -er .msg_id <<<"$claim")" 1 '{"outcome":"done","kind":"steward"}' >/dev/null
+done
+
 # A named assessment is not authority for a newly ready implementation.
 docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
 insert into lung.initiatives(initiative_id,project_id,goal_id,slug,title,status,next_step,priority)
@@ -448,7 +485,7 @@ alter table lung.initiatives add column if not exists criterion_revision uuid;
 update lung.initiatives set next_step='verify_outcome',criterion_revision=gen_random_uuid(),summary='Rehearse recovery first' where project_id='$pid';
 insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
 select gen_random_uuid(),project_id,'operator','upsert_provider',jsonb_build_object('task_budget',jsonb_build_object('assignments',jsonb_build_object(
- 'verify-'||initiative_id||'-'||criterion_revision,jsonb_build_object('kind','verify_outcome','project','demo','project_id',project_id,'initiative_id',initiative_id,'criterion_revision',criterion_revision,'allowance_usd','0.15','fuse_usd','0.75')))),5
+ 'verify-'||initiative_id||'-'||criterion_revision,jsonb_build_object('kind','verify_outcome','project','demo','project_id',project_id,'initiative_id',initiative_id,'criterion_revision',criterion_revision,'allowance_usd','0.15','fuse_usd','0.75')))),6
 from lung.initiatives where project_id='$pid';
 SQL
 for step in first again stale; do

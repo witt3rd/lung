@@ -22,7 +22,7 @@ import LungSpec.QueueCli
 import LungSpec.Requeue
 import LungSpec.WorkItem
 import LungSpec.WorkProfile
-import LungSpec.DirectionReview
+import LungSpec.DirectionAdmission
 import LungSpec.ReviewedPlan
 import LungSpec.StewardAskPersist
 import LungSpec.BlockedDigestSteward
@@ -2236,7 +2236,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   -- Decision 0053, duty 2. A direction grant cannot fund a plan or code.
   -- The ordinary scoped send path applies the terms and deduplicates the ID.
   if StewardDirection.eligible effects goalLines initLines && goals.length == goalLines.length then
-    if let some (id, brief) := DirectionReview.commission funding wi.projectId wi.wake.steward
+    if let some (id, brief) := DirectionAdmission.commission funding wi.projectId wi.wake.steward
         (goals.map (·.id)) goalLines outcomeJsons then
       match ← p.sendPool wi.poolQueue id brief.compress 0 with
       | .error e => p.errLine e.message; return e.exit

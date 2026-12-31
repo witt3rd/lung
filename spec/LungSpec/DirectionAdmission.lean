@@ -153,4 +153,57 @@ private def journey : Option Bool := do
   return x == c.pair.source.id && y == c.pair.reviewer.id && z == c.observer.id &&
     [first,second,funded].all (current · tip) && (run [source,reviewRow,row z "v" 3 "observed"]).isNone
 #guard journey == some true
+
+/-- No third grant on singleton and pair commissions. For a chain, pin the
+entire immutable assignment set so a withdrawal or changed question before
+claim cannot authorize an old queued request. -/
+def stamp (funding : Json) : Option String := text funding "grant_event"
+
+def commission (terms : Json) (pid steward : String) (goals lines : List String)
+    (rows : List Json) : Option (String × Json) := do
+  let some c := chain terms pid steward goals lines |
+    DirectionReview.commission terms pid steward goals lines rows
+  let (id,item) ← step c goals lines rows
+  guard (current item c.pair.revision)
+  return (id,item.setObjVal! "verification_terms" (.str (← stamp terms)))
+
+/-- The trusted supervisor preserves the sent envelope. This extra check is
+for the pinned report path, not an alternative admission for other work. -/
+def marked (item : Json) : Bool :=
+  (item.getObjVal? "verification_terms").isOk || (item.getObjVal? "verification_checkout").isOk
+
+def live (item : Json) (base : String) (raw : Option String) : Bool :=
+  current item base && (raw.bind fun s => (Json.parse s).toOption).any fun row =>
+    (stamp row).any (fun event => text item "verification_terms" == some event) &&
+      (row.getObjVal? "body").toOption == some item
+
+theorem live_pinned (item : Json) (base : String) (raw : Option String) (ok : live item base raw = true) :
+    item.getObjVal? "verification_checkout" = .ok (.str base) ∧ WorkItem.delivery item = .report := by
+  exact pinned item base (Bool.and_eq_true_iff.mp ok).1
+
+private def liveJourney : Option Bool := do
+  let terms := funding.setObjVal! "grant_event" "event"
+  let (_,item) ← commission terms "pid" "steward:demo" ["goal"]
+    [r#"{"slug":"goal","project_id":"pid","goal_id":"gid"}"#] []
+  let row := some (terms.setObjVal! "body" item).compress
+  return marked item && live item tip row && !live item "moved" row && !live item tip none &&
+    !live item tip (some (Json.mkObj [("body",item)]).compress)
+#guard liveJourney == some true
+
+/-- Shared stamp from the columns already visible to a restricted steward.
+Ambiguous latest versions produce no stamp rather than picking a grant. -/
+def stampSql := "(select case when count(*)=1 then min(fingerprint) end from (
+ select encode(sha256(convert_to(jsonb_build_array(h.version,extract(epoch from h.recorded_at),h.payload->'task_budget')::text,'UTF8')),'hex') fingerprint
+ from lung.project_provider_history h where h.project_id=p.project_id and h.payload ? 'task_budget'
+ order by h.version desc,h.recorded_at desc fetch first 1 row with ties) latest)"
+
+/-- LAN launch check under the claimant login, first lease only. No access
+ to other workers' private state or changes to database permissions. -/
+def launchSql := "
+select jsonb_build_object('body',q.message,'grant_event'," ++ stampSql ++ ")::text
+from pgmq.q_pool q join lung.hold l on l.q='pool' and l.msg_id=q.msg_id and l.gen=q.read_ct
+join lung.projects p on p.project_id::text=q.message->>'project_id' and p.slug=q.message->>'project'
+where session_user::text='h_'||l.host and p.status='active' and q.read_ct=1 and q.vt>clock_timestamp()
+ and q.message->'retries'='0'::jsonb and jsonb_build_object('project',p.slug,'task',q.message->>'id',
+ 'generation',q.read_ct,'message',q.msg_id)=:'delivery'::jsonb"
 end LungSpec.DirectionAdmission

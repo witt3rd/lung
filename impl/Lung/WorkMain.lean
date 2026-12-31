@@ -24,6 +24,7 @@ import LungSpec.WorkerFunding
 import LungSpec.WorkerReservation
 import LungSpec.WorkerPolicy
 import LungSpec.WorkerCouncil
+import LungSpec.DirectionAdmission
 import LungSpec.RegisterView
 import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
@@ -394,6 +395,14 @@ def run (c : Ctx) : IO UInt32 := do
   recordMade c made
   say c s!"worktree {work} (project {project}, branch {branch}, base {WorkSteps.short base})"
   for d in ["home", "journals", "tmp"] do IO.FS.createDirAll s!"{scratch}/{d}"
+  if DirectionAdmission.marked c.item then
+    let row ← try
+      let some delivery := deliveryId | pure none
+      let .ok db ← Lung.PoolQueue.connFromProfile c.profPath | pure none
+      pure (← Lung.PoolQueue.run db DirectionAdmission.launchSql [("delivery",delivery)]).toOption
+    catch _ => pure none
+    unless DirectionAdmission.live c.item base row do
+      return ← endWith c made (WorkEnd.endNoAccess c.item)
   -- the project's toolchain on PATH (host profile tools.<project>)
   let tc := WorkSteps.toolchainPrepOf c.prof project ((← IO.getEnv "PATH").getD "")
   let (planItem, readOnly) ← if (c.item.getObjVal? "salvage").isOk then do

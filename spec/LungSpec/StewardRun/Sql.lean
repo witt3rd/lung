@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.ImpactOutcomes
+import LungSpec.DirectionAdmission
 import LungSpec.StewardAskPersist
 import LungSpec.StewardPlanSubmit
 import LungSpec.QueueCli
@@ -81,7 +82,7 @@ def selectGoalsSql : String :=
   "select coalesce(has_table_privilege(to_regclass('lung.scopes'),'SELECT'),false) as has_scopes \\gset\n" ++
   "\\if :has_scopes\nwith project_scope as (select metadata from lung.scopes where project_id=:'project_id'::uuid and kind='project' and status='active')\n" ++
   "\\else\nwith project_scope as (select null::jsonb as metadata where false)\n\\endif\n" ++
-  "select json_build_object('slug', g.slug, 'title', g.title, 'metric', g.metric, 'priority', g.priority, 'target', g.target, " ++
+  "select json_build_object('project_id',g.project_id,'goal_id',g.goal_id,'slug', g.slug, 'title', g.title, 'metric', g.metric, 'priority', g.priority, 'target', g.target, " ++
   "'scorecard', (select jsonb_build_object('mission',metadata->>'problem_statement', " ++
   "'revision',metadata->'mandate'->>'revision','stories_blob',metadata->'mandate'->>'stories_blob', " ++
   "'mission_blob',metadata->'mandate'->>'mission_blob','objective',metadata->'mandate'->'goals'->(g.goal_id::text)) " ++
@@ -133,6 +134,7 @@ def selectSeenWakesSql : String :=
 /-- Parameterised SQL query for project budget (`amount_pico`, `window_s`). -/
 def selectProjectBudgetSql : String :=
   "select json_build_object(" ++
+  "'grant_event', " ++ DirectionAdmission.stampSql ++ ", " ++
   "'task_budget', (select h.payload->'task_budget' from lung.project_provider_history h " ++
   "where h.project_id=:'project_id'::uuid and h.payload ? 'task_budget' order by h.version desc, h.recorded_at desc limit 1), " ++
   "'amount_pico', coalesce(" ++
@@ -143,7 +145,7 @@ def selectProjectBudgetSql : String :=
   "'window_s', coalesce(" ++
   "(select (h.payload->>'budget_window_s')::bigint from lung.project_provider_history h where h.project_id = :'project_id'::uuid and (h.payload->>'budget_window_s') ~ '^[0-9]+$' order by h.recorded_at desc, h.version desc limit 1), " ++
   "(select (p.adapter->>'budget_window_s')::bigint from lung.project_providers p where p.project_id = :'project_id'::uuid and (p.adapter->>'budget_window_s') ~ '^[0-9]+$' order by p.priority asc limit 1), " ++
-  "604800))::text " ++
+  "604800))::text from (select :'project_id'::uuid project_id) p " ++
   "where exists (select 1 from lung.project_providers where project_id = :'project_id'::uuid) " ++
   "or exists (select 1 from lung.project_provider_history where project_id = :'project_id'::uuid) " ++
   "or exists (select 1 from lung.goals where project_id = :'project_id'::uuid)"
