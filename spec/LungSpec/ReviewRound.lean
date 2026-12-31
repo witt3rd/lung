@@ -99,4 +99,38 @@ private def roundOne := ReviewTool.replyEntry 0 "" (ReviewTool.reportCalls "{\"f
 #guard line [] == ReviewTool.verdictLine []
 #guard line roundOne == "{\"findings\":[],\"rounds\":1,\"verdict\":\"clean\"}"
 #guard line (roundOne ++ [input, marker]) == "{\"findings\":[],\"rounds\":2,\"verdict\":\"unreviewed\"}"
+
+/-- **Fresh unreviewed output law**: whenever at least one round has been recorded
+and the latest completed round has no review (`completed = none`), `line es` emits
+empty findings, verdict `unreviewed`, and the actual rounds count. -/
+theorem line_unreviewed (es : List Entry)
+    (hrounds : (read es).rounds > 0) (hcomp : (read es).completed = none) :
+    line es = (Json.mkObj [("findings", Json.arr #[]), ("verdict", .str "unreviewed"),
+      ("rounds", toJson (read es).rounds)]).compress := by
+  have hne : ((read es).rounds == 0) = false := by
+    cases h : (read es).rounds <;> simp_all
+  simp only [line, hne, hcomp, Bool.false_eq_true, ↓reduceIte, Option.map_none, Option.getD_none,
+    ReviewTool.verdictName]
+  rfl
+
+/-- **One-shot output law**: when no round has been recorded (`rounds = 0`),
+`line es` preserves `ReviewTool.verdictLine es` verbatim. -/
+theorem line_zero_rounds (es : List Entry) (hrounds : (read es).rounds = 0) :
+    line es = ReviewTool.verdictLine es := by
+  simp [line, hrounds]
+
+/-- Non-vacuity witness for `line_unreviewed`: `roundOne ++ [input, marker]` has
+`rounds > 0` and `completed = none`, so `line_unreviewed` applies. -/
+example : (read (roundOne ++ [input, marker])).rounds > 0 ∧
+    (read (roundOne ++ [input, marker])).completed = none ∧
+    line (roundOne ++ [input, marker]) =
+      (Json.mkObj [("findings", Json.arr #[]), ("verdict", .str "unreviewed"),
+        ("rounds", toJson (read (roundOne ++ [input, marker])).rounds)]).compress :=
+  ⟨by decide, rfl, line_unreviewed _ (by decide) rfl⟩
+
+/-- Non-vacuity witness for `line_zero_rounds`: `[]` has `rounds = 0`, so
+`line_zero_rounds` applies. -/
+example : (read []).rounds = 0 ∧ line [] = ReviewTool.verdictLine [] :=
+  ⟨rfl, line_zero_rounds [] rfl⟩
+
 end LungSpec.ReviewRound
