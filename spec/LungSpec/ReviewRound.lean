@@ -100,6 +100,22 @@ private def roundOne := ReviewTool.replyEntry 0 "" (ReviewTool.reportCalls "{\"f
 #guard line roundOne == "{\"findings\":[],\"rounds\":1,\"verdict\":\"clean\"}"
 #guard line (roundOne ++ [input, marker]) == "{\"findings\":[],\"rounds\":2,\"verdict\":\"unreviewed\"}"
 
+/-- **Reviewed output law**: whenever at least one round has been recorded
+(`rounds > 0`) and the latest completed round has a review (`completed = some r`),
+`line es` serializes the actual `rounds` count, the findings of `r` in order
+(`ReviewTool.reviewJsonOf (some r)`), and verdict `"blocked"` if `VbmWork.hasFix r`,
+otherwise `"clean"` for empty `r` and `"notes"` for nonempty `r`. -/
+theorem line_reviewed (es : List Entry) (r : Review)
+    (hrounds : (read es).rounds > 0) (hcomp : (read es).completed = some r) :
+    line es = ((ReviewTool.reviewJsonOf (some r)).setObjVal! "verdict"
+      (.str (if VbmWork.hasFix r then "blocked" else if r.isEmpty then "clean" else "notes"))
+      |>.setObjVal! "rounds" (toJson (read es).rounds)).compress := by
+  have hne : ((read es).rounds == 0) = false := by
+    cases h : (read es).rounds <;> simp_all
+  simp only [line, hne, hcomp, Bool.false_eq_true, ↓reduceIte, Option.map_some, Option.getD_some]
+  cases hfix : VbmWork.hasFix r <;> cases hempty : r.isEmpty <;>
+    simp [VbmWork.verdict, ReviewTool.verdictName, hfix, hempty]
+
 /-- **Fresh unreviewed output law**: whenever at least one round has been recorded
 and the latest completed round has no review (`completed = none`), `line es` emits
 empty findings, verdict `unreviewed`, and the actual rounds count. -/
@@ -132,5 +148,15 @@ example : (read (roundOne ++ [input, marker])).rounds > 0 ∧
 `line_zero_rounds` applies. -/
 example : (read []).rounds = 0 ∧ line [] = ReviewTool.verdictLine [] :=
   ⟨rfl, line_zero_rounds [] rfl⟩
+
+/-- Non-vacuity witness for `line_reviewed`: `roundOne` has `rounds > 0` and
+`completed = some []`, so `line_reviewed` applies. -/
+example : (read roundOne).rounds > 0 ∧
+    (read roundOne).completed = some [] ∧
+    line roundOne =
+      ((ReviewTool.reviewJsonOf (some ([] : Review))).setObjVal! "verdict"
+        (.str (if VbmWork.hasFix ([] : Review) then "blocked" else if ([] : Review).isEmpty then "clean" else "notes"))
+        |>.setObjVal! "rounds" (toJson (read roundOne).rounds)).compress :=
+  ⟨by decide, rfl, line_reviewed roundOne [] (by decide) rfl⟩
 
 end LungSpec.ReviewRound
