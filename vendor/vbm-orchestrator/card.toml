@@ -1,0 +1,21 @@
+name = "vbm-orchestrator"
+scope = "The task cycle as a pure state machine: prepare, run a worker, validate, review, land, clean up; criticism returns to the same session when a decision model judges the task converging, and only a money ceiling and a deadline stop it; pure Lean specification and proofs."
+kind = "library"
+status = "live"
+license = "Apache-2.0"
+consumers = []
+
+[links]
+docs = "lib/vbm-orchestrator/docs"
+
+[scores]
+spec_lines = 0
+proof_lines = 781
+code_lines = 558
+trusted_native_lines = 0
+unproved_escapes = 0
+trust_ledger_entries = 2
+
+[scores.provenance]
+commit = "b4ae78bab0e4da0e06f9ecd6ca244be62a19932c"
+tool_version = "0.1.0"

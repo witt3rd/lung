@@ -1,11 +1,15 @@
-import VbmWork.Outcome
-import VbmWork.Review
+module
+
+public import VbmWork.Outcome
+public import VbmWork.Review
 /-! # The orchestrator's data
 
 What a run is configured with, what its ports answer (the events), what it asks of them (the actions), and the phases between. Pure data over `Init` and the
 vocabulary package (`VbmWork`): no input or output, no clock, no model. `VbmOrchestrator.Step` is the machine and `VbmOrchestratorProofs` what is proved of it. -/
 namespace VbmOrchestrator
 open VbmWork
+
+@[expose] public section
 
 /-- What a run is configured with, constant for the run. `fuse` is an absolute ceiling on the money one task may cost, summed over every round, in picodollars (exact
 arithmetic): a money-safety limit that protects against a runaway spend, which nothing extends. There is no cap on rounds and none on revalidations: whether a
@@ -142,5 +146,7 @@ inductive Action where
   | cleanup
   | report (outcome : Outcome) (landed : Option String)
   deriving DecidableEq, Repr
+
+end
 
 end VbmOrchestrator

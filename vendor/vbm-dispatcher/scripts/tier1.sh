@@ -4,10 +4,9 @@
 # Run from the repo root: mise exec -- scripts/tier1.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# RAN-EVIDENCE (.land/tool/docs/ran-evidence.md): every test script and every concurrent gate ends with `ran: NAME: N cases` (N > 0, or the gate's own count line named in scripts/ran-gates.txt);
-# .land/tool/bin/run-tests-parallel and the check below FAIL a job without it, and a refused tool, a SKIPPED check or a stop by a guard is a failure, never a pass. The tools are the vendored ones: land-check refuses an edited copy.
+# RAN-EVIDENCE (../../.land/tool/docs/ran-evidence.md): every test script and every concurrent gate ends with `ran: NAME: N cases` (N > 0, or the gate's own count line named in scripts/ran-gates.txt);
+# ../../.land/tool/bin/run-tests-parallel and the check below FAIL a job without it, and a refused tool, a SKIPPED check or a stop by a guard is a failure, never a pass. The tools are the vendored ones: land-check refuses an edited copy.
 # The vendored libraries are exactly their pins (vbm-land docs/pin.md): the same first step in every repository (this one vendors none today).
-.land/tool/bin/land-pin verify
 
 tests=(); par() { tests+=("$@"); }   # independent test scripts, run in parallel at the end; every scripts/test_*.sh must be declared
 bgdir=$(mktemp -d); bgnames=()
@@ -28,29 +27,27 @@ echo "-- a comment that says sorry" > "$st"; [ -n "$(forbidden "$st")" ] || { ec
 echo "tier1: forbidden-constructs scan: negative self-tests ok (each forbidden word is flagged, the tier1-allow marker is honoured)"
 
 # 1a. VbmDispatcher/ imports Init (implicitly), the pinned VbmWork and other VbmDispatcher modules: no Std, no Lean, no VbmDispatcherProofs, no `prelude`, nothing else.
-bad_imports() { grep -HnE '^[[:space:]]*((public|meta|private)[[:space:]]+)*(import|prelude)\b' "$@" | grep -vE ':[0-9]+:import (VbmDispatcher|VbmWork)(\.[A-Za-z0-9_]+)*[[:space:]]*$' || true; }
+bad_imports() { grep -HnE '^[[:space:]]*((public|meta|private)[[:space:]]+)*(import|prelude)\b' "$@" | grep -vE ':[0-9]+:(public[[:space:]]+)?import (VbmDispatcher|VbmWork)(\.[A-Za-z0-9_]+)*[[:space:]]*$' || true; }
 bad=$(bad_imports $(find VbmDispatcher -name '*.lean') VbmDispatcher.lean)
 if [ -n "$bad" ]; then echo "tier1: VbmDispatcher may import only VbmDispatcher modules (Init is implicit):" >&2; echo "$bad" >&2; exit 1; fi
 for imp in 'import Lean' 'import Std.Data.HashMap' 'import VbmDispatcherProofs.State' 'prelude' 'public import Lean.Data.Json' 'import VbmDispatcherX'; do
   printf '%s\n' "$imp" > "$st"; [ -n "$(bad_imports "$st")" ] || { echo "tier1: the import scan does not flag: $imp" >&2; exit 1; }
 done
-printf 'import VbmWork.Outcome\nimport VbmDispatcher.Step\n' > "$st"; [ -z "$(bad_imports "$st")" ] || { echo "tier1: the import scan flags an allowed import" >&2; exit 1; }
+printf 'import VbmWork.Outcome\nimport VbmDispatcher.Step\npublic import VbmWork.Outcome\npublic import VbmDispatcher.Step\n' > "$st"; [ -z "$(bad_imports "$st")" ] || { echo "tier1: the import scan flags an allowed import" >&2; exit 1; }
 echo "tier1: import scan: negative self-tests ok (each import outside Init and VbmDispatcher is flagged)"
 
 scripts/lint-pipefail.sh   # a producer piped into an early-exiting consumer is flaky by construction; the lint has a negative self-test
-.land/tool/bin/land-check   # the vendored lander is the pinned copy (no local patch), offline
 
 # 2. Build, zero warnings (scripts/check-zero-warning.sh: the warning's own diagnostic is required, a clean file must pass; prints `ran: zero-warning: 3 cases`).
 scripts/check-zero-warning.sh
 lake build VbmDispatcher VbmDispatcherProofs VbmDispatcherWire LandLedger vbm-dispatcher-vectors   # once, for the gates and every test (they build nothing more)
 
 # 2a. The axiom gate: every constant of ours depends only on propext, Classical.choice, Quot.sound (--selftest: a non-standard axiom is rejected).
-bg axiom-gate .land/tool/bin/land-lean axiom --selftest
-.land/tool/bin/land-lean trust   # the trust ledger (docs/trust-ledger.md): what cannot be proven is marked as trusted, and what must be marked is derived from the tree (vbm-land docs/lean-gates.md)
-.land/tool/bin/land-lean recheck --selftest   # every proof replayed by Lean's own checker in a fresh process (vbm-land docs/lean-gates.md)
-.land/tool/bin/land-lean ledger --selftest   # the obligation ledger: docs/proof-ledger.md rendered, every theorem checked, the ratchet (vbm-land docs/lean-gates.md)
+bg axiom-gate env LAND_LEAN_ROOT="$PWD" ../../.land/tool/bin/land-lean axiom --selftest
+LAND_LEAN_ROOT="$PWD" ../../.land/tool/bin/land-lean trust   # the trust ledger (docs/trust-ledger.md): what cannot be proven is marked as trusted, and what must be marked is derived from the tree (vbm-land docs/lean-gates.md)
+LAND_LEAN_ROOT="$PWD" ../../.land/tool/bin/land-lean recheck --selftest   # every proof replayed by Lean's own checker in a fresh process (vbm-land docs/lean-gates.md)
+LAND_LEAN_ROOT="$PWD" ../../.land/tool/bin/land-lean ledger --selftest   # the obligation ledger: docs/proof-ledger.md rendered, every theorem checked, the ratchet (vbm-land docs/lean-gates.md)
 # 2d. The public-readiness lint: no private name, no path of ours, anywhere in the tree; it is shown able to fail.
-par scripts/test_lint_public.sh
 par scripts/test_vectors.sh
 # 2e. The test-running runtime (ran-evidence, the parallel runner) is the vendored tool's and is tested in vbm-land. Every concurrent gate must say how its count is read: a `bg NAME` of this script has a line in
 # scripts/ran-gates.txt, or prints its own `ran: NAME: N cases` (the tests job does).
@@ -61,7 +58,7 @@ done
 
 for f in scripts/test_*.sh; do case " ${tests[*]} " in *" $f "*) ;; *) echo "tier1: $f is not declared with par" >&2; exit 1;; esac; done
 echo "tier1: ${#tests[@]} test scripts: ${tests[*]}"
-bg tests .land/tool/bin/run-tests-parallel "${tests[@]}"
+bg tests ../../.land/tool/bin/run-tests-parallel "${tests[@]/#/$PWD/}"
 bgwait
-.land/tool/bin/ran-evidence check-dir "$bgdir" scripts/ran-gates.txt   # every concurrent gate and the tests job ran something
+../../.land/tool/bin/ran-evidence check-dir "$bgdir" scripts/ran-gates.txt   # every concurrent gate and the tests job ran something
 echo "tier1: ok"

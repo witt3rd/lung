@@ -1,4 +1,6 @@
-import VbmDispatcher.Pool
+module
+
+public import VbmDispatcher.Pool
 /-! # VbmDispatcher.Tick: one host's tick, as a pure machine
 
 A host's dispatcher wakes every period and does one thing: read itself, and if it has headroom read the queue, choose the next item (`Pool.choose`), claim exactly that item, and hand the claimed item to a run. This machine is that sequence and nothing else:
@@ -9,6 +11,8 @@ A tick ends in exactly one of four ways: `skipped` (the guard `Pool.ready` said 
 A claim lost to another host is not an end: the tick reads the queue again and chooses again from the fresh snapshot (no cap: it ends when nothing is chosen or a claim is won). -/
 namespace VbmDispatcher
 open Pool
+
+@[expose] public section
 
 /-- The host's own facts that do not change between ticks: the pool's parameters (the host's DATA: no default here) and who this host is. -/
 structure TickConfig where
@@ -72,5 +76,7 @@ def Tick.run (cfg : TickConfig) : TickPhase → List TickEvent → TickPhase × 
     let r := Tick.step cfg s e
     let t := Tick.run cfg r.1 es
     (t.1, r.2 ++ t.2)
+
+end
 
 end VbmDispatcher

@@ -1,4 +1,7 @@
-import VbmOrchestrator.Data
-import VbmOrchestrator.Step
-import VbmOrchestrator.Model
-import VbmOrchestrator.Vectors
+module
+
+public import VbmOrchestrator.Data
+public import VbmOrchestrator.Step
+public import VbmOrchestrator.Council
+public import VbmOrchestrator.Model
+public import VbmOrchestrator.Vectors

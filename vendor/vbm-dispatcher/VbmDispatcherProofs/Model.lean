@@ -1,6 +1,11 @@
-import VbmDispatcher
+module
+
+public import VbmDispatcher.Model
+public import VbmDispatcher.Vectors
 /-! # The scenarios obey the port discipline -/
 namespace VbmDispatcher
+
+@[expose] public section
 
 def Scenario.obeys : Scenario → Bool
   | .tick _ cfg events => (runTick cfg events).toBool
@@ -12,5 +17,7 @@ theorem scenarios_obey_the_discipline : scenarios.all Scenario.obeys = true := b
 /-- Non-vacuity: the discipline CAN refuse: an answer to nothing, and a world event after the run closed. -/
 example : (runTick ⟨Pool.pr₀, Pool.hq 1⟩ [.claimWon 1 1]).toBool = false := by decide
 example : (runRun [.workerGone, .cleaned, .beat]).toBool = false := by decide
+
+end
 
 end VbmDispatcher

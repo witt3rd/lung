@@ -1,10 +1,14 @@
-import VbmDispatcher.Model
+module
+
+public import VbmDispatcher.Model
 /-! # The conformance scenarios
 
 Each is a configuration (the tick's) and the events a port-disciplined run raises. The machine's answers (the actions) are NOT written here: the machine computes them and the vector generator writes both. An interpreter conforms when, with its
 ports answering the events in order, it makes exactly the calls the vector lists. -/
 namespace VbmDispatcher
 open Pool VbmWork
+
+@[expose] public section
 
 inductive Scenario where
   | tick (name : String) (cfg : TickConfig) (events : List TickEvent)
@@ -14,24 +18,24 @@ def Scenario.name : Scenario → String
   | .tick n _ _ => n
   | .run n _ => n
 
-private def cfg0 : TickConfig := ⟨pr₀, hq 1⟩
-private def cfgLean : TickConfig := ⟨pr₀, hq 1 ["lean"]⟩
-private def cfgDrain : TickConfig := ⟨pr₀, ⟨1, [], true⟩⟩
-private def lcBusy : Local := { lc₀ 0 with cpuPressure := 900 }
-private def lcSysBusy : Local := { lc₀ 0 with sysCpuPressure := 900 }
-private def lcSysMem : Local := { lc₀ 0 with sysMemPressure := 400 }
-private def lcFull : Local := { lc₀ 0 with diskFreeGb := 1 }
-private def lcOff : Local := { lc₀ 0 with off := true }
-private def qOne : Queue := ⟨[⟨item 7, .pending, 0, [], 0⟩]⟩
-private def qTwo : Queue := ⟨[⟨item 7 (prio := 1), .pending, 0, [], 0⟩, ⟨item 9 (prio := 5), .pending, 0, [], 0⟩]⟩
-private def qDep : Queue := ⟨[⟨item 7 (deps := [3]), .pending, 0, [], 0⟩]⟩
-private def qKey : Queue := ⟨[⟨item 6 (keys := ["file:a"]), .running ⟨2⟩, 0, [], 0⟩, ⟨item 7 (keys := ["file:a"]), .pending, 0, [], 0⟩]⟩
-private def qNeeds : Queue := ⟨[⟨item 7 (needs := ["lean"]), .pending, 0, [], 0⟩]⟩
-private def qDefer : Queue := ⟨[{ item := item 7, state := .pending, left := 0, lostOn := [1], lostAt := 0 }]⟩
+def cfg0 : TickConfig := ⟨pr₀, hq 1⟩
+def cfgLean : TickConfig := ⟨pr₀, hq 1 ["lean"]⟩
+def cfgDrain : TickConfig := ⟨pr₀, ⟨1, [], true⟩⟩
+def lcBusy : Local := { lc₀ 0 with cpuPressure := 900 }
+def lcSysBusy : Local := { lc₀ 0 with sysCpuPressure := 900 }
+def lcSysMem : Local := { lc₀ 0 with sysMemPressure := 400 }
+def lcFull : Local := { lc₀ 0 with diskFreeGb := 1 }
+def lcOff : Local := { lc₀ 0 with off := true }
+def qOne : Queue := ⟨[⟨item 7, .pending, 0, [], 0⟩]⟩
+def qTwo : Queue := ⟨[⟨item 7 (prio := 1), .pending, 0, [], 0⟩, ⟨item 9 (prio := 5), .pending, 0, [], 0⟩]⟩
+def qDep : Queue := ⟨[⟨item 7 (deps := [3]), .pending, 0, [], 0⟩]⟩
+def qKey : Queue := ⟨[⟨item 6 (keys := ["file:a"]), .running ⟨2⟩, 0, [], 0⟩, ⟨item 7 (keys := ["file:a"]), .pending, 0, [], 0⟩]⟩
+def qNeeds : Queue := ⟨[⟨item 7 (needs := ["lean"]), .pending, 0, [], 0⟩]⟩
+def qDefer : Queue := ⟨[{ item := item 7, state := .pending, left := 0, lostOn := [1], lostAt := 0 }]⟩
 /-- The same item lost by this host a long time ago (an item enqueued long before its loss is the case the first version got wrong). -/
-private def qDeferOld : Queue := ⟨[{ item := item 7, state := .pending, left := 0, lostOn := [1], lostAt := 100 }]⟩
-private def rep1 : Report := ⟨.done [], some "abc1234"⟩
-private def repBlocked : Report := ⟨.blocked .noFinish "no typed end" [], none⟩
+def qDeferOld : Queue := ⟨[{ item := item 7, state := .pending, left := 0, lostOn := [1], lostAt := 100 }]⟩
+def rep1 : Report := ⟨.done [], some "abc1234"⟩
+def repBlocked : Report := ⟨.blocked .noFinish "no typed end" [], none⟩
 
 def scenarios : List Scenario := [
   .tick "happy-claim" cfg0 [.readings (lc₀ 0), .queue qOne, .claimWon 41 1],
@@ -66,5 +70,7 @@ def scenarios : List Scenario := [
   .run "finish-unreachable" [.workerReported rep1, .finishUnreachable, .cleaned],
   .run "blocked-report-is-finished-as-it-is" [.beat, .renewed, .workerReported repBlocked, .finished, .cleaned],
   .run "reported-at-once" [.workerReported rep1, .finished, .cleaned]]
+
+end
 
 end VbmDispatcher

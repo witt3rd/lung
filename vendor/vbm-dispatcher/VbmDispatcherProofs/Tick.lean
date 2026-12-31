@@ -1,9 +1,13 @@
-import VbmDispatcher
+module
+
+public import VbmDispatcher.Tick
 /-! # The tick's claims
 
 Every theorem says what it rules out. The witnesses at the end show each hypothesis can hold. -/
 namespace VbmDispatcher
 open Pool
+
+@[expose] public section
 
 /-- How many `endTick` actions a list holds. -/
 def ends : List TickAction → Nat
@@ -121,5 +125,7 @@ example : (Tick.run cfg₀ .reading [.readings { lc₀ 0 with cpuPressure := 900
 
 /-- The claim is for the chosen item. -/
 example : choose cfg₀.params q₀ cfg₀.me (lc₀ 0) = some 7 := by decide
+
+end
 
 end VbmDispatcher

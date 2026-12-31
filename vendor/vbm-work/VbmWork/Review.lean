@@ -1,9 +1,13 @@
+module
+
 /-! # The review words: what a reviewer returns, and what a round's review comes to
 
 A reviewer returns **typed findings**: the declaration each is about, how the reviewer rated it (`fix` or `note`) and why. Only a `fix` blocks. The verdict of a
 round is a function of the findings alone (`clean`, `notes`, `blocked`), and a reply that could not be decoded is `unreviewed`: an error, never an approval.
 Vocabulary and the decision table only: reading a reply into findings is a binding's. The proofs are in `VbmWorkProofs`. -/
 namespace VbmWork
+
+@[expose] public section
 
 inductive Severity where
   | fix
@@ -65,5 +69,7 @@ def verdict (r : Review) : Verdict :=
 def verdictOf : Except DecodeError Review → Verdict
   | .ok r => verdict r
   | .error _ => .unreviewed
+
+end
 
 end VbmWork

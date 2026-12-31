@@ -1,0 +1,21 @@
+name = "vbm-work"
+scope = "The vocabulary of work: the typed outcome of a run (four tags, fourteen kinds of block, what makes one well formed) and the review words (findings, verdicts); pure Lean specifications and proofs."
+kind = "library"
+status = "live"
+license = "Apache-2.0"
+consumers = []
+
+[links]
+docs = "lib/vbm-work/docs"
+
+[scores]
+spec_lines = 0
+proof_lines = 306
+code_lines = 197
+trusted_native_lines = 0
+unproved_escapes = 0
+trust_ledger_entries = 2
+
+[scores.provenance]
+commit = "44847ff659496f5adc4f1ecd96e7fcc9dd6b21ea"
+tool_version = "0.1.0"

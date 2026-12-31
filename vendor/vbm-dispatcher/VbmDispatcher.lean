@@ -1,5 +1,7 @@
-import VbmDispatcher.Pool
-import VbmDispatcher.Tick
-import VbmDispatcher.Run
-import VbmDispatcher.Model
-import VbmDispatcher.Vectors
+module
+
+public import VbmDispatcher.Pool
+public import VbmDispatcher.Tick
+public import VbmDispatcher.Run
+public import VbmDispatcher.Model
+public import VbmDispatcher.Vectors

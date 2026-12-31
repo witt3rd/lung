@@ -1,4 +1,6 @@
-import VbmOrchestrator.Model
+module
+
+public import VbmOrchestrator.Model
 /-! # The conformance scenarios
 
 Each is a configuration and the events a port-disciplined run raises. The machine's answers (the actions) are NOT written here: they are computed by the machine, and the
@@ -7,25 +9,30 @@ place), it makes exactly the calls the vector lists. -/
 namespace VbmOrchestrator
 open VbmWork
 
+@[expose] public section
+
 structure Scenario where
   name : String
   cfg : Config
   events : List Event
 
-private def cfg0 : Config := ⟨10, []⟩
-private def cfgR : Config := ⟨10, ["correctness"]⟩
-private def cfgRR : Config := ⟨10, ["correctness", "rules"]⟩
-private def done : Outcome := .done []
-private def fix1 : Finding := ⟨"VbmWork.verdict", .fix, "a proof is missing"⟩
-private def note1 : Finding := ⟨"VbmWork.hasFix", .note, "a name could be clearer"⟩
-private def okR (r : Review) : ReviewAnswer := .ok r
-private def noReply : ReviewAnswer := .error ⟨"no reply"⟩
-private def work (commit : String) (cost : Nat) : Event := .agentFinished done (some commit) cost
+def cfg0 : Config := ⟨10, []⟩
+def cfgR : Config := ⟨10, ["correctness"]⟩
+def cfgRR : Config := ⟨10, ["correctness", "rules"]⟩
+def done : Outcome := .done []
+def fix1 : Finding := ⟨"VbmWork.verdict", .fix, "a proof is missing"⟩
+def note1 : Finding := ⟨"VbmWork.hasFix", .note, "a name could be clearer"⟩
+def okR (r : Review) : ReviewAnswer := .ok r
+def noReply : ReviewAnswer := .error ⟨"no reply"⟩
+def work (commit : String) (cost : Nat) : Event := .agentFinished done (some commit) cost
 
 def scenarios : List Scenario := [
   ⟨"success-no-reviewers", cfg0, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .pushed (.landed "sha1"), .cleaned]⟩,
   ⟨"success-one-reviewer-clean", cfgR, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .reviewed [okR []], .pushed (.landed "sha1"), .cleaned]⟩,
   ⟨"success-two-reviewers-notes-only", cfgRR, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .reviewed [okR [note1], okR []], .pushed (.landed "sha1"), .cleaned]⟩,
+  ⟨"missing-all-reviews", cfgRR, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .reviewed [], .cleaned]⟩,
+  ⟨"missing-one-review", cfgRR, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .reviewed [okR []], .cleaned]⟩,
+  ⟨"extra-review", cfgR, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .reviewed [okR [], okR []], .cleaned]⟩,
   ⟨"success-done-with-assumptions", cfg0, [.preparedOk, .agentFinished (.doneWithAssumptions ["the base is green"] []) (some "c1") 3, .validated (.passed "r1"), .pushed (.landed "sha1"), .cleaned]⟩,
   ⟨"repair-after-red-checks", cfg0, [.preparedOk, work "c1" 3, .validated (.failed "red: 2 tests failed"), work "c2" 2, .validated (.passed "r2"), .pushed (.landed "sha2"), .cleaned]⟩,
   ⟨"repair-after-conflict", cfg0, [.preparedOk, work "c1" 3, .validated (.conflict "x.txt conflicts with main"), work "c2" 2, .validated (.passed "r2"), .pushed (.landed "sha2"), .cleaned]⟩,
@@ -54,5 +61,7 @@ def scenarios : List Scenario := [
   ⟨"base-moved-twice-then-lands", cfg0, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .pushed .baseMoved, .validated (.passed "r2"), .pushed .baseMoved, .validated (.passed "r3"), .pushed (.landed "sha3"), .cleaned]⟩,
   ⟨"base-moved-then-the-checks-fail-and-are-repaired", cfg0, [.preparedOk, work "c1" 3, .validated (.passed "r1"), .pushed .baseMoved, .validated (.failed "red on the new base"), work "c2" 2, .validated (.passed "r2"), .pushed (.landed "sha2"), .cleaned]⟩
 ]
+
+end
 
 end VbmOrchestrator

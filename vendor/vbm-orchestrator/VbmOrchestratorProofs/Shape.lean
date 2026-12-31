@@ -1,4 +1,6 @@
-import VbmOrchestratorProofs.Safety
+module
+
+public import VbmOrchestratorProofs.Safety
 /-! # Control never depends on prose (non-interference)
 
 Two things have the same TYPED SHAPE when they differ only in their texts: the same constructors, the same kinds of block, the same numbers, whatever the words of a
@@ -7,10 +9,18 @@ event sequences of the same shape therefore asks for the same actions (up to the
 namespace VbmOrchestrator
 open VbmWork
 
+@[expose] public section
+
 /-- A relation lifted over two lists of equal length. -/
 inductive Lrel {α β : Type} (R : α → β → Prop) : List α → List β → Prop
   | nil : Lrel R [] []
   | cons {a b as bs} : R a b → Lrel R as bs → Lrel R (a :: as) (b :: bs)
+
+theorem Lrel.length_eq {α β : Type} {R : α → β → Prop} {as : List α} {bs : List β}
+    (h : Lrel R as bs) : as.length = bs.length := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => exact congrArg Nat.succ ih
 
 theorem Lrel.append {α β : Type} {R : α → β → Prop} {as as' : List α} {bs bs' : List β}
     (h1 : Lrel R as bs) (h2 : Lrel R as' bs') : Lrel R (as ++ as') (bs ++ bs') := by
@@ -96,10 +106,14 @@ inductive EventRel : Event → Event → Prop
   | leaseLost : EventRel .leaseLost .leaseLost
   | deadline : EventRel .deadline .deadline
 
+end
+
 end VbmOrchestrator
 
 namespace VbmOrchestrator
 open VbmWork
+
+@[expose] public section
 
 theorem lrel_cons_iff {α β : Type} {R : α → β → Prop} {a : α} {b : β} {as : List α} {bs : List β} :
     Lrel R (a :: as) (b :: bs) ↔ R a b ∧ Lrel R as bs :=
@@ -245,14 +259,18 @@ theorem step_rel (cfg : Config) (s t : State) (e e' : Event) (hs : StateRel s t)
   subst hn
   have hp0 := hp
   cases hp <;> cases he <;>
-    (try (have h1 := any_failed_rel ‹Lrel ARel _ _›; have h2 := fixes_empty_rel ‹Lrel ARel _ _›)) <;>
+    (try (have h1 := any_failed_rel ‹Lrel ARel _ _›; have h2 := fixes_empty_rel ‹Lrel ARel _ _›; have h3 := Lrel.length_eq ‹Lrel ARel _ _›)) <;>
     simp_all [step, onPrepared, onWork, onValidated, onReviewed, onJudged, onPushed, close, ask, feedback, resumeOrFuse, blockedOut, Feedback.kind] <;>
     (repeat' split) <;> (try simp_all) <;> (try grind)
+
+end
 
 end VbmOrchestrator
 
 namespace VbmOrchestrator
 open VbmWork
+
+@[expose] public section
 
 /-- **Control never depends on prose, step by step to the end**: feed two event sequences of the same typed shape (they may differ in every text: reports, reasons,
 findings, commits, shas) into two states of the same shape, and the runs end in states of the same shape and ask for actions of the same shape. -/
@@ -280,5 +298,7 @@ example : Lrel EventRel
     [.preparedOk, .agentFinished (.done []) (some "c1") 3, .validated (.failed "red: 2 tests failed"), .judged .progressing]
     [.preparedOk, .agentFinished (.done [⟨"call-9", "a span"⟩]) (some "another commit") 3, .validated (.failed "completely different words"), .judged .progressing] := by
   repeat' constructor
+
+end
 
 end VbmOrchestrator

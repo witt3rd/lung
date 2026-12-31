@@ -1,9 +1,13 @@
-import VbmWork
+module
+
+public import VbmWork.Task
 /-! # The task: proofs
 
 The change classes are closed, each has one word and a word names at most one, a word that names none is refused (there is no default class); a task is well
 formed exactly when its four texts say something. Each conditional statement has a witness that its hypothesis can hold. -/
 namespace VbmWork
+
+@[expose] public section
 
 theorem ChangeClass.mem_all (c : ChangeClass) : c ∈ ChangeClass.all := by cases c <;> simp [ChangeClass.all]
 
@@ -49,5 +53,7 @@ theorem Task.no_done_when (t : Task) (h : t.doneWhen = "") : t.ok = false := by
 example : (Task.mk "docs-fix-1" "a-project" "fix the readme" "the readme builds" [] .docs).ok = true := by decide
 example : (Task.mk "docs-fix-1" "a-project" "" "the readme builds" [] .docs).ok = false := by decide
 example : ChangeClass.ofName "impl" = some .impl := by decide
+
+end
 
 end VbmWork

@@ -1,3 +1,5 @@
+module
+
 /-! # The typed outcome: how a run ends
 
 Every run ends in **exactly one typed outcome**, a closed sum of four: `done`, `doneWithAssumptions`, `blocked (kind, reason)`, `needsClarification (question, default)`.
@@ -7,6 +9,8 @@ This module is the vocabulary only: the alphabet (four tags, nineteen kinds, one
 well formed. Nothing here reads or writes any wire format (that is a binding's), and nothing decides what a run does next. The proofs are in `VbmWorkProofs`.
 The words are the words an existing journal already holds; they are kept exactly, and a change to one is a change to that journal. -/
 namespace VbmWork
+
+@[expose] public section
 
 /-- The four ways a run ends. -/
 inductive Tag where
@@ -84,5 +88,7 @@ def Outcome.ok : Outcome → Bool
   | .doneWithAssumptions as cs => !as.isEmpty && as.all fullOk && citationsOk cs
   | .blocked _ r cs => fullOk r && citationsOk cs
   | .needsClarification q d cs => fullOk q && fullOk d && citationsOk cs
+
+end
 
 end VbmWork

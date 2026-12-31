@@ -1,9 +1,13 @@
-import VbmWork
+module
+
+public import VbmWork.Review
 /-! # The review words: proofs
 
 A review has a `fix` exactly when one of its findings is a `fix`; the verdict is `blocked` exactly then, `notes` for findings none of which is a `fix`, `clean` for none;
 a reply that could not be decoded is `unreviewed`, which no review has and which is never an approval. Each conditional statement has a witness that its hypothesis can hold. -/
 namespace VbmWork
+
+@[expose] public section
 
 /-- **Names and severities are one to one**: a name is read back as the severity that spells it. -/
 theorem Severity.ofName?_name (s : Severity) : Severity.ofName? s.name = some s := by cases s <;> rfl
@@ -106,5 +110,7 @@ example : verdict ([] : Review) = .clean := by decide
 example : (∀ f ∈ ([⟨"x", .note, "y"⟩] : Review), f.severity ≠ .fix) := by decide
 example : ([⟨"x", .note, "y"⟩] : Review) ≠ [] := by decide
 example : verdictOf (.error ⟨"not json"⟩) = .unreviewed := rfl
+
+end
 
 end VbmWork

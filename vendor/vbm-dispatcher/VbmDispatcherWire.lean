@@ -1,11 +1,15 @@
-import Lean.Data.Json
-import VbmDispatcher
+module
+
+public import Lean.Data.Json
+public import VbmDispatcher
 /-! # The wire: JSON for the machines' data, both ways
 
 A BINDING, not the specification: it only moves the machines' data to and from JSON (the conformance vectors, and an interpreter's own records), and it decides nothing. A word that names nothing is an error, never a default. The conformance vectors are
 its test: every event and action of every vector decodes and encodes back to exactly the line it came from (`vbm-dispatcher-vectors --roundtrip`). -/
 namespace VbmDispatcher.Wire
 open Lean VbmWork Pool
+
+@[expose] public section
 
 def arr (xs : List Json) : Json := Json.arr xs.toArray
 
@@ -221,5 +225,7 @@ def Vector.toJson : Vector → Json
   | .run name start steps final =>
     Json.mkObj [("name", name), ("machine", "run"), ("start", arr (start.map runActionJ)),
       ("steps", arr (steps.map fun (e, as) => Json.mkObj [("event", runEventJ e), ("asks", arr (as.map runActionJ))])), ("final", final)]
+
+end
 
 end VbmDispatcher.Wire

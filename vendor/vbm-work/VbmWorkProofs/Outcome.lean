@@ -1,10 +1,14 @@
-import VbmWork
+module
+
+public import VbmWork.Outcome
 /-! # The typed outcome: proofs
 
 The alphabet is closed (every tag and kind is in its list), each has one word and a word names at most one (`ofName_name`, `name_injective`), a word that names
 none is refused (`ofName_eq_none`: there is no default), the model may claim exactly six of the nineteen kinds, and an outcome is well formed exactly when its text
 says something. Each conditional statement has a witness that its hypothesis can hold. -/
 namespace VbmWork
+
+@[expose] public section
 
 theorem Tag.mem_all (t : Tag) : t ∈ Tag.all := by cases t <;> simp [Tag.all]
 
@@ -107,5 +111,7 @@ example : (Outcome.needsClarification "which file?" "the first" []).ok = true :=
 example : (Outcome.done [⟨"", "x"⟩]).ok = false := by decide   -- a citation that names no call
 example : Kind.byModel .redBase = true := rfl
 example : Kind.byModel .budget = false := rfl
+
+end
 
 end VbmWork

@@ -1,10 +1,14 @@
-import VbmOrchestratorProofs.Safety
+module
+
+public import VbmOrchestratorProofs.Safety
 /-! # Witnesses: concrete runs
 
 Each is a whole run, computed. They show that the hypotheses of the theorems can hold (a full success, a repair the Judge allows, a task the Judge stops, the money
 ceiling, an unreachable reviewer, a lost lease), and they are the first conformance scenarios. -/
 namespace VbmOrchestrator
 open VbmWork
+
+@[expose] public section
 
 def noReviewers : Config := ⟨10, []⟩
 def oneReviewer : Config := ⟨10, ["correctness"]⟩
@@ -55,5 +59,7 @@ example : run noReviewers start.1 [.preparedOk, .leaseLost, .cleaned] =
 example : (run noReviewers start.1
     [.preparedOk, .agentFinished (.done []) (some "c1") 3, .validated (.passed "r1"), .pushed .baseMoved]).2 =
     [.runAgent 1 .first, .validate "c1", .push "r1", .validate "c1"] := by decide
+
+end
 
 end VbmOrchestrator

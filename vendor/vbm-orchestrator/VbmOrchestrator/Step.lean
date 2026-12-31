@@ -1,10 +1,14 @@
-import VbmOrchestrator.Data
+module
+
+public import VbmOrchestrator.Data
 /-! # The machine
 
 `step cfg s e` is total and pure: the next state and the actions it asks for. An event that does not fit the phase changes nothing and asks for nothing. Every
 way a task ends goes through `closing` (which asks for `cleanup` exactly once) and then `closed` (which reports, once, unless the run was abandoned). -/
 namespace VbmOrchestrator
 open VbmWork
+
+@[expose] public section
 
 /-- A block the machine itself authors: a harness kind and the words that say why, no citations. -/
 def blockedOut (k : Kind) (reason : String) : Outcome := .blocked k reason []
@@ -57,9 +61,11 @@ def onValidated (cfg : Config) (s : State) (r : Nat) (d : Delivery) (v : Validat
   | .refused w, _ => close s (some (blockedOut .runFailed (orElse w "the lander refused the change")))
   | .unavailable why, _ => close s (some (blockedOut .runFailed (orElse why "the lander could not validate")))
 
-/-- Every reviewer answered. -/
+/-- One answer per configured slot (decision 0001, obligation 4). Refuse a
+partial or overfull batch before acting on findings. Slot identity and the
+review subject must be checked by the port before emitting this event. -/
 def onReviewed (cfg : Config) (s : State) (r : Nat) (d : Delivery) (c : String) (answers : List ReviewAnswer) : State × List Action :=
-  match answers.any answerFailed, answers.flatMap answerFixes with
+  match answers.any answerFailed || answers.length != cfg.reviewers.length, answers.flatMap answerFixes with
   | true, _ => close s (some (blockedOut .unableToReview "a reviewer could not be reached or its reply did not decode"))
   | false, [] => ({ s with phase := .pushing r d c }, [.push c])
   | false, fixes => feedback cfg s r (.findings fixes)
@@ -106,5 +112,7 @@ def run (cfg : Config) : State → List Event → State × List Action
       let r := step cfg s e
       let t := run cfg r.1 es
       (t.1, r.2 ++ t.2)
+
+end
 
 end VbmOrchestrator

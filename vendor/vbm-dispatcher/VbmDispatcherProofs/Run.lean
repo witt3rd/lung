@@ -1,8 +1,12 @@
-import VbmDispatcher
+module
+
+public import VbmDispatcher.Run
 /-! # The run's claims
 
 Every theorem says what it rules out. The witnesses at the end show each hypothesis can hold. -/
 namespace VbmDispatcher
+
+@[expose] public section
 
 def finishes : List RunAction → Nat
   | [] => 0
@@ -125,5 +129,7 @@ example : Run.run .running [.workerGone, .cleaned] = (.closed, [.cleanup]) := by
 
 /-- A late beat after the run ended renews nothing. -/
 example : Run.step .closed .beat = (.closed, []) := by decide
+
+end
 
 end VbmDispatcher

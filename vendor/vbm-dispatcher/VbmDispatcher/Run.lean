@@ -1,4 +1,6 @@
-import VbmWork
+module
+
+public import VbmWork
 /-! # VbmDispatcher.Run: one claimed item, supervised, as a pure machine
 
 After a host wins a claim, a worker runs the item while this machine supervises it: the lease is renewed at every beat, the worker's typed report becomes the item's one finish, and the run is cleaned up exactly once whatever ended it.
@@ -7,6 +9,8 @@ After a host wins a claim, a worker runs the item while this machine supervises 
 **A refused renewal means another host owns the item**: the worker is stopped, nothing is finished, nothing is reported. The same holds for the run's own deadline (a worker that never reports). **A worker that exits with no report** is not
 finished either: the item's lease lapses and the queue offers it again. **A finish whose reply is lost, refused or unreachable** ends the run all the same; the store's finish is idempotent, and the work stays on its branch. -/
 namespace VbmDispatcher
+
+@[expose] public section
 
 /-- What the worker reports once: its typed outcome and the commit the lander pushed, when it did. -/
 structure Report where
@@ -72,5 +76,7 @@ def Run.run : RunPhase → List RunEvent → RunPhase × List RunAction
     let r := Run.step s e
     let t := Run.run r.1 es
     (t.1, r.2 ++ t.2)
+
+end
 
 end VbmDispatcher

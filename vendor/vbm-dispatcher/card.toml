@@ -1,0 +1,21 @@
+name = "vbm-dispatcher"
+scope = "A work dispatcher as pure Lean: a leased queue's guard and chooser with the store's port laws, and the two machines that drive one host: the tick (read the host, choose, claim) and the run of one claimed item (renew the lease, finish once, clean up once); proofs and language-neutral conformance vectors."
+kind = "library"
+status = "live"
+license = "Apache-2.0"
+consumers = []
+
+[links]
+docs = "lib/vbm-dispatcher/docs"
+
+[scores]
+spec_lines = 0
+proof_lines = 311
+code_lines = 1379
+trusted_native_lines = 0
+unproved_escapes = 0
+trust_ledger_entries = 2
+
+[scores.provenance]
+commit = "b4ae78bab0e4da0e06f9ecd6ca244be62a19932c"
+tool_version = "0.1.0"

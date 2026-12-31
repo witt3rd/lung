@@ -1,9 +1,13 @@
-import VbmOrchestratorProofs.Run
+module
+
+public import VbmOrchestratorProofs.Run
 /-! # The reference model: proofs
 
 The model is the machine under the port discipline and adds nothing: what it computes is what `run` computes. And every conformance scenario obeys the discipline, so a vector is
 a run a correct interpreter can meet. -/
 namespace VbmOrchestrator
+
+@[expose] public section
 
 /-- **The model computes exactly what the machine does**: when `drive` accepts a sequence of events, the state it ends in and the actions of its steps, in order, are `run`'s. -/
 theorem drive_run (cfg : Config) (es : List Event) :
@@ -39,5 +43,7 @@ theorem drive_run (cfg : Config) (es : List Event) :
 correct interpreter can meet. -/
 theorem scenarios_obey_the_discipline : scenarios.all (fun sc => (runModel sc.cfg sc.events).toBool) = true := by
   decide
+
+end
 
 end VbmOrchestrator

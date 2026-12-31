@@ -1,10 +1,14 @@
-import VbmOrchestratorProofs.Machine
+module
+
+public import VbmOrchestratorProofs.Machine
 /-! # The machine: facts about a whole run
 
 `run cfg s es` feeds the events in order. From the step-level lemmas: a task reports at most once and cleans up exactly once, and the worker runs at most `fuse`
 times (the money, not a count of rounds, is what ends it). -/
 namespace VbmOrchestrator
 open VbmWork
+
+@[expose] public section
 
 def Action.isReport : Action → Bool
   | .report _ _ => true
@@ -144,5 +148,7 @@ theorem cleanups_exact (cfg : Config) (es : List Event) :
         · have := (step_cleanups cfg s e).1; omega
       have := ih (step cfg s e).1 hs'' hfin
       omega
+
+end
 
 end VbmOrchestrator

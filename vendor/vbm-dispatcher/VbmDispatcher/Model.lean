@@ -1,10 +1,14 @@
-import VbmDispatcher.Tick
-import VbmDispatcher.Run
+module
+
+public import VbmDispatcher.Tick
+public import VbmDispatcher.Run
 /-! # The reference models
 
 Each machine driven under the PORT DISCIPLINE, which is what an interpreter must keep: every action asks one port and the event that follows answers it; only the world's own events (a beat, the worker's report or exit, the run's deadline) arrive unasked.
 `driveTick` and `driveRun` refuse a sequence that breaks the discipline (an event that answers nothing pending) or a world event the machine would silently ignore: a scenario that passes is one a correct interpreter can meet. -/
 namespace VbmDispatcher
+
+@[expose] public section
 
 /-- One step of a run of a machine: the event, and what the machine asked for in answer. -/
 structure Step (E A : Type) where
@@ -60,5 +64,7 @@ def driveRun : RunPhase → List RunAction → List RunEvent → Except String (
 
 def runRun (events : List RunEvent) : Except String (List (Step RunEvent RunAction) × RunPhase) :=
   driveRun Run.start.1 Run.start.2 events
+
+end
 
 end VbmDispatcher

@@ -1,4 +1,6 @@
-import VbmOrchestrator.Step
+module
+
+public import VbmOrchestrator.Step
 /-! # The reference model
 
 The machine driven under the PORT DISCIPLINE, which is what an interpreter must keep: every action asks one port, and the event that follows answers it (a task is prepared, the
@@ -6,6 +8,8 @@ worker finishes, the lander validates, the reviewers answer, the Judge answers, 
 deadline, arrive without having been asked for. `drive` refuses a sequence of events that breaks the discipline (an event that answers nothing pending) or that the machine would
 silently ignore: a scenario that passes is one a correct interpreter can meet. The conformance vectors (`VbmOrchestrator.Vectors`) are such scenarios. -/
 namespace VbmOrchestrator
+
+@[expose] public section
 
 /-- An event the world raises on its own, not in answer to an action. -/
 def Event.external : Event → Bool
@@ -47,5 +51,7 @@ def drive (cfg : Config) : State → List Action → List Event → Except Strin
 /-- A run of the model from the start: the actions the machine asks before its first event are `prepare`. -/
 def runModel (cfg : Config) (events : List Event) : Except String (List Step × State) :=
   drive cfg start.1 start.2 events
+
+end
 
 end VbmOrchestrator

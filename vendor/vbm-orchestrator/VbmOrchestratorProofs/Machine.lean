@@ -1,10 +1,14 @@
-import VbmOrchestrator
+module
+
+public import VbmOrchestrator
 /-! # The machine: step-level proofs
 
 What each action can come from, stated of one step (`step cfg s e = (s', acts)`). The run-level facts (exactly one report, cleanup exactly once, the bound from the
 fuse) follow from these. -/
 namespace VbmOrchestrator
 open VbmWork
+
+@[expose] public section
 
 /-- Has the task finished (closing or closed)? -/
 def Phase.finished : Phase → Bool
@@ -60,13 +64,14 @@ theorem entering_closing_cleans (cfg : Config) (s s' : State) (e : Event) (acts 
     (hs : step cfg s e = (s', acts)) (hf : s.phase.finished = false) (h : s'.phase.isClosing = true) : acts = [.cleanup] := by
   step_cases hs
 
-/-- **A push is asked for only after the lander validated the commit, and the reviewers cleared it**: either there are no reviewers and the validation just passed, or
-every reviewer answered, none could not be decoded, and none found a `fix`. -/
+/-- A push follows validation with no configured reviewers, or a review event
+with exactly the configured number of decoded answers and no `fix`.
+This local transition theorem does not authenticate the event's producers. -/
 theorem push_origin (cfg : Config) (s s' : State) (e : Event) (acts : List Action) (c : String)
     (hs : step cfg s e = (s', acts)) (h : Action.push c ∈ acts) :
     (∃ r d, s.phase = .validating r d ∧ e = .validated (.passed c) ∧ cfg.reviewers = []) ∨
     (∃ r d answers, s.phase = .reviewing r d c ∧ e = .reviewed answers ∧
-        answers.any answerFailed = false ∧ answers.flatMap answerFixes = []) := by
+        answers.length = cfg.reviewers.length ∧ answers.any answerFailed = false ∧ answers.flatMap answerFixes = []) := by
   step_cases hs
 
 /-- **The worker's first run is round 1**, asked for only by a preparation that succeeded, while the money is below the fuse. -/
@@ -107,5 +112,18 @@ theorem unreviewed_closes (cfg : Config) (s : State) (r : Nat) (d : Delivery) (c
     step cfg s (.reviewed answers) =
       ({ s with phase := .closing (some (blockedOut .unableToReview "a reviewer could not be reached or its reply did not decode")) none }, [.cleanup]) := by
   simp [step, hp, hf, onReviewed, close]
+
+/-- Omission is not an empty findings list. An extra response is also a
+protocol failure, even when one of the responses requests a repair. -/
+theorem incomplete_closes (cfg : Config) (r : Nat) (d : Delivery) (c : String) (spent : Nat)
+    (answers : List ReviewAnswer) (h : answers.length ≠ cfg.reviewers.length) :
+    step cfg ⟨.reviewing r d c, spent⟩ (.reviewed answers) =
+      (⟨.closing (some (blockedOut .unableToReview "a reviewer could not be reached or its reply did not decode")) none, spent⟩,
+       [.cleanup]) := by
+  simp [step, onReviewed, bne_iff_ne.mpr h, close]
+
+example : ([.ok []] : List ReviewAnswer).length ≠ (["a", "b"] : List String).length := by decide
+
+end
 
 end VbmOrchestrator

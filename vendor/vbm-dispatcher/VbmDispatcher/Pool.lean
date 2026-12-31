@@ -1,4 +1,6 @@
-import VbmWork
+module
+
+public import VbmWork
 /-! # VbmDispatcher.Pool: a leased work queue as ROWS and PORT LAWS, and the per-host claim step `choose`.
 Specification: any leased queue that meets the port's laws implements the store, and the dispatcher's machines (`VbmDispatcher.Tick`, `VbmDispatcher.Run`) are handlers of `choose`. Total functions.
 
@@ -10,6 +12,9 @@ sent once, a live claim excludes every other host, a takeover after expiry raise
 idempotent on retry, a finished id is never sendable again, delay hides, exhaustion is derived. A log with a version compare-and-swap is gone: leases do not fit a log (a renewal every 30 s is event noise).
 Serialisation keys are SOFT: `choose` skips an item whose key is held in its snapshot; two hosts claiming in one instant may both run (a typed conflict at the lander), so no invariant here claims otherwise. -/
 namespace VbmDispatcher.Pool
+
+@[expose] public section
+
 abbrev ItemId := Nat
 abbrev HostId := Nat
 abbrev Key    := String   -- a serialisation key: "file:spec/Wake.lean", "chain:approval-17", "lander:main"
@@ -859,5 +864,7 @@ example :
      (s.claim 5 1 20 5).bind fun (s, _) =>
      (match s.claim 10 1 30 5 with | none => some ((s.live 1).map (fun (r : Row) => r.exhausted 10)) | some _ => none))
     = some (some true) := by decide
+
+end
 
 end VbmDispatcher.Pool

@@ -1,5 +1,7 @@
-import Lean.Data.Json
-import VbmOrchestrator
+module
+
+public import Lean.Data.Json
+public import VbmOrchestrator
 /-! # The wire: JSON for the machine's data, both ways
 
 A BINDING, not the specification: it only moves the machine's data to and from JSON (the conformance vectors, and an interpreter's own records), and it decides nothing. Words are those of
@@ -7,6 +9,8 @@ A BINDING, not the specification: it only moves the machine's data to and from J
 encodes back to exactly the line it came from (`vbm-orchestrator-vectors --roundtrip`). -/
 namespace VbmOrchestrator.Wire
 open Lean VbmWork
+
+@[expose] public section
 
 def arr (xs : List Json) : Json := Json.arr xs.toArray
 def optS : Option String → Json | some s => Json.str s | none => Json.null
@@ -185,5 +189,7 @@ def vectorOf (j : Json) : Except String Vector := do
 def Vector.toJson (v : Vector) : Json :=
   Json.mkObj [("name", v.name), ("config", configJ v.cfg), ("start", arr (v.start.map actionJ)),
     ("steps", arr (v.steps.map fun (e, as) => Json.mkObj [("event", eventJ e), ("asks", arr (as.map actionJ))])), ("final", v.final)]
+
+end
 
 end VbmOrchestrator.Wire
