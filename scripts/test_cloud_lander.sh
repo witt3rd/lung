@@ -470,10 +470,20 @@ council_run() {
   if [[ -n ${3:-} ]]; then
     policy=$(jq -c --arg selector "$3" '. + {selector:$selector,roles:["interface","lean4-spec-auditor"],required:[]}' <<<"$policy")
   fi
-  run_orch "$1" LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/accept" \
+  local -a acceptance=()
+  if [[ $1 != reviewed ]];then acceptance=(LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/accept");fi
+  run_orch "$1" LUNG_LAND_REPO= LUNG_COUNCIL_DELIVERY=delivery "${acceptance[@]}" \
     LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" \
     TEST_LEAN=1 LUNG_REVIEW_COUNCIL="$policy"
 }
+# Independent acceptance and specialist review are cumulative. An explicit
+# assessment request cannot be erased by supplying a council delivery.
+write_spec incomplete
+rc=0
+run_orch incomplete LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR= \
+  LUNG_COUNCIL_DELIVERY=delivery LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" \
+  LUNG_REVIEW_COUNCIL="$(jq -nc --arg cmd "$T/bin/review" '{command:$cmd,revision:"accepted",author:"coder",roles:["lean4-spec-auditor"]}')" || rc=$?
+[ "$rc" = 2 ] && [ ! -e "$T/scratch/incomplete/trace.jsonl" ] && ran_case || fail 'council replaced required acceptance'
 council_run missing "$T/bin/not-installed" || fail 'missing council did not report'
 jq -e '.outcome.kind=="unableToReview" and .landed==null' "$T/out" >/dev/null &&
   [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ran_case || fail 'missing reviewer allowed publication'

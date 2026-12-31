@@ -34,6 +34,7 @@ where session_user::text='h_'||l.host and q.vt>clock_timestamp() and q.read_ct=1
  and p.terms->>'kind' in ('impl','salvage') and p.terms->>'project'=p.slug
  and p.terms->>'review_revision'=p.council->>'revision'
  and p.terms->>'deliverable_id'=i.deliverable_id and n.status='active'
+ and i.status in ('queued','claimed') and q.message->'retries'='0'::jsonb
  and p.terms->>'criterion_revision'=n.criterion_revision::text
  and q.message->>'criterion_revision'=n.criterion_revision::text
  and q.message->>'project_id'=p.project_id::text and q.message->>'project'=p.slug

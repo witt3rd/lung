@@ -23,6 +23,7 @@ import LungSpec.Spend
 import LungSpec.WorkerFunding
 import LungSpec.WorkerReservation
 import LungSpec.WorkerPolicy
+import LungSpec.WorkerCouncil
 import LungSpec.RegisterView
 import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
@@ -303,6 +304,20 @@ def run (c : Ctx) : IO UInt32 := do
   -- Recovery is observation only, before checkout, routing or funding. An
   -- old grant with no publication evidence cannot authorize another attempt.
   let deliveryId := InlineAcceptance.delivery c.claim project c.id
+  let council ← if reportOnly || PlanWaveSubmit.isPlanWaveTaskKind (WorkSteps.strKey c.item "task_kind") then
+      pure none
+    else if c.profPath.isEmpty then IO.getEnv "LUNG_REVIEW_COUNCIL"
+    else do
+      let row ← match ← Lung.PoolQueue.connFromProfile c.profPath with
+        | .error _ => pure none
+        | .ok db => pure (← Lung.PoolQueue.run db WorkerCouncil.query [("project",project),("item",c.id)]).toOption
+      match WorkerCouncil.enrollment c.item deliveryId row (← IO.getEnv "LUNG_COUNCIL_SELECTOR")
+          (← IO.getEnv "LUNG_COUNCIL_REVIEWER") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER") with
+      | .absent => IO.getEnv "LUNG_REVIEW_COUNCIL"
+      | .required policy => pure (some policy)
+      | .refused =>
+        say c "council: no matching project policy, delivery or review grant"
+        return ← endWith c made (WorkEnd.endNoAccess c.item)
   let mut pending := none
   if c.profPath.isEmpty && !reportOnly && (c.claim.getObjValAs? Nat "gen").toOption != some 1 then
     let prior ← match deliveryId, ← Lung.PoolQueue.connFromEnvOnly with
@@ -518,7 +533,8 @@ def run (c : Ctx) : IO UInt32 := do
       pure (rc, (WorkSteps.textReport rc base entries.toList).compress, err)
     else
       sh "timeout" (WorkSteps.orchestrateArgs scratch owall).toArray none (penv ++ lenv ++
-        #[("LUNG_ACCEPTANCE_REQUEST", acceptance), ("LUNG_GIT_DELIVERY", if c.profPath.isEmpty then deliveryId else none)])
+        #[("LUNG_ACCEPTANCE_REQUEST", acceptance), ("LUNG_GIT_DELIVERY", if c.profPath.isEmpty then deliveryId else none),
+          ("LUNG_REVIEW_COUNCIL", council), ("LUNG_COUNCIL_DELIVERY", if council.isSome then deliveryId else none)])
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch-report.json") out
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch.err") err
     let mut report := WorkRun.reportOf out

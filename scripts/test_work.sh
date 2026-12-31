@@ -23,6 +23,13 @@ case "$q" in
     jq -nc --slurpfile c "$LUNG_CLAIM_FROM" --rawfile patch "$PRIOR_PATCH" '{body:$c[0].body,source:"fuse1",project:"proj",base:"old",choice:"salvage_and_split",spent:15,fuse:15,patch:$patch}';;
   *lung_worker.delivery_policy*)
     jq -c '{delivery:{project:.body.project,task:.claimed,message:.msg,generation:.gen},body:.body,project_requirement:"exempt",task_requirement:"exempt"} | if env.SUBSTITUTE_BODY then .body.intent="substitute" else . end' "$LUNG_CLAIM_FROM"; exit $? ;;
+  *review_council*)
+    case ${TEST_COUNCIL:-} in
+      unavailable) exit 2;;
+      missing) exit 0;;
+      required) jq -c '{delivery:{project:.body.project,task:.claimed,message:.msg,generation:.gen},body:.body,policy:{revision:"p",roles:["audit"],required:["audit"]},author:"writer"}' "$LUNG_CLAIM_FROM";;
+      *) echo unconfigured;;
+    esac; exit 0;;
   *lung.acceptance_dispatch*)
     [ -z "${POLICY_DOWN:-}" ] || exit 2
     printf '%s\n' "${POLICY_ROWS-exempt:exempt}"; exit 0 ;;
@@ -62,7 +69,7 @@ case "$q" in
 esac
 PSQL
 printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
-printf '#!/bin/sh\nif [ -n "$RECORD_GATE" ]; then echo "$LUNG_ACCEPTANCE_REQUEST" > "$RECORD_GATE"; fi\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$ORCH_FUSE" ]; then wd=$(jq -r .workdir "$1"); echo "partial salvage work" > "$wd/salvage.txt"; fuse=$(jq -r .fuse "$1"); echo "{\\"outcome\\":{\\"outcome\\":\\"blocked\\",\\"kind\\":\\"fuse\\",\\"reason\\":\\"the task reached its money ceiling\\",\\"citations\\":[]},\\"landed\\":null,\\"calls\\":2,\\"promptTokens\\":100,\\"cachedTokens\\":0,\\"spent\\":$fuse,\\"rounds\\":1}"; exit 0; fi\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
+printf '#!/bin/sh\nif [ -n "$RECORD_GATE" ]; then echo "$LUNG_ACCEPTANCE_REQUEST" > "$RECORD_GATE"; fi\nif [ -n "$RECORD_COUNCIL" ]; then printf "%%s\\n" "$LUNG_REVIEW_COUNCIL" "$LUNG_COUNCIL_DELIVERY" > "$RECORD_COUNCIL"; fi\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$ORCH_FUSE" ]; then wd=$(jq -r .workdir "$1"); echo "partial salvage work" > "$wd/salvage.txt"; fuse=$(jq -r .fuse "$1"); echo "{\\"outcome\\":{\\"outcome\\":\\"blocked\\",\\"kind\\":\\"fuse\\",\\"reason\\":\\"the task reached its money ceiling\\",\\"citations\\":[]},\\"landed\\":null,\\"calls\\":2,\\"promptTokens\\":100,\\"cachedTokens\\":0,\\"spent\\":$fuse,\\"rounds\\":1}"; exit 0; fi\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
 chmod +x "$T/bin/doppler" "$T/bin/psql" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
 jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" --arg oauth "$T/oauth" \
   '{id:"t1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
@@ -116,6 +123,19 @@ S="$T/kept/item1/orch-spec.json"
 claim gated proj everyday high
 work gated POLICY_ROWS=exempt:required RECORD_GATE="$T/gate.json" LUNG_ACCEPTANCE_ASSESSOR="$T/assessor" LUNG_ACCEPTANCE_LANDER="$T/assessor" &&
   jq -e '. == {project:"proj",task:"gated",message:1,generation:1}' "$T/gate.json" >/dev/null && ran_case || fail 'required gate lost at worker boundary'
+# An exemption from beneficiary assessment is not an exemption from specialist review.
+for mode in missing unavailable required; do
+  claim "refuse-$mode" proj
+  work "refuse-$mode" TEST_COUNCIL="$mode" && [ ! -e "$T/kept/refuse-$mode/orch-spec.json" ] &&
+    jq -e '.outcome.kind=="runFailed"' "$T/report.refuse-$mode.json" >/dev/null && ran_case || fail 'incomplete council reached author'
+done
+for kind in required exempt; do
+  id="bound-$kind";claim "$id" proj everyday high
+  work "$id" TEST_COUNCIL=required POLICY_ROWS="exempt:$kind" RECORD_GATE="$T/check-$kind" RECORD_COUNCIL="$T/review-$kind" \
+    LUNG_COUNCIL_SELECTOR=/select LUNG_COUNCIL_REVIEWER=/review LUNG_ACCEPTANCE_ASSESSOR="$T/assessor" LUNG_ACCEPTANCE_LANDER="$T/assessor" &&
+    jq -se --arg id "$id" '.[0]=={author:"writer",command:"/review",selector:"/select",required:["audit"],roles:["audit"],revision:"p"} and .[1]=={project:"proj",task:$id,message:1,generation:1}' "$T/review-$kind" >/dev/null && ran_case || fail 'project council lost'
+done
+[ -z "$(<"$T/check-exempt")" ] && jq -e '.task=="bound-required"' "$T/check-required" >/dev/null && ran_case || fail 'council changed acceptance requirement'
 # the branch is the first free name
 ( cd "$T/clone" && git branch agent/item2 origin/main )
 claim item2 proj; work item2 && ran_case || fail "a taken branch: lung-work failed"

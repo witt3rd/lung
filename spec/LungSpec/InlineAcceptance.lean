@@ -68,26 +68,33 @@ def finish (c : Candidate) : Answer → Option Candidate × Event
   | .rejected => (none, .validated (.failed "independent acceptance rejected the candidate"))
   | .unavailable => (none, .validated (.unavailable "independent acceptance unavailable"))
 
-def publishArgs (g : Gate) (approved : Option Candidate) (sha : String) : Option (Array String) := do
+def exactArgs (lander : String) (approved : Option Candidate) (sha : String) : Option (Array String) := do
   let c ← approved
   guard (sha == c.commit)
-  return #[g.lander, "--expected-base", c.base]
+  return #[lander, "--expected-base", c.base]
+
+abbrev publishArgs (g : Gate) := exactArgs g.lander
 
 /-- The authorized command uses the validated base and only the assessed commit. -/
 theorem publish_iff (g : Gate) (c : Candidate) (v : Answer) (sha : String) :
     (publishArgs g (finish c v).1 sha).isSome = true ↔ v = .passed ∧ sha = c.commit := by
-  cases v <;> simp [publishArgs, finish, guard] <;> split <;> simp_all
+  cases v <;> simp [publishArgs, exactArgs, finish, guard] <;> split <;> simp_all
 
 theorem restart_blocks (g : Gate) (sha : String) : publishArgs g none sha = none := rfl
 
 /-- No grant survives another validation, a failed check, or a push attempt. -/
 def validate {m : Type → Type} [Monad m] (save : Option Candidate → m Unit)
-    (run : m IO.Process.Output) (assess : Candidate → m Answer) : m Event := do
+    (run : m IO.Process.Output) (assess : Option (Candidate → m Answer)) : m Event := do
   save none
   let out ← run
   match candidate out with
   | some c =>
-    let (grant, event) := finish c (← assess c)
+    -- An explicit acceptance exemption still needs the exact validated
+    -- candidate for council review. No assessor verdict is manufactured.
+    let some evaluate := assess | do
+      save (some c)
+      return .validated (.passed c.commit)
+    let (grant, event) := finish c (← evaluate c)
     save grant
     return event
   | none =>
@@ -99,9 +106,9 @@ def validate {m : Type → Type} [Monad m] (save : Option Candidate → m Unit)
       | _ => return .validated (.unavailable "validation did not yield an exact candidate")
     | .error _ => return .validated (.unavailable "validation unavailable")
 
-def push {m : Type → Type} [Monad m] (g : Gate) (takeGrant : m (Option Candidate))
+def push {m : Type → Type} [Monad m] (lander : String) (takeGrant : m (Option Candidate))
     (sha : String) (send : Array String → m Event) : m Event := do
-  let some cmd := publishArgs g (← takeGrant) sha
+  let some cmd := exactArgs lander (← takeGrant) sha
     | return .pushed (.refused "no matching acceptance")
   send cmd
 

@@ -9,6 +9,7 @@ import Lung.OrchestrateJudge
 import Lung.Jnl
 import LungSpec.OrchestrateMainRead
 import LungSpec.InlineAcceptance
+import LungSpec.WorkerCouncil
 import LungSpec.JudgeReport
 import LungSpec.OrchJudge
 /-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
@@ -52,11 +53,11 @@ open LungSpec.InlineAcceptance
 
 /-- Only the supervisor's launcher and assessor may handle required validation.
 Neither subprocess inherits the supervisor environment. -/
-private def assess (g : Gate) (grant : IO.Ref (Option (Candidate × String))) (dir sha : String) : IO Event := do
+private def assess (g : LungSpec.WorkerCouncil.Exact) (grant : IO.Ref (Option (Candidate × String))) (dir sha : String) : IO Event := do
   try
     validate (fun a => grant.set (a.map (·, dir))) (IO.Process.output {
-      cmd := "/usr/bin/env", cwd := some dir, args := #["-i", g.lander, "--validate", sha] }) fun c => do
-        return answer (← IO.Process.output (assessArgs g c dir))
+      cmd := "/usr/bin/env", cwd := some dir, args := #["-i", g.lander, "--validate", sha] }) (g.assessment.map fun a c => do
+        return answer (← IO.Process.output (assessArgs a c dir)))
   catch _ => return .validated (.unavailable "independent validation unavailable")
 
 /-- Trusted external review port. No ambient credentials, candidate cwd or
@@ -71,9 +72,11 @@ private def review (command dir : String) (r : Json) : IO IO.Process.Output := d
 An incomplete supervisor request refuses to start, never falls back. -/
 def main (args : List String) : IO UInt32 := do
   let request ← IO.getEnv "LUNG_ACCEPTANCE_REQUEST"
-  let gate := gateOf request (← IO.getEnv "LUNG_ACCEPTANCE_ASSESSOR") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER")
-  if request.isSome && gate.isNone then return 2
+  let reviewDelivery ← IO.getEnv "LUNG_COUNCIL_DELIVERY"
   let council ← IO.getEnv "LUNG_REVIEW_COUNCIL"
+  let gate := LungSpec.WorkerCouncil.exactRoute request reviewDelivery
+    (← IO.getEnv "LUNG_ACCEPTANCE_ASSESSOR") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER") council
+  if (request.isSome || reviewDelivery.isSome || council.isSome) && gate.isNone then return 2
   let grant ← IO.mkRef (none : Option (Candidate × String))
   let check := fun (dir sha : String) (ordinary : IO Event) =>
     match gate with
@@ -89,7 +92,7 @@ def main (args : List String) : IO UInt32 := do
       (pure (.pushed (.refused "publication intent not confirmed")))
     match gate with
     | none => issue cmd
-    | some g => push g ((·.map Prod.fst) <$> grant.swap none) sha issue
+    | some g => push g.lander ((·.map Prod.fst) <$> grant.swap none) sha issue
   LungSpec.OrchestrateMainRead.ioMain
     Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
     Lung.OrchestrateTaskAgent.runPort
@@ -99,6 +102,6 @@ def main (args : List String) : IO UInt32 := do
     (fun dir sha cmd => publish sha cmd fun command => Lung.OrchestrateLander.pushPort dir sha command)
     Lung.appendDurable
     Lung.Jnl.fileLog @Lung.Jnl.Journal.open
-    (LungSpec.OrchestrateMainRead.withCouncil council (gate.map (·.delivery)) grant.get review Lung.Orchestrate.run) args
+    (LungSpec.OrchestrateMainRead.withCouncil (gate.bind (·.council)) (gate.map (·.delivery)) grant.get review Lung.Orchestrate.run) args
 
 end Lung.OrchestrateMain
