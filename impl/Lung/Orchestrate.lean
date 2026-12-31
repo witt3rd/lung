@@ -15,7 +15,7 @@ open VbmOrchestrator VbmWork
 abbrev Ports := LungSpec.OrchestrateDrive.PortsM IO
 
 /-- Perform one action through its port. `none` for the report: nothing answers it, the run is over. -/
-abbrev perform : Ports → Action → IO (Option Event) :=
+abbrev perform : Ports → State → Action → IO (Option Event) :=
   LungSpec.OrchestrateDrive.performM
 
 /-- Ask the world for its event only when the specification says to (`needsWorld`); otherwise there is none. -/

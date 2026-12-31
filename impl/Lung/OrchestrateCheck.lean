@@ -32,7 +32,7 @@ def scripted (events : List Event) (mutate : Event → Event) : IO (Ports × IO.
     | [] => throw (IO.userError s!"the script ran out at {repr a}")
   let ports : Ports := {
     prepare := answer .prepare, runAgent := fun r m => answer (.runAgent r m), askJudge := fun r fb n => answer (.askJudge r fb n),
-    validate := fun c => answer (.validate c), review := fun c => answer (.review c), push := fun c => answer (.push c), cleanup := answer .cleanup,
+    validate := fun c => answer (.validate c), review := fun _ c => answer (.review c), push := fun c => answer (.push c), cleanup := answer .cleanup,
     report := fun o l => calls.modify (· ++ [.report o l]),
     external := do
       match ← q.get with
@@ -45,7 +45,7 @@ partial def driveBlind (cfg : Config) (p : Ports) (s : State) (acts : List Actio
   match acts with
   | [] => pure s
   | a :: _ =>
-    match ← perform p a with
+    match ← perform p s a with
     | none => pure s
     | some e => let r := step cfg s e; driveBlind cfg p r.1 r.2
 

@@ -1,5 +1,11 @@
 # pool/: the fleet work queue and agent inbox (Postgres + pgmq)
 
+## Supervisor-selected specialist review (1.2.5)
+
+For one exact-acceptance delivery the supervisor can supply `LUNG_REVIEW_COUNCIL` as JSON with `revision` (accepted policy identity), `author` (principal), `roles` (ordered distinct required specialties) and `command` (absolute external reviewer launcher). Invalid policy, a conflicting roster or missing exact acceptance route refuses the task. A configured council runs after validation and acceptance, before publication. The supervisor must select the roster independently of the candidate, not accept a task-supplied command. Do not set a fleet-wide policy for unrelated deliveries. Ordinary jobs without this policy still lack mandatory specialist selection; manual landing is not covered.
+
+The launcher runs from `/` with an empty environment. Arguments: the JSON request from `CouncilPort.Request.json` and the repository directory. The repository is **not** a trusted checkout of the validated commit. The launcher must independently authenticate the principal for the requested role, verify the base, commit and tree, provide the isolated read-only candidate and diff, use accepted skills, enforce authorized spend and deadlines, and retain the signed review before replying. Return exit zero and one object containing the unchanged `request`, authenticated `reviewer`, and `verdict` and `findings` from `lung-agent review JOURNAL`. Never substitute a missing report with empty findings. The launcher, not the model, binds the report. A `fix` returns to the author; a new validation requires fresh reviews. This contract does not provide a deployment launcher or continuing reviewer sessions.
+
 ## Recovering a fuse-stopped candidate (0085)
 
 For operator-profile pools apply [0085](migrations/0085_kept_candidates.json), refresh `pool/sql/lung.sql` and `pool/sql/grants.sql`, then upgrade workers and stewards before issuing recovery grants. A worker with permission to open a floor-cap ask stages the Git diff in private Postgres storage during its lease. The original outcome remains blocked. If staging is unconfirmed, check the retained evidence on the source host; a relative path alone is not a shared candidate. Do not grant readers access to `lung_worker.kept_patches`.

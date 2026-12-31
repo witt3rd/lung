@@ -120,6 +120,15 @@ state="${LUNG_TEST_STATE_DIR:?}"
 seed_dir="${LUNG_TEST_SEED_DIR:?}"
 printf '%s\n' "$*" >> "$state/agent.log"
 cd "${LUNG_TEST_WORKDIR:?}"
+if [[ ${TEST_LEAN:-} == 1 ]]; then
+  if [[ $1 == --continue ]]; then
+    grep -Fq 'state the actual equality' "$3"
+    echo 'theorem claim (n : Nat) : n + 0 = n := rfl' > Example.lean
+  else
+    echo 'theorem claim : True := trivial' > Example.lean
+  fi
+  git add Example.lean
+fi
 echo "change-$(date +%s%N)" >> work.txt
 git add work.txt
 git commit -qm "feat: agent commit"
@@ -398,4 +407,48 @@ write_spec stale-gate
 local_gate stale-gate 1 || fail 'stale repair failed to report'
 [ "$(wc -l < "$T/bin/checked")" = 1 ] && [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] &&
   jq -e '.rounds==2 and .landed==null and .outcome.kind=="noFinish"' "$T/out" >/dev/null && ran_case || fail 'stale repair reached validation or publication'
+# Supervisor-selected specialist: signed report_findings, whole repair feedback,
+# then fresh approval on the corrected candidate. No credentials from the author.
+kill "$MOCK_LLM_PID"; MOCK_LLM_PID=''
+# The mock answers the reviewer, the continuing author, then the reviewer.
+MOCK_LOG="$T/council.log" mock_serve "{\"replies\":[{\"tool_calls\":[{\"name\":\"report_findings\",\"arguments\":{\"findings\":[{\"declaration\":\"claim\",\"severity\":\"fix\",\"why\":\"state the actual equality\"}]}}]},$reply,{\"tool_calls\":[{\"name\":\"report_findings\",\"arguments\":{\"findings\":[]}}]}]}"
+MOCK_LLM_PID=$srv
+printf '%s\n' "$AGENT" "$port" > "$T/bin/settings"
+cp .agents/skills/lean4-spec-auditor/SKILL.md "$T/bin/skill"
+cat > "$T/bin/review" <<'REVIEW'
+#!/bin/bash
+set -euo pipefail
+bin=${0%/*}; mapfile -t settings < "$bin/settings"
+[[ $PWD == / && -z ${LUNG_LAND_TOKEN+x} && -z ${GITHUB_TOKEN+x} ]]
+jq -e '.role=="lean4-spec-auditor" and .policy=="accepted"' <<<"$1" >/dev/null
+commit=$(jq -r .commit <<<"$1"); base=$(jq -r .base <<<"$1")
+[[ $(git -C "$2" rev-parse "$commit^{tree}") == "$(jq -r .tree <<<"$1")" ]]
+d=$(mktemp -d "$bin/review.XXXXXX"); mkdir "$d/work"
+git -C "$2" archive "$commit" | tar xf - -C "$d/work"
+export HOME="$d" LUNG_HOME="$d/home" LUNG_JOURNAL="$d/review" LUNG_WORKDIR="$d/work" LUNG_PY_STATE="$d/state"
+export LUNG_BASE_URL="http://127.0.0.1:${settings[1]}/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_MAX_TASKS=1 LUNG_JAIL_WORK_RO=1
+prompt=$(cat "$bin/skill"; git -C "$2" diff "$base" "$commit")
+timeout 30 "${settings[0]}" --no-orient --no-skills --reviewer "$prompt" >"$d/out" 2>&1
+"${settings[0]}" review "$LUNG_JOURNAL" | jq -c --argjson req "$1" '. + {request:$req,reviewer:"independent"}' | tee -a "$bin/receipts"
+REVIEW
+chmod +x "$T/bin/review"
+printf '#!/bin/sh\necho passed\n' > "$T/bin/accept";chmod +x "$T/bin/accept"
+council_run() {
+  git -C "$T/work" switch -qc "fixture-$1" "$before"
+  write_spec "$1"
+  local policy
+  policy=$(jq -nc --arg cmd "$2" '{command:$cmd,revision:"accepted",author:"coder",roles:["lean4-spec-auditor"]}')
+  run_orch "$1" LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/accept" \
+    LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" \
+    TEST_LEAN=1 LUNG_REVIEW_COUNCIL="$policy"
+}
+council_run missing "$T/bin/not-installed" || fail 'missing council did not report'
+jq -e '.outcome.kind=="unableToReview" and .landed==null' "$T/out" >/dev/null &&
+  [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ran_case || fail 'missing reviewer allowed publication'
+council_run reviewed "$T/bin/review" || fail 'council run failed'
+after=$(git -C "$T/remote.git" rev-parse main)
+[ "$(git -C "$T/remote.git" reflog show --format=%H main)" = "$(printf '%s\n%s' "$after" "$before")" ] || fail 'unexpected intermediate publication'
+jq -se --arg sha "$after" 'length==2 and .[0].verdict=="blocked" and .[0].request.round==1 and .[0].request.commit!=$sha and .[1].verdict=="clean" and .[1].request.round==2 and .[1].request.commit==$sha' "$T/bin/receipts" >/dev/null &&
+  jq -e --arg sha "$after" '.rounds==2 and .landed==$sha' "$T/out" >/dev/null &&
+  [ "$(git -C "$T/remote.git" show main:Example.lean)" = 'theorem claim (n : Nat) : n + 0 = n := rfl' ] && ran_case || fail 'council repair did not reach receiver'
 ran_done test_cloud_lander

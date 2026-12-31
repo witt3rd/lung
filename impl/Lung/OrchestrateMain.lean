@@ -13,8 +13,8 @@ import LungSpec.JudgeReport
 import LungSpec.OrchJudge
 /-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
 
-The composition root of the orchestrated worker. It reads ONE typed JSON run spec (the claim writes it), builds the ports (the adopted worktree, the agent as `scripts/task`, the lander's two steps, no
-reviewers), drives the machine to its end through `Lung.Orchestrate.drive`, writes a typed trace of every action and event beside the run's evidence, and prints the one report as a JSON line on stdout:
+The composition root of the orchestrated worker. It reads ONE typed JSON run spec (the claim writes it), builds the ports (the adopted worktree, the agent as `scripts/task`, the lander's two steps and supervisor-bound
+specialist review), drives the machine to its end through `Lung.Orchestrate.drive`, writes a typed trace of every action and event beside the run's evidence, and prints the one report as a JSON line on stdout:
 `{"outcome": ..., "landed": sha|null, "spent": picodollars}`. It decides nothing: every decision is the machine's (`vbm-orchestrator`) or a spec function (`LungSpec.OrchestrateMainRead`).
 
 TEMPORARY(until: the dispatcher's workspace port makes the worktree): `prepare` adopts the worktree the claim made and `cleanup` leaves it to the claim's own teardown.
@@ -52,12 +52,20 @@ open LungSpec.InlineAcceptance
 
 /-- Only the supervisor's launcher and assessor may handle required validation.
 Neither subprocess inherits the supervisor environment. -/
-private def assess (g : Gate) (grant : IO.Ref (Option Candidate)) (dir sha : String) : IO Event := do
+private def assess (g : Gate) (grant : IO.Ref (Option (Candidate × String))) (dir sha : String) : IO Event := do
   try
-    validate grant.set (IO.Process.output {
+    validate (fun a => grant.set (a.map (·, dir))) (IO.Process.output {
       cmd := "/usr/bin/env", cwd := some dir, args := #["-i", g.lander, "--validate", sha] }) fun c => do
         return answer (← IO.Process.output (assessArgs g c dir))
   catch _ => return .validated (.unavailable "independent validation unavailable")
+
+/-- Trusted external review port. No ambient credentials, candidate cwd or
+shell evaluation. Only a typed reply is consumed, never diagnostic text. -/
+private def review (command dir : String) (r : LungSpec.CouncilPort.Request) : IO IO.Process.Output := do
+  try
+    IO.Process.output {
+      cmd := "/usr/bin/env", cwd := some "/", args := #["-i", command, r.json.compress, dir] }
+  catch _ => return { exitCode := 1, stdout := "", stderr := "" }
 
 /-- Both transports use the same validation and consume the same one-shot approval.
 An incomplete supervisor request refuses to start, never falls back. -/
@@ -65,7 +73,8 @@ def main (args : List String) : IO UInt32 := do
   let request ← IO.getEnv "LUNG_ACCEPTANCE_REQUEST"
   let gate := gateOf request (← IO.getEnv "LUNG_ACCEPTANCE_ASSESSOR") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER")
   if request.isSome && gate.isNone then return 2
-  let grant ← IO.mkRef (none : Option Candidate)
+  let council ← IO.getEnv "LUNG_REVIEW_COUNCIL"
+  let grant ← IO.mkRef (none : Option (Candidate × String))
   let check := fun (dir sha : String) (ordinary : IO Event) =>
     match gate with
     | none => ordinary
@@ -80,7 +89,7 @@ def main (args : List String) : IO UInt32 := do
       (pure (.pushed (.refused "publication intent not confirmed")))
     match gate with
     | none => issue cmd
-    | some g => push g (grant.swap none) sha issue
+    | some g => push g ((·.map Prod.fst) <$> grant.swap none) sha issue
   LungSpec.OrchestrateMainRead.ioMain
     Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
     Lung.OrchestrateTaskAgent.runPort
@@ -90,6 +99,6 @@ def main (args : List String) : IO UInt32 := do
     (fun dir sha cmd => publish sha cmd fun command => Lung.OrchestrateLander.pushPort dir sha command)
     Lung.appendDurable
     Lung.Jnl.fileLog @Lung.Jnl.Journal.open
-    Lung.Orchestrate.run args
+    (LungSpec.OrchestrateMainRead.withCouncil council (gate.map (·.delivery)) grant.get review Lung.Orchestrate.run) args
 
 end Lung.OrchestrateMain

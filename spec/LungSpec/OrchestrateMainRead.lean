@@ -5,6 +5,7 @@ import LungSpec.CallTotals
 import LungSpec.JudgeRound
 import LungSpec.CloudLanderPlan
 import LungSpec.OrchestrateDrive
+import LungSpec.CouncilPort
 /-! # OrchestrateMainRead: the entry and port wiring of `lung-orchestrate`, decided (decision 0043; roadmap section 3, decision 0047)
 
 `Lung.OrchestrateMain` is the composition root of the orchestrated worker: it reads one run spec, builds the ports and prints the one report. Every decision it used to take lives here, as total functions of typed data, and the
@@ -443,6 +444,33 @@ def cloudLanderConfigFromEnvM {m : Type → Type} [Monad m]
 /-- Monadic port record matching `Lung.Orchestrate.Ports` over an arbitrary monad `m`. -/
 abbrev PortsM := LungSpec.OrchestrateDrive.PortsM
 
+/-- Bind the supervisor's decision above the worker's run spec, so even an
+empty worker roster cannot erase an assigned council. An invalid selection
+or absent exact validation route stops before starting the coder. -/
+def withCouncil {m : Type → Type} [Monad m] {α : Type}
+    (raw delivery : Option String) (approved : m (Option (InlineAcceptance.Candidate × String)))
+    (call : String → String → CouncilPort.Request → m IO.Process.Output)
+    (run : VbmOrchestrator.Config → PortsM m → m α)
+    (cfg : VbmOrchestrator.Config) (ports : PortsM m) : m α := do
+  let some data := raw | return ← run cfg ports
+  let refuse := fun (_ : Unit) => run cfg { ports with
+    prepare := pure (.preparedFailed "invalid council policy or missing exact acceptance route") }
+  let some task := delivery | return ← refuse ()
+  let some p := CouncilPort.policy data | return ← refuse ()
+  let some effective := CouncilPort.configure cfg p | return ← refuse ()
+  run effective { ports with review := fun s commit => do
+    let some (candidate, dir) ← approved | return CouncilPort.unavailable
+    if candidate.commit != commit then return CouncilPort.unavailable
+    CouncilPort.collect (call p.command dir) effective p task s (some candidate) }
+
+theorem council_requires_delivery {m : Type → Type} [Monad m] {α : Type}
+    (raw : String) (approved : m (Option (InlineAcceptance.Candidate × String)))
+    (call : String → String → CouncilPort.Request → m IO.Process.Output)
+    (run : VbmOrchestrator.Config → PortsM m → m α)
+    (cfg : VbmOrchestrator.Config) (ports : PortsM m) :
+    withCouncil (some raw) none approved call run cfg ports = run cfg { ports with
+      prepare := pure (.preparedFailed "invalid council policy or missing exact acceptance route") } := rfl
+
 /-- Effect callbacks required by `portsOfM` to assemble `PortsM m`. -/
 structure PortsEnv (m : Type → Type) where
   monoMsNow : m Nat
@@ -484,7 +512,7 @@ def portsOfM {m : Type → Type} [Monad m] (env : PortsEnv m) (sp : Decoded)
       else match cloudLander with
         | some cfg => env.validateCloud cfg c
         | none => env.validateLocal c
-    review := fun _ => pure (.reviewed [])
+    review := fun _ _ => pure CouncilPort.unavailable
     push := fun c =>
       if sp.isDirectPlanSubmit then pure (.pushed (.landed c))
       else match cloudLander with
@@ -1129,10 +1157,10 @@ theorem cloudLanderConfigFromEnvM_const_none {m : Type → Type} [Monad m] [Lawf
     decide +kernel
   simp [cloudLanderConfigFromEnvM, hnone]
 
-/-- `portsOfM` always returns an empty review list and never fails. -/
+/-- Without a supervisor-bound review port a request explicitly fails. -/
 theorem portsOfM_review {m : Type → Type} [Monad m] [LawfulMonad m]
     (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (c : String) :
-    (do let p ← portsOfM env sp cl; p.review c) = (do let _ ← env.monoMsNow; pure (.reviewed [])) := by
+    ∀ s, (do let p ← portsOfM env sp cl; p.review s c) = (do let _ ← env.monoMsNow; pure CouncilPort.unavailable) := by
   simp [portsOfM]
 
 /-- `portsOfM` always cleans up to `.cleaned`. -/
