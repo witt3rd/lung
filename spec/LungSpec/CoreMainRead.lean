@@ -16,8 +16,7 @@ import LungSpec.HostDrive
 `Lung.CoreMain` (the `lung-agent` interpreter) reads the environment and journals, runs the machine and prints. What it DECIDED beside the plans of `CliPlan`, `RecoverPlan` and `SessionRound` is here, as total functions of typed data, so that
 the interpreter only moves bytes:
 
-* **Settings read from the environment**: the model endpoint (`baseOf`), the key (`keyOf`: `LUNG_API_KEY`, else `OPENROUTER_API_KEY`, else empty), the journal's path (`journalPathOf`), the session switch (`sessionOn`, a reviewer is never a
-  session), the principal's `stop-all` directory (`stopAllBelow`), the context of the plan (`ctxOf`).
+* **Settings read from the environment**: the model endpoint (`baseOf`), the key (`keyOf`: `LUNG_API_KEY`, else `OPENROUTER_API_KEY`, else empty), the journal's path (`journalPathOf`), the session switch (`sessionOn`, shared across solo profiles), the principal's `stop-all` directory (`stopAllBelow`), the context of the plan (`ctxOf`).
 * **What a fresh run starts with**: the header entry (`headerEntry`), the first turn (`startTurn`), the first queue (`startQueue`, ONE delivery from the owner), and the host the machine is driven from (`hostOf`).
 * **What a run says when the machine returns** (`reportOut`): its report on stdout and, under the session switch, the round-end note on stderr (exit 0); no report is one stderr line and exit 1.
 * **The round-end reading** (`roundEndOut`): the spec's own reader, `SessionRound.roundOutcomeOf`, worded by `CliPlan.roundSay`.
@@ -68,11 +67,10 @@ def journalPathOf (var : Option String) : String := var.getD RoleSetup.defaultJo
 theorem journalPathOf_none : journalPathOf none = RoleSetup.defaultJournal := rfl
 example : journalPathOf (some "j") = "j" := rfl
 
-/-- The session mode as a run reads it: `--session`, and `--reviewer` makes the run a reviewer (never a session); the run is solo. -/
-def sessionOn (sessionFlag reviewer : Bool) : Bool := SessionRound.on sessionFlag reviewer true
+/-- Solo sessions share continuation; the profile determines the terminal tool. -/
+def sessionOn (sessionFlag _reviewer : Bool) : Bool := SessionRound.enabled sessionFlag true
 
-theorem sessionOn_reviewer (sessionFlag : Bool) : sessionOn sessionFlag true = false := by
-  simp [sessionOn, SessionRound.on, SessionRound.enabled]
+theorem sessionOn_reviewer (flag : Bool) : sessionOn flag true = flag := by simp [sessionOn, SessionRound.enabled]
 
 theorem sessionOn_solo : sessionOn true false = true := by decide
 theorem sessionOn_default : sessionOn false false = false := by decide
@@ -450,6 +448,9 @@ def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef :
   let (lim, texts, evs, srcs) ← match h.rebuild entries with
     | .ok r => pure r
     | .error err => return ← emitM h.println h.eprintln (RecoverPlan.failedSay err)
+  if !ReviewRound.compatible reviewerFlag entries.toList then
+    finish
+    return ← emitM h.println h.eprintln (refusalOut "journal round profile mismatch")
   let flush ← match ← h.archive jr path mem chatFlag requireSig (some entries.toList) with
     | .ok action => pure action
     | .error line => finish; return ← emitM h.println h.eprintln (refusalOut line)
@@ -543,6 +544,9 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
     | .error line => return ← emitM h.println h.eprintln (refusalOut line)
   let (jr, entries) ← h.openFenced path requireSig
   let finish ← h.startBeat jr path
+  if !ReviewRound.compatible reviewerFlag entries.toList then
+    finish
+    return ← emitM h.println h.eprintln (refusalOut "journal round profile mismatch")
   let (lim, texts, evs, srcs) ← match h.rebuild entries with
     | .ok r => pure r
     | .error err => return ← emitM h.println h.eprintln (RecoverPlan.failedSay err)
@@ -591,6 +595,8 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
   let (noOrient, args) := Cli.stripNoOrient args
   let (noSkills, args) := Cli.stripNoSkills args
   let (reviewerFlag, args) := Cli.stripReviewer args
+  if reviewerFlag && chatFlag then
+    return ← emitM h.println h.eprintln (refusalOut "a reviewer requires typed findings, not chat replies")
   let (crashAfter, args) := Cli.stripTestCrashAfter args
   let requireSig := !noSig
   let p := CliPlan.plan (ctxOf (← h.getEnv Policy.profileVar) (← h.getEnv "HOME") (← h.getEnv "LUNG_PI_AUTH")) (Cli.parse args)
@@ -884,7 +890,10 @@ theorem recoverH_zero_disk_orient {m : Type → Type} [Monad m] [LawfulMonad m]
     (note : Payload) (hnote : h.putEnv env interruptedNote = pure note)
     (hplan : (RecoverPlan.plan (SessionRound.replayEntries p entries.toList).turn (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).drive = none) :
     recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
-      (do (RecoverPlan.plan (SessionRound.replayEntries p entries.toList).turn (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).said.err.forM h.eprintln
+      if !ReviewRound.compatible reviewerFlag entries.toList then
+        (do fin; emitM h.println h.eprintln (refusalOut "journal round profile mismatch"))
+      else (do
+          (RecoverPlan.plan (SessionRound.replayEntries p entries.toList).turn (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).said.err.forM h.eprintln
           flush
           fin
           pure 0) := by

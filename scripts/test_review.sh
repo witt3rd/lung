@@ -93,5 +93,19 @@ LUNG_NO_PYTHON=1 run H "$probe" --reviewer
 [[ $rc == 0 && $(calls) == 2 && ! -e "$T/work-H/unexpected" ]] &&
   jq -e '[.tools[].function.name] == ["recall","report_findings"]' "$T/bodies-H/1.json" >/dev/null &&
   [[ $(verdict "$(line H)") == notes ]] && ran_case || fail 'H: supplied-evidence reviewer tool surface or terminal slot'
+# I. The same signed reviewer session sees the earlier finding and the
+# author's response. A later prose-only round cannot repeat the clean verdict.
+LUNG_MAX_TASKS=1 LUNG_JAIL_WORK_RO=1 run I "$(replies "$(reply "$(report "$FIX")")" "$(reply "$(report "$EMPTY")")" "$(text 'Looks fine.')")" --reviewer --session
+[ "$rc" = 0 ] && jq -e '.rounds==1 and .verdict=="blocked"' <<<"$(line I)" >/dev/null && ran_case || fail 'first reviewer session verdict'
+resume_review() {
+  env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_MAX_TASKS=1 \
+    LUNG_JOURNAL="$T/j-I" LUNG_WORKDIR="$T/work-I" LUNG_PY_STATE="$T/state-I" LUNG_JAIL_WORK_RO=1 LUNG_JAIL_PROTECT=scripts \
+    timeout 90 .lake/build/bin/lung-agent --no-orient --no-skills --session "$@" --continue "$T/j-I" --message 'Reconsider the corrected declaration.' > "$T/out" 2>&1
+}
+if resume_review; then fail 'author resumed reviewer journal'; fi
+[ ! -e "$T/bodies-I/2.json" ] && ran_case || fail 'profile mismatch reached the provider'
+resume_review --reviewer && jq -e '.rounds==2 and .verdict=="clean"' <<<"$(line I)" >/dev/null && ran_case || fail 'fresh clean reply not accepted'
+jq -se '.[0].messages as $old | .[1].messages as $new | $new[:($old|length)]==$old and ($new|any(.tool_calls[]?.function.name=="report_findings")) and $new[-1].content=="Reconsider the corrected declaration."' "$T/bodies-I/"{1,2}.json >/dev/null && ran_case || fail 'review context or correction lost'
+resume_review --reviewer && jq -e '.rounds==3 and .verdict=="unreviewed" and .findings==[]' <<<"$(line I)" >/dev/null && ran_case || fail 'stale review repeated after prose'
 ran_done test_review
 echo "reviewer's typed result (--reviewer): report_findings ends the run and lung-agent review JOURNAL prints one JSON line; a fix is blocked, notes-only is notes, an empty list is clean, a malformed report is refused and retried, a run that never reports is unreviewed, a call to a tool the run did not have approves nothing, and off, nothing changes: ok"

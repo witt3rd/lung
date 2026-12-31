@@ -9,6 +9,19 @@ namespace LungSpec.ReviewRound
 open LeanJson.Compat
 open ReviewTool (Review)
 
+/-- A reviewer ends a round without claiming a coder outcome. This marker
+records only that the process finished, never a judgment. -/
+private def markerJson := "{\"review\":true}"
+def marker : Entry := .record Session.roundKind markerJson
+
+def compatible (reviewer : Bool) (es : List Entry) : Bool := es.all fun
+  | .record k j => k != Session.roundKind || ((j == markerJson) == reviewer)
+  | _ => true
+
+theorem marker_compatible (r : Bool) (es : List Entry) :
+    compatible r (es ++ [marker]) = (compatible r es && r) := by
+  cases r <;> simp [compatible, marker]
+
 structure Cursor where
   rounds : Nat := 0
   pending : Option (Nat × Review) := none
@@ -32,8 +45,8 @@ def advance (es : List Entry) (s : Cursor) : Entry → Cursor
     | some (id, r) => if t.callId == id then { rounds := s.rounds, ran := if t.outcome.isOk then some r else none } else s
     | none => s
   | .ev e _ => if Session.isInput e then { rounds := s.rounds } else s
-  | .record k _ =>
-    if k == Session.roundKind then { rounds := s.rounds + 1, completed := s.ran }
+  | .record k j =>
+    if k == Session.roundKind then { rounds := s.rounds + 1, completed := if j == markerJson then s.ran else none }
     else if k == "outcome" then { rounds := s.rounds } else s
   | _ => s
 
@@ -46,9 +59,9 @@ theorem reset (es : List Entry) (s : Cursor) (e : System.SEvent) (src : Option S
 
 /-- The only result transferred at a boundary is the current execution, not
 an earlier completion or merely a tool request. -/
-theorem finish (es : List Entry) (s : Cursor) (o : VbmWork.Outcome) :
-    advance es s (Session.roundRecord o) = { rounds := s.rounds + 1, completed := s.ran } := by
-  simp [Session.roundRecord, advance]
+theorem finish (es : List Entry) (s : Cursor) :
+    advance es s marker = { rounds := s.rounds + 1, completed := s.ran } := by
+  simp [marker, advance]
 
 theorem success (es : List Entry) (n id h size : Nat) (r : Review) :
     advance es { rounds := n, pending := some (id, r) } (.ev (.toolDone ⟨id, .ok size⟩ h size) none) =
@@ -78,9 +91,12 @@ def line (es : List Entry) : String :=
 private def input : Entry := .ev (.deliver .owner ⟨1,.ref 9 1⟩) none
 example : Session.isInput (.deliver .owner ⟨1,.ref 9 1⟩) = true := rfl
 private def roundOne := ReviewTool.replyEntry 0 "" (ReviewTool.reportCalls "{\"findings\":[]}") ++
-  [.ev (.toolDone ⟨1,.ok 1⟩ 1 1) none, Session.roundRecord (.done [])]
+  [.ev (.toolDone ⟨1,.ok 1⟩ 1 1) none, marker]
 #guard (read roundOne).completed == some []
 #guard (read (roundOne ++ [Session.roundRecord (.done [])])).completed == none
 #guard (read (roundOne ++ [input])).completed == none
-#guard (read (roundOne ++ [input, Session.roundRecord (.done [])])).completed == none
+#guard (read (roundOne ++ [input, marker])).completed == none
+#guard line [] == ReviewTool.verdictLine []
+#guard line roundOne == "{\"findings\":[],\"rounds\":1,\"verdict\":\"clean\"}"
+#guard line (roundOne ++ [input, marker]) == "{\"findings\":[],\"rounds\":2,\"verdict\":\"unreviewed\"}"
 end LungSpec.ReviewRound

@@ -436,13 +436,21 @@ bin=${0%/*}; mapfile -t settings < "$bin/settings"
 jq -e '.role=="lean4-spec-auditor" and .policy=="accepted"' <<<"$1" >/dev/null
 commit=$(jq -r .commit <<<"$1"); base=$(jq -r .base <<<"$1")
 [[ $(git -C "$2" rev-parse "$commit^{tree}") == "$(jq -r .tree <<<"$1")" ]]
-d=$(mktemp -d "$bin/review.XXXXXX"); mkdir "$d/work"
-git -C "$2" archive "$commit" | tar xf - -C "$d/work"
-export HOME="$d" LUNG_HOME="$d/home" LUNG_JOURNAL="$d/review" LUNG_WORKDIR="$d/work" LUNG_PY_STATE="$d/state"
+d="$bin/independent"; mkdir -p "$d"
+work=$(mktemp -d "$d/work.XXXXXX")
+git -C "$2" archive "$commit" | tar xf - -C "$work"
+export HOME="$d" LUNG_HOME="$d/home" LUNG_JOURNAL="$d/review" LUNG_WORKDIR="$work" LUNG_PY_STATE="$d/state"
 export LUNG_BASE_URL="http://127.0.0.1:${settings[1]}/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_MAX_TASKS=1 LUNG_JAIL_WORK_RO=1
-prompt=$(cat "$bin/skill"; git -C "$2" diff "$base" "$commit")
-timeout 30 "${settings[0]}" --no-orient --no-skills --reviewer "$prompt" >"$d/out" 2>&1
-"${settings[0]}" review "$LUNG_JOURNAL" | jq -c --argjson req "$1" '. + {request:$req,reviewer:"independent"}' | tee -a "$bin/receipts"
+{ echo "$1"; git -C "$2" diff "$base" "$commit"; } > "$d/request"
+if [[ -e $LUNG_JOURNAL ]]; then
+  expected=$(( $(wc -l < "$bin/receipts") + 1 ))
+  args=(--continue "$LUNG_JOURNAL" --message-file "$d/request")
+else
+  expected=1
+  args=("$(cat "$bin/skill" "$d/request")")
+fi
+timeout 30 "${settings[0]}" --no-orient --no-skills --reviewer --session "${args[@]}" >"$d/out" 2>&1
+"${settings[0]}" review "$LUNG_JOURNAL" | jq -ce --argjson req "$1" --argjson expected "$expected" 'select(.rounds==$expected) | . + {request:$req,reviewer:"independent"}' | tee -a "$bin/receipts"
 REVIEW
 # Advance only the disposable recipient after the first clean review.
 cat > "$T/bin/race" <<'RACE'
@@ -483,7 +491,7 @@ after=$(git -C "$T/remote.git" rev-parse main)
 moved=$(<"$T/bin/moved")
 [ "$(git -C "$T/remote.git" reflog show --format=%H main)" = "$(printf '%s\n%s\n%s' "$after" "$moved" "$before")" ] || fail 'unexpected intermediate publication'
 jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and .[0].prior==[] and .[1].prior==["lean4-spec-auditor"] and .[2].prior==.[1].prior and .[2].base==$moved and .[2].commit==$sha' "$T/bin/selections" >/dev/null && ran_case || fail 'selection not refreshed'
-jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and .[0].verdict=="blocked" and .[0].request.round==1 and .[0].request.commit!=$sha and .[1].verdict=="clean" and .[1].request.round==2 and .[1].request.commit!=$sha and .[2].verdict=="clean" and .[2].request.round==2 and .[2].request.base==$moved and .[2].request.commit==$sha' "$T/bin/receipts" >/dev/null &&
+jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and map(.rounds)==[1,2,3] and .[0].verdict=="blocked" and .[0].request.round==1 and .[0].request.commit!=$sha and .[1].verdict=="clean" and .[1].request.round==2 and .[1].request.commit!=$sha and .[2].verdict=="clean" and .[2].request.round==2 and .[2].request.base==$moved and .[2].request.commit==$sha' "$T/bin/receipts" >/dev/null &&
   jq -e --arg sha "$after" '.rounds==2 and .landed==$sha' "$T/out" >/dev/null &&
   [ "$(git -C "$T/remote.git" show main:Example.lean)" = 'theorem claim (n : Nat) : n + 0 = n := rfl' ] && ran_case || fail 'council repair did not reach receiver'
 ran_done test_cloud_lander

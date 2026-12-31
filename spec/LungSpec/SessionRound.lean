@@ -8,7 +8,7 @@ A task is **one session** of the agent's context, hibernated and resumed (0030):
 CONTINUING its session, whose hibernation image is the journal (`Session.wake`). This module is what the driver needs for that, and the
 two ends it must not confuse:
 
-* **The mode** (`on`, `enabled`): `--session`, solo agents only, and never a reviewer (`on_reviewer`), off by default. With it off
+* **The mode** (`enabled`): `--session`, solo agents including reviewers, off by default. With it off
   the function the machine reads answers what it answered before, byte for byte (`endReportR_off`); a journal that is not
   at a round end has nothing to continue and is refused (`contVerdict_off` takes the switch as a parameter for exactly that reason: a log at a
   round end is continued only under the switch that wrote the round end).
@@ -56,20 +56,8 @@ theorem enabled_iff (flag solo : Bool) : enabled flag solo = true ↔ flag = tru
 module's (`Lung.Roles.buildEnv` passes `setup.members.isNone && setup.sandbox.isSome`: a solo coder's kit alone). -/
 theorem enabled_solo (flag : Bool) : enabled flag false = false := by simp [enabled]
 
-/-- **The session mode as a run reads it**: `--session` for a solo agent that is not a reviewer. A reviewer's run ends with its typed report
-(`ReviewTool.outcomesOn`), so it is never a session (`on_reviewer`; the reviewer's own rounds are a later item, 0030). -/
-def on (flag reviewer solo : Bool) : Bool := enabled flag (solo && !reviewer)
-
-theorem on_off (solo : Bool) : on false false solo = false := rfl
-
-/-- **A reviewer is never a session**, whatever the flag says. -/
-theorem on_reviewer (flag solo : Bool) : on flag true solo = false := by simp [on, enabled]
-
-/-- **A run that is not a solo agent is never a session.** -/
-theorem on_not_solo (flag reviewer : Bool) : on flag reviewer false = false := by simp [on, enabled]
-
-/-- **A solo coder that is not a reviewer is a session exactly when `--session` is passed.** -/
-theorem on_solo_iff (flag : Bool) : on flag false true = true ↔ flag = true := by simp [on, enabled]
+/-- Decision 0030: the session switch is shared. Only the terminal tool differs. -/
+theorem solo_iff (flag : Bool) : enabled flag true = true ↔ flag = true := by simp [enabled]
 
 
 
@@ -133,7 +121,7 @@ only: the stored envelope of the reply (`Stored.decodeAssistant`, a format with 
 /-- **The reply-ends-round mode**: `lung-agent chat`, meaningful only with the session switch on and a solo agent (the shape of `enabled`). -/
 def replyEnds (chatFlag session solo : Bool) : Bool := chatFlag && session && solo
 
-/-- The mode as a run reads it: the session switch is on only for a solo kit that is not a reviewer (`on`), so it is the `solo` fact as well. -/
+/-- The mode as a run reads it: the session switch is on only for a solo kit (`enabled`), so it is the `solo` fact as well. -/
 def replyEndsS (chatFlag session : Bool) : Bool := replyEnds chatFlag session session
 
 theorem replyEnds_off (session solo : Bool) : replyEnds false session solo = false := rfl
@@ -166,11 +154,20 @@ def endReportE (rep round on : Bool) (store : Array String) (final : Bool) (p : 
 exactly when `session` is true, `on`). -/
 def endReportV (rep : Bool) (session on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
     Option (Option Entry × String) :=
-  endReportE rep session on store final p cur
+  if session && !rep && !on then
+    if cur.isSome then none else some (some ReviewRound.marker, "review round ended; read the signed journal for the verdict")
+  else endReportE rep session on store final p cur
 
-/-- **Variable unset: the end is `endReportR`'s, byte for byte.** -/
-theorem endReportV_off (session on : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
-    endReportV false session on store final p cur = endReportR session on store final p cur := by
+/-- The solo non-chat profile with no coder outcome uses the review channel.
+A boundary is not approval: even an incomplete report must be checked. -/
+theorem endReportV_review (store : Array String) (final : Bool) (p : Payload) :
+    endReportV false true false store final p none =
+      some (some ReviewRound.marker, "review round ended; read the signed journal for the verdict") ∧
+    ∀ msg, endReportV false true false store final p (some msg) = none := ⟨rfl, fun _ => rfl⟩
+
+/-- The coder's end is unchanged. -/
+theorem endReportV_coder (session : Bool) (store : Array String) (final : Bool) (p : Payload) (cur : Option String) :
+    endReportV false session true store final p cur = endReportR session true store final p cur := by
   simp [endReportV, endReportE]
 
 /-- **Off, the end is byte for byte what it was** (`endReportR`, whatever it was). -/
@@ -939,8 +936,7 @@ theorem witness_contVerdict_ended (hp : Session.endReads (VbmWork.Outcome.done [
 /-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
 
 example : enabled true true = true := by decide +kernel
-example : on true false true = true := by decide +kernel
-example : on true true true = false := by decide +kernel
+example : enabled true false = false := by decide +kernel
 
 /-- Remember the provider class only when `llmFailed` actually ends the call
 in failure. Interrupted recovery permits a task wake; transient provider errors

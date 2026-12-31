@@ -3,7 +3,7 @@ import LungSpec.Codec
 import LungSpec.Policy
 import LungSpec.Off
 import LungSpec.Outcome
-import LungSpec.ReviewTool
+import LungSpec.ReviewRound
 import LungSpec.Questions
 import LungSpec.JudgeRun
 import LungSpec.RouteRun
@@ -122,12 +122,10 @@ def outcomeSay : Option Outcome → Output
   | some o => { out := [outcomeLine o] }
   | none => { out := [noOutcomeLine] }
 
-/-- `review JOURNAL`: a reviewer's typed result, one JSON line — the verdict the spec's reader computes (`LungSpec.ReviewTool.verdictOfJournal`) and the findings of
-the report it read (`LungSpec.ReviewTool.verdictLine`); a journal that never made a valid report says `unreviewed` and reports nothing, never an approval. -/
-def reviewSay (es : List Entry) : Output := { out := [LungSpec.ReviewTool.verdictLine es] }
+/-- `review JOURNAL`: sessions report only the latest completed review and its count. -/
+def reviewSay (es : List Entry) : Output := { out := [LungSpec.ReviewRound.line es] }
 
-/-- The line a review prints is read from the journal's records alone (`verdictLine_verdict`, `verdictLine_unreviewed`). -/
-theorem reviewSay_some (es : List Entry) : (reviewSay es).out = [LungSpec.ReviewTool.verdictLine es] := rfl
+theorem reviewSay_some (es : List Entry) : (reviewSay es).out = [LungSpec.ReviewRound.line es] := rfl
 theorem reviewSay_exit (es : List Entry) : (reviewSay es).exit = 0 := rfl
 
 /-- `judge SET STATEFILE`: **the decision model's answers to one named set of typed questions about a state**, as ONE

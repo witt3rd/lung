@@ -20,7 +20,7 @@ import LungSpec.PyStrike
 `Lung.Roles` opens the queue journal, builds the Python sandbox config and role setup, and builds the interpreter environment (`buildEnv`): it opens the store, the reasoning log, the sandbox, and the journal handles and fills records. What it DECIDED is here, as total functions of typed data, so that the handler only reads the environment, performs I/O, and moves values:
 
 * `soloKit`: a kit is a solo coder's iff it has no members and has a sandbox (the one `solo` that the session switch and the outcome contract take);
-* `sessionOn`, `outcomesOf`: the session switch and the typed-outcome contract as one run reads them (on for every solo coder; a reviewer has neither);
+* `sessionOn`, `outcomesOf`: the session switch and the typed-outcome contract as one run reads them (solo reviewers can resume but use findings, not coder outcomes);
 * `workdirOf`: the verifier's working directory (`LUNG_WORKDIR`, default `.`);
 * `initialReminders`: the no-finish reminder state a run starts in (none given);
 * `cachedPercent`: the share of the prompt tokens served from the cache, whole percent, 0 when there was no prompt;
@@ -51,16 +51,17 @@ theorem soloKit_iff (m s : Bool) : soloKit m s = true ↔ m = false ∧ s = true
 example : soloKit false true = true := by decide
 example : soloKit true true = false := by decide
 
-/-- The session mode of a run: `--session` on a solo kit that is not a reviewer. -/
-def sessionOn (sessionFlag reviewer hasMembers hasSandbox : Bool) : Bool :=
-  SessionRound.on sessionFlag reviewer (soloKit hasMembers hasSandbox)
+/-- A solo reviewer can resume its journal just like the author. -/
+def sessionOn (sessionFlag _reviewer hasMembers hasSandbox : Bool) : Bool :=
+  SessionRound.enabled sessionFlag (soloKit hasMembers hasSandbox)
 
-theorem sessionOn_reviewer (sessionFlag m s : Bool) : sessionOn sessionFlag true m s = false := by
-  simp [sessionOn, SessionRound.on, SessionRound.enabled]
+theorem sessionOn_reviewer (flag m s : Bool) : sessionOn flag true m s = sessionOn flag false m s := rfl
 
 theorem sessionOn_iff (sessionFlag reviewer m s : Bool) :
-    sessionOn sessionFlag reviewer m s = true ↔ sessionFlag = true ∧ reviewer = false ∧ m = false ∧ s = true := by
-  cases sessionFlag <;> cases reviewer <;> cases m <;> cases s <;> simp [sessionOn, SessionRound.on, SessionRound.enabled, soloKit]
+    sessionOn sessionFlag reviewer m s = true ↔ sessionFlag = true ∧ m = false ∧ s = true := by
+  simp [sessionOn, SessionRound.enabled_iff, soloKit_iff]
+
+example : sessionOn true true false true = true := by decide
 
 example : sessionOn true false false true = true := by decide
 example : sessionOn true false true true = false := by decide
