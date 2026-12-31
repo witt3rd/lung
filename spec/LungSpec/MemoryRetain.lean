@@ -165,6 +165,29 @@ example :
 
 /-! ## The journal's records -/
 
+/-- Atomic strict ZDR handoff §2: “Never downgrade on retry.” Record the
+strict floor before any strict write intent or strict retry. It applies to
+this journal, including tool notes. Legacy journals without the marker
+can only use the current profile; no prior policy is inferred. -/
+def strictFloor : Entry := .record "memory.require_zdr" "true"
+
+def strictSeen (es : List Entry) : Bool := es.any fun
+  | .record kind _ => kind == "memory.require_zdr"
+  | _ => false
+
+def retryConfig (c : Config) (es : List Entry) : Config :=
+  {c with zdr := c.zdr || strictSeen es}
+
+theorem retry_strict (c : Config) (before after : List Entry) :
+    (retryConfig c (before ++ strictFloor :: after)).zdr = true := by
+  simp [retryConfig, strictSeen, strictFloor]
+
+theorem retry_policy (c : Config) (es : List Entry) :
+    (retryConfig c es).zdr = true ↔ c.zdr = true ∨ strictSeen es = true := by
+  simp [retryConfig]
+
+example : (retryConfig {cfg with zdr := false} [strictFloor]).zdr = true := by decide +kernel
+
 def intentKind : String := "memory.retain"
 /-- The write-ahead record of a note the AGENT chose to keep with the `memory_retain` tool (slice 9, `LungSpec.MemoryTools`): the same fields as `memory.retain`, a kind of its own, so the run's one automatic retain (`planOf`) is not mistaken for it. -/
 def noteIntentKind : String := "memory.note"

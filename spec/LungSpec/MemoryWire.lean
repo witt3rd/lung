@@ -2816,6 +2816,56 @@ example : splitLines (renderDocs [doc1, docEvil]).toList = docBlockLines [doc1, 
 
 /-! ## Standalone REST transport translation (`nativeMemoryCall` / `normalizeNativeResponse`) -/
 
+/-- Atomic strict ZDR handoff §2: “emit top-level boolean `require_zdr`: true”.
+The trusted config supplies the flag, not tool input. Only the three note
+operations use this encoding. Legacy permissive requests remain unchanged. -/
+def Request.forTransport (q : Request) (strict : Bool) : Json :=
+  if strict then q.toJson.setObjVal! "require_zdr" (.bool true) else q.toJson
+
+def requiresZdr (j : Json) : Bool := j.getObjValD "require_zdr" == .bool true
+
+theorem transport_strict (q : Request) : requiresZdr (q.forTransport true) = true := by
+  cases q <;> simp [requiresZdr, Request.forTransport, Request.toJson, Json.mkObj,
+    Json.getObjValD, Json.getObjVal?_setObjVal!, Except.toOption]
+
+/-- Translate the policy alongside the native fields, never by a separate
+preflight. The native field lists contain no author-supplied policy key. -/
+def nativePayload (j : Json) (fs : List (String × Json)) : Json :=
+  if requiresZdr j then (Json.mkObj fs).setObjVal! "require_zdr" (.bool true) else Json.mkObj fs
+
+theorem native_strict (j : Json) (fs : List (String × Json)) (h : requiresZdr j = true) :
+    (nativePayload j fs).getObjVal? "require_zdr" = .ok (.bool true) := by
+  simp [nativePayload, h, Json.mkObj, Json.getObjVal?_setObjVal!]
+
+example : requiresZdr ((Request.search "q" ["b"]).forTransport true) = true := transport_strict _
+#guard nativePayload (Json.mkObj []) [] == Json.mkObj []
+
+/-- Prospecta Engine.Retention.refused: HTTP 503 with the structured
+retention denial is terminal. Other outages stay transport failures. Decode
+before the generic HTTP diagnostic shortens the body. Never promote a 503
+payload to evidence or a successful write. -/
+def retentionDenied (j : Json) : Bool :=
+  str j "reason" == some "retention" && str j "retention" == some "unattested"
+
+def nativeRefusal (op : String) (code : Nat) (body : ByteArray) : Option String := do
+  guard (code == 503 && ["recall", "search", "retain"].contains op)
+  let j ← (Json.parse (← String.fromUTF8? body)).toOption
+  guard (retentionDenied j)
+  return (RecallReply.toJson ⟨.unavailable .retention, .unattested⟩).compress
+
+theorem refusal_only (op : String) (code : Nat) (body : ByteArray) (reply : String)
+    (h : nativeRefusal op code body = some reply) :
+    code = 503 ∧ op ∈ ["recall", "search", "retain"] ∧
+    reply = (RecallReply.toJson ⟨.unavailable .retention, .unattested⟩).compress := by
+  simp [nativeRefusal, guard, Option.bind_eq_some_iff] at h
+  grind
+
+private def denied := r#"{"reason":"retention","retention":"unattested"}"#.toUTF8
+#guard (nativeRefusal "retain" 503 denied).isSome
+#guard (nativeRefusal "recall" 503 denied).isSome
+#guard (nativeRefusal "search" 500 denied).isNone
+#guard (nativeRefusal "retain" 503 "{}".toUTF8).isNone
+
 private def stripSuffixChars (cs suf : List Char) : List Char :=
   let rc := cs.reverse
   let rs := suf.reverse
