@@ -436,7 +436,11 @@ set -eu
 [[ $PWD == / && -z ${LUNG_LAND_TOKEN+x} && -z ${GITHUB_TOKEN+x} ]]
 bin=${0%/*}; mapfile -t settings < "$bin/settings"
 export LUNG_SELECTION_BINDING="$(<"$bin/catalog")" OPENROUTER_API_KEY=fixture LUNG_JUDGE_URL="http://127.0.0.1:${settings[2]}/decisions"
-exec "${settings[0]}" select "$@"
+rc=0
+"${settings[0]}" select "$@" > "$bin/select.out" || rc=$?
+jq -nc --rawfile stdout "$bin/select.out" --argjson rc "$rc" '{exit:$rc,stdout:$stdout}' >> "$bin/selections"
+cat "$bin/select.out"
+exit "$rc"
 SELECT
 printf '#!/bin/bash\njq -c '\''{request:(.base="stale"),selected:["lean4-spec-auditor"]}'\'' <<<"$1"\n' > "$T/bin/stale"
 chmod +x "$T/bin/select" "$T/bin/stale"
@@ -447,7 +451,11 @@ bin=${0%/*}; mapfile -t settings < "$bin/settings"
 [[ $PWD == / && -z ${LUNG_LAND_TOKEN+x} && -z ${GITHUB_TOKEN+x} ]]
 export LUNG_BASE_URL="http://127.0.0.1:${settings[1]}/v1" LUNG_API_KEY=x LUNG_MAX_TASKS=1 LUNG_DEPTH=1
 export LUNG_REVIEW_BINDING="$(<"$bin/binding")"
-"${settings[0]}" review "$@" | tee -a "$bin/receipts"
+rc=0
+"${settings[0]}" review "$@" > "$bin/review.out" || rc=$?
+jq -nc --rawfile stdout "$bin/review.out" --argjson rc "$rc" '{exit:$rc,stdout:$stdout}' >> "$bin/reviews"
+tee -a "$bin/receipts" < "$bin/review.out"
+exit "$rc"
 REVIEW
 # Advance only the disposable recipient after the first clean review.
 cat > "$T/bin/race" <<'RACE'
@@ -473,9 +481,39 @@ council_run() {
   local -a acceptance=()
   if [[ $1 != reviewed ]];then acceptance=(LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/accept");fi
   run_orch "$1" LUNG_LAND_REPO= LUNG_COUNCIL_DELIVERY=delivery "${acceptance[@]}" \
-    LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" \
+    LUNG_ACCEPTANCE_LANDER="$T/bin/exact" TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" \
     TEST_LEAN=1 LUNG_REVIEW_COUNCIL="$policy"
 }
+# The intervening base enrolls the recipient. Only the final, revalidated
+# review can authorize the update. The operator, not the checkout, owns HOME.
+printf '%s\n' "$PWD/.land/tool/bin/land-direct" > "$T/bin/lander"
+cat > "$T/bin/exact" <<'EXACT'
+#!/bin/bash
+set -eu
+export HOME=${0%/*}
+exec "$(<"$HOME/lander")" "$@"
+EXACT
+portdir=$T/bin/.local/libexec/vbm-land
+mkdir -p "$portdir"
+cat > "$portdir/authorize" <<'AUTHORITY'
+#!/bin/bash
+set -euo pipefail
+bin=${0%/.local/libexec/vbm-land/authorize}
+mapfile -t settings < "$bin/settings"
+cat > "$bin/line"
+# Controlled recipient and supervisor records. Prior selection and round 2
+# are independently known in this three-invocation fixture.
+test "$(git -C "$1" remote get-url origin)" = "${bin%/bin}/remote.git"
+jq -cn --slurpfile ds "$bin/selections" --slurpfile rs "$bin/reviews" \
+  --arg policy "$(git -C "$1" rev-parse "$(<"$bin/moved"):.land/publication")" \
+  --arg base "$(<"$bin/moved")" '
+  {grant:{subject:({remote:"origin",ref:"refs/heads/main",base:$base,policy:$policy} + ($ds[2].stdout|fromjson|.request|{commit,tree})),
+    rules:{revision:"accepted",author:"coder",command:"/review",selector:"/select",roles:["interface","lean4-spec-auditor"],required:[]},
+    principals:{"lean4-spec-auditor":"independent"},prior:["lean4-spec-auditor"],round:2,delivery:"delivery"},
+    selection:$ds[2],reviews:[$rs[2]]}' > "$bin/bundle"
+cat "$bin/line" "$bin/bundle" | "${settings[0]}" authorize
+AUTHORITY
+chmod +x "$portdir/authorize" "$T/bin/exact"
 # Independent acceptance and specialist review are cumulative. An explicit
 # assessment request cannot be erased by supplying a council delivery.
 write_spec incomplete
@@ -491,7 +529,8 @@ council_run stale-selection "$T/bin/review" "$T/bin/stale" || fail 'stale select
 jq -e '.outcome.outcome=="blocked" and .landed==null' "$T/out" >/dev/null && [ ! -e "$T/bin/receipts" ] &&
   [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ran_case || fail 'stale selection reached review or push'
 git clone -q "$T/remote.git" "$T/other"
-echo intervening > "$T/other/other.txt";git -C "$T/other" add other.txt
+echo enrolled > "$T/other/.land/publication"
+echo intervening > "$T/other/other.txt";git -C "$T/other" add other.txt .land/publication
 git -C "$T/other" -c user.name=test -c user.email=test@example.invalid commit -qm 'feat: advance fixture'
 council_run reviewed "$T/bin/race" "$T/bin/select" || fail 'council run failed'
 after=$(git -C "$T/remote.git" rev-parse main)
@@ -502,6 +541,34 @@ jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and map(.rounds)==[1,2
   jq -e --arg sha "$after" '.rounds==2 and .landed==$sha' "$T/out" >/dev/null &&
   [ "$(git -C "$T/remote.git" show main:Example.lean)" = 'theorem claim (n : Nat) : n + 0 = n := rfl' ] && ran_case || fail 'council repair did not reach receiver'
 jq -se 'map(.spentPico)==[100000000,100000000,100000000] and map(.cumulativePico)==[100000000,200000000,300000000]' "$T/bin/receipts" >/dev/null && ran_case || fail 'review spend not reconciled'
+test -s "$T/bin/bundle" && ran_case || fail 'publication authority not called'
+for change in '.reviews=[]' '.reviews+=.reviews' '.selection.exit=1' '.reviews[0].exit=1' \
+    '.grant.subject.ref="refs/heads/other"' '.grant.round=1' '.grant.principals["lean4-spec-auditor"]="coder"' \
+    '.reviews[0].stdout |= (fromjson | .request.tree="other" | tojson)' \
+    '.reviews[0].stdout |= (fromjson | .findings=[{severity:"fix",declaration:"claim",why:"incorrect"}] | .verdict="blocked" | tojson)'; do
+  jq -c "$change" "$T/bin/bundle" > "$T/invalid"
+  rc=0
+  cat "$T/bin/line" "$T/invalid" | "$ORCH" authorize > "$T/refusal" || rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$T/refusal" ] && ran_case || fail "authority accepted $change"
+done
+# Manual publication against the same enrolled recipient cannot reuse that
+# successful bundle, including after a new mechanical validation.
+git -C "$T/work" switch -qc fixture-manual "$after"
+echo manual > "$T/work/manual.txt"
+git -C "$T/work" add manual.txt
+git -C "$T/work" commit -qm 'feat: manual candidate'
+(cd "$T/work" && "$T/bin/exact" --validate HEAD) > "$T/manual" 2>&1 || fail 'manual validation failed'
+manual=$(tail -1 "$T/manual" | jq -er .sha)
+for path in direct unbound replay; do
+  case $path in
+    direct) args=("$manual") ;;
+    unbound) args=(--push "$manual") ;;
+    replay) args=(--expected-base "$after" --push "$manual") ;;
+  esac
+  rc=0
+  (cd "$T/work" && "$T/bin/exact" "${args[@]}") > "$T/manual" 2>&1 || rc=$?
+  [ "$rc" = 12 ] && [ "$(git -C "$T/remote.git" rev-parse main)" = "$after" ] && ran_case || fail "manual $path did not refuse"
+done
 # Reusing the root with a different reviewer or a changed skill must not
 # start a fourth review or return a receipt, even on an otherwise valid request.
 req=$(tail -1 "$T/bin/receipts" | jq -c .request)

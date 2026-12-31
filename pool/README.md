@@ -20,6 +20,14 @@ The trusted selector can call `lung-orchestrate select REQUEST REPO` with the ar
 
 Every successful validation, including after a base move, repeats selection. Lung takes the union of mandatory, previously assigned and newly selected roles in catalog order. Repair cannot drop a reviewer. The machine uses that roster for the next review and preserves the original fuse. These are per-transition guarantees; fixed-configuration VBM run theorems do not by themselves establish correctness across roster changes. Neither executable is supplied by the candidate.
 
+### Final publication check (vbm-land 0.31+)
+
+`lung-orchestrate authorize` is the correspondence check inside an operator's trusted `authorize` port, **not the port itself**. Its stdin is the exact single JSON line from the lander including its newline, followed by a private JSON bundle from the supervisor. Exit zero returns `approve ` and that original line; refusal returns 2 with no approval. Use a pipe, not a candidate file. Never let a producer supply the bundle: the checker does not authenticate its caller or verify signatures.
+
+- `grant.subject` is the independently authorized `{remote,ref,base,commit,tree,policy}` (policy is the accepted blob ID). `grant.rules` is the selector-enabled council configuration including its revision. `grant.delivery`, positive `grant.round`, `grant.prior` and `grant.principals` (role to authenticated reviewer ID) come from that same live undertaking.
+- `selection` and the ordered `reviews` array carry the actual process outputs `{exit,stdout}` of the selector and reviewers for the current validation. `stdout` is a string. Do not reconstruct a success from a journal or an audit trail after a failed call. Preserve previous role obligations across repairs and base changes.
+- Before enrollment, the coordinator must control publication credentials, verify the single recipient and policy, reconcile earlier attempts, authenticate the current assignment, signer/session evidence and beneficiary authority, and consume the permission only for this update. Refuse unavailable evidence. A valid bundle alone establishes none of those external conditions. Unenrolled manual paths do not call this checker.
+
 ## Recovering a fuse-stopped candidate (0085)
 
 For operator-profile pools apply [0085](migrations/0085_kept_candidates.json), refresh `pool/sql/lung.sql` and `pool/sql/grants.sql`, then upgrade workers and stewards before issuing recovery grants. A worker with permission to open a floor-cap ask stages the Git diff in private Postgres storage during its lease. The original outcome remains blocked. If staging is unconfirmed, check the retained evidence on the source host; a relative path alone is not a shared candidate. Do not grant readers access to `lung_worker.kept_patches`.
