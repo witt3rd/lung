@@ -17,7 +17,9 @@ cd "$(dirname "$0")/.."
 T=$(mktemp -d "${TMPDIR:-/tmp}/lung-cloud-lander.XXXXXX")
 SRV_PID=""
 MOCK_LLM_PID=""
+DECISION_PID=""
 cleanup() {
+  [ -z "$DECISION_PID" ] || kill "$DECISION_PID" 2>/dev/null || true
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
   [ -n "$MOCK_LLM_PID" ] && kill "$MOCK_LLM_PID" 2>/dev/null || true
   rm -rf -- "$T"
@@ -419,15 +421,22 @@ printf '%s\n' "$ORCH" "$port" > "$T/bin/settings"
 mkdir "$T/bin/independent"
 jq -nc --arg root "$T/bin/independent" --arg digest "$(sha256sum "$T/work/audit.md" | cut -d' ' -f1)" \
   '{delivery:"delivery",author:"coder",role:"lean4-spec-auditor",policy:"accepted",reviewer:"independent",root:$root,skill:"audit.md",skill_sha256:$digest,model:"mock",allowance_usd:"0.01",fuse_usd:"0.03",calls_per_hour:60,wall_s:30}' > "$T/bin/binding"
-# Typed selector fixture: only one of two catalog entries is relevant.
+# Exercise the native selector with a scoped mock provider. A low and high
+# answer, repeated across revalidation, then uncertainty and missing cost.
+answers='{"model":"fixture","usage":{"cost":0.00001},"answers":{"interface":{"type":"noul","noul":0.01},"lean4-spec-auditor":{"type":"noul","noul":0.95}}}'
+replies=$(jq -nc --argjson a "$answers" '{replies:([$a,$a,$a,($a|.answers.interface.noul=0.5),($a|del(.usage)),$a]|map({body:tojson}))}')
+MOCK_DECISIONS_LOG="$T/requests" python3 scripts/mock-decisions.py 0 "$replies" >"$T/selector.port" & DECISION_PID=$!
+for _ in $(seq 200); do grep -q '^PORT ' "$T/selector.port" && break; sleep 0.05; done
+read -r _ decision_port < "$T/selector.port" || fail 'no decision endpoint'
+printf '%s\n' "$decision_port" >> "$T/bin/settings"
+jq -nc --arg trail "$T/bin/decisions" '{delivery:"delivery",author:"coder",policy:"accepted",required:[],model:"fixture",trail:$trail,roles:[{role:"interface",instructions:"UI?",yes:"interaction",no:"no interface"},{role:"lean4-spec-auditor",instructions:"Proof?",yes:"proof",no:"no proof"}]}' > "$T/bin/catalog"
 cat > "$T/bin/select" <<'SELECT'
 #!/bin/bash
 set -eu
 [[ $PWD == / && -z ${LUNG_LAND_TOKEN+x} && -z ${GITHUB_TOKEN+x} ]]
-jq -e '.catalog==["interface","lean4-spec-auditor"] and .required==[]' <<<"$1" >/dev/null
-[[ $(git -C "$2" rev-parse "$(jq -r .commit <<<"$1")^{tree}") == "$(jq -r .tree <<<"$1")" ]]
-jq -c . <<<"$1" >> "${0%/*}/selections"
-jq -c '{request:.,selected:["lean4-spec-auditor"]}' <<<"$1"
+bin=${0%/*}; mapfile -t settings < "$bin/settings"
+export LUNG_SELECTION_BINDING="$(<"$bin/catalog")" OPENROUTER_API_KEY=fixture LUNG_JUDGE_URL="http://127.0.0.1:${settings[2]}/decisions"
+exec "${settings[0]}" select "$@"
 SELECT
 printf '#!/bin/bash\njq -c '\''{request:(.base="stale"),selected:["lean4-spec-auditor"]}'\'' <<<"$1"\n' > "$T/bin/stale"
 chmod +x "$T/bin/select" "$T/bin/stale"
@@ -478,7 +487,7 @@ council_run reviewed "$T/bin/race" "$T/bin/select" || fail 'council run failed'
 after=$(git -C "$T/remote.git" rev-parse main)
 moved=$(<"$T/bin/moved")
 [ "$(git -C "$T/remote.git" reflog show --format=%H main)" = "$(printf '%s\n%s\n%s' "$after" "$moved" "$before")" ] || fail 'unexpected intermediate publication'
-jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and .[0].prior==[] and .[1].prior==["lean4-spec-auditor"] and .[2].prior==.[1].prior and .[2].base==$moved and .[2].commit==$sha' "$T/bin/selections" >/dev/null && ran_case || fail 'selection not refreshed'
+jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and all(.selected==["lean4-spec-auditor"] and .cost_pico==10000000) and (map(.request) | .[0].prior==[] and .[1].prior==["lean4-spec-auditor"] and .[2].prior==.[1].prior and .[2].base==$moved and .[2].commit==$sha)' "$T/bin/decisions" >/dev/null && ran_case || fail 'selection not refreshed'
 jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and map(.rounds)==[1,2,3] and .[0].verdict=="blocked" and .[0].request.round==1 and .[0].request.commit!=$sha and .[1].verdict=="clean" and .[1].request.round==2 and .[1].request.commit!=$sha and .[2].verdict=="clean" and .[2].request.round==2 and .[2].request.base==$moved and .[2].request.commit==$sha' "$T/bin/receipts" >/dev/null &&
   jq -e --arg sha "$after" '.rounds==2 and .landed==$sha' "$T/out" >/dev/null &&
   [ "$(git -C "$T/remote.git" show main:Example.lean)" = 'theorem claim (n : Nat) : n + 0 = n := rfl' ] && ran_case || fail 'council repair did not reach receiver'
@@ -492,4 +501,12 @@ for change in '.reviewer="different"' '.skill_sha256=("0"*64)' '.delivery="diffe
     timeout 10 "$ORCH" review "$req" "$T/work" >"$T/refusal" || rc=$?
   [ "$rc" = 2 ] && [ ! -s "$T/refusal" ] && ran_case || fail 'invalid binding did not refuse before launch'
 done
+subject=$(tail -1 "$T/bin/decisions" | jq -c .request)
+for change in '.delivery="other"' '.tree=("0"*40)' '.catalog=[]' '.' '.'; do
+  rc=0
+  (cd / && env -i "$T/bin/select" "$(jq -c "$change" <<<"$subject")" "$T/work") >"$T/refusal" || rc=$?
+  [ "$rc" != 0 ] && [ ! -s "$T/refusal" ] && ran_case || fail 'bad selection was accepted'
+done
+jq -se 'length==5 and .[3].selected==null and .[3].cost_pico==10000000 and .[4].selected==null and .[4].cost_pico==null' "$T/bin/decisions" >/dev/null &&
+  jq -se 'length==5 and all(.state_keys==["diff"] and .questions==["interface","lean4-spec-auditor"])' "$T/requests" >/dev/null && ran_case || fail 'wrong decision calls or accounting'
 ran_done test_cloud_lander

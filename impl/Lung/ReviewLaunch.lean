@@ -17,15 +17,19 @@ private def git (repo : String) (args : Array String) : IO String := do
 private def entries (journal home : String) : IO (List LungSpec.Entry) := do
   return (← LungSpec.AgentEnd.ioOpenReadOnly journal (some home)).2.toList
 
-private def run (j : Job) (repo : String) : IO UInt32 := do
+/-- The selector and specialist read the same immutable objects, never HEAD. -/
+def checkedDiff (repo base commit expectedTree : String) : IO String := do
   let gitRead := git repo
-  let tree ← gitRead #["rev-parse", "--verify", j.commit ++ "^{tree}"]
-  unless tree == j.tree ++ "\n" do return 2
-  discard <| gitRead #["merge-base", "--is-ancestor", j.base, j.commit]
-  let skill ← gitRead #["cat-file", "blob", j.base ++ ":" ++ j.skill]
+  let tree ← gitRead #["rev-parse", "--verify", commit ++ "^{tree}"]
+  unless tree == expectedTree ++ "\n" do throw (IO.userError "candidate tree mismatch")
+  discard <| gitRead #["merge-base", "--is-ancestor", base, commit]
+  gitRead #["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+    "--binary", "--full-index", base, commit, "--"]
+
+private def run (j : Job) (repo : String) : IO UInt32 := do
+  let diff ← checkedDiff repo j.base j.commit j.tree
+  let skill ← git repo #["cat-file", "blob", j.base ++ ":" ++ j.skill]
   unless approvedSkill j skill do return 2
-  let diff ← gitRead #["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-    "--binary", "--full-index", j.base, j.commit, "--"]
   let lock ← IO.FS.Handle.mk (j.root ++ "/launch.lock") .append
   unless ← lock.tryLock (exclusive := true) do return 2
   try
