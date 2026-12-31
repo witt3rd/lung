@@ -253,7 +253,7 @@ Five questions organize the review: can I trust the work (M1), direct it (M2), o
 | Objective | Key result for the first useful demonstration | KPI and evidence source | Baseline and qualification |
 |---|---|---|---|
 | M1. Trust consequential work | KR1.1 One authorized job reaches the intended recipient within its grant; the paired out-of-scope job has no effect. | Jobs with matching recipient evidence, authority and reconciled charge / attempted jobs; count unauthorized effects separately. Compare queue, recipient and meter. | Restricted local case demonstrated. No production ceiling established. |
-| M1 | KR1.2 One lost acknowledgment resolves without a second effect; one required rejection prevents publication. | Duplicate effects, unresolved effects, rejected candidates published. Target zero for the named cases, not a fleet-wide guarantee. | The restricted Git replay recovered a lost report without repeating the push. The rejection control remains separate. |
+| M1 | KR1.2 One lost acknowledgment resolves without a second effect; one required rejection prevents publication. | Duplicate effects, unresolved effects, rejected candidates published. Target zero for the named cases, not a fleet-wide guarantee. | The restricted Git replay recovered a lost report without repeating the push. Separately, rejection prevented publication on the same disposable target as approval and exemption (1.2.1). |
 | M1 | KR1.3 Feedback removes one avoidable escalation without losing a mandatory one. | Compare decisions on the same labelled cases before and after feedback. Count avoidable asks and missed mandatory asks separately. | Paired synthetic replay passed (1.3.2); a reduction in live owner interruptions is unmeasured. |
 | M2. Direct people and agents without managing infrastructure | KR2.1 One question and one edit return to the originating conversation through shared workers. | Completed journeys / requests, manual interventions, time to first useful result, attributable cost. Use session, queue and recipient, not dispatch count. | Two findings and one landed edit in six attempts; separate wake failures and the repair are recorded under 2.2.3. |
 | M2 | KR2.2 One bounded goal reaches acceptance and stops without manual queue management. | Accepted deliverables / agreed deliverables; unplanned owner interventions and extra tasks after completion, target zero in the example. | [Fresh LAN run](#live-stop-at-value): one accepted deliverable, no recovery or extra work. External supervision controlled host availability. |
@@ -278,14 +278,14 @@ For ongoing use, define the observation window and eligible population **before*
 
 | Objective | Satisfied | Partial | Missing | Unverified | Deferred | Total |
 |---|---:|---:|---:|---:|---:|---:|
-| M1 Trust | 7 | 3 | 0 | 0 | 0 | 10 |
+| M1 Trust | 8 | 2 | 0 | 0 | 0 | 10 |
 | M2 Direction | 7 | 4 | 0 | 1 | 0 | 12 |
 | M3 Operation | 3 | 3 | 0 | 0 | 0 | 6 |
 | M4 Continuity | 1 | 6 | 0 | 0 | 0 | 7 |
 | M5 Applications | 2 | 3 | 0 | 1 | 0 | 6 |
-| Product | 20 | 19 | 0 | 2 | 0 | 41 |
+| Product | 21 | 18 | 0 | 2 | 0 | 41 |
 | Engineering (3.3) | 2 | 0 | 0 | 1 | 0 | 3 |
-| **All** | **22** | **19** | **0** | **3** | **0** | **44** |
+| **All** | **23** | **18** | **0** | **3** | **0** | **44** |
 
 These counts measure **acceptance evidence**, not percentage complete. **Product KPIs** concern actual beneficiaries over an agreed period; the first demonstrations above are not adoption or reliability estimates. **Engineering health** includes runtime footprint, gate latency and cleanup failures, not evidence of user benefit by itself. Population, window, acceptable thresholds and accountable owner for ongoing KPIs still need agreement. Until then report only the named cases.
 
@@ -295,7 +295,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 | 1.1.2 | Satisfied | Isolated reservation race, settlement and retained hold (`665711f4`, `0077f835`). Keep. Do not claim provider enforcement. |
 | 1.1.3 | Satisfied | [Project read withdrawal](#project-read-withdrawal) at the edge gateway, not the earlier [directory lookup](docs/mission-reconciliation.md#identity-adapter-disposition-5f10ff69). |
 | 1.1.4 | Partial | Read-only checkout exercised (`1eba8231`). Keep jail controls; paired secret exclusion on the intended deployment is unconfirmed. |
-| 1.2.1 | Partial | `82aae7d1` supplies the inline path; `25ae401` used exemption. Keep the gate. Exact-base approval and rejection on the same target remain unconfirmed here. |
+| 1.2.1 | Satisfied | At `5920bf1b` (verification plan 7998), compiled `lung-work` and `lung-orchestrate` used the real pinned `land-direct` on one disposable local bare remote. Fixture policy rows, synthetic signed agent journal and external assessor. Rejection and malformed verdict caused no push. The assessor checked delivery, base, commit and tree; approval published exactly `1b0cf2b0` on `ef700a7a`. Exempt `ca7a9570` passed the ordinary gate without assessment. Separate lander probes refused an unvalidated commit (2) and a moved base (16); the recipient ref stayed unchanged on each refusal. |
 | 1.2.2 | Satisfied | Restricted `@db` Git case in `scripts/test_cleanroom_db_bootstrap.sh` (0083). After [Replay C](#six-story-replay-at-b1ff71a4), generation two now claims, completes unused work or observes the exact published commit. Not fleet-wide recovery. |
 | 1.2.3 | Satisfied | [Selective review](#selective-review) on request. Each of two independent corrections reopened only its dependent justification. |
 | 1.2.4 | Satisfied | Live Fleet Health changed after the `d7a100ae` rollout; browser and independent SQL agreed. Keep recipient observation distinct from a commit. |
@@ -347,7 +347,7 @@ These counts measure **acceptance evidence**, not percentage complete. **Product
 
 ### Epic 1.2. Accept results and recover truthfully (A, B, N, O)
 
-- **1.2.1 Publication.** As the owner I can require independent acceptance of the exact candidate or explicitly permit ordinary landing. **Done when** rejection blocks the candidate, approval permits only that candidate on the authorized base, and an ordinary exempt change still passes normal gates. **Source/observed:** inline gate `82aae7d1`; ordinary downstream edit `25ae401` after `f3d5094e`. The latter does not test independent approval. Compare file-profile and database delivery semantics; absence of policy is not permission. Remove residual coordinator machinery only after tracing its consumers.
+- **1.2.1 Publication.** As the owner I can require independent acceptance of the exact candidate or explicitly permit ordinary landing. **Done when** rejection blocks the candidate, approval permits only that candidate on the authorized base, and an ordinary exempt change still passes normal gates. **Satisfied in isolation:** see the verdict above. This covers the file-profile dispatch path with controlled policy responses, not a live assessor or all database logins. Earlier fixture attempts failed on an invalid commit subject and a missing journal. A failed mock continuation leaving the previous signed success intact repeatedly revalidated the rejected SHA without publishing it. The final control supplied an unavailable verdict on that retry. No claim of bounded recovery from stale success.
 - **1.2.2 Interrupted action.** As a returning operator I can resume without repeating publication. **Done when** a before-effect interruption permits legitimate completion and an after-effect retry finds the existing recipient commit without reissuing it. **Satisfied in isolation:** with 0083, a fresh supervisor home, the same enrolled login and an expired lease past deferral, delivery two published once before reservation or after unused preparation. After publication with the report withheld, it observed the exact Git ref without another model call or push. An uncertain start and a different tip both stopped for clarification. A separate fixture meter settled only after terminal outcome. Older grants, other recipients and live cross-host recovery are not demonstrated.
 - **1.2.3 Evidence and corrections.** As a reviewer I can see what justified a decision and which conclusion needs review after a correction. **Done when** changing one cited source reopens the dependent justification while an unrelated one stands. **Satisfied** for [review on request](#selective-review), not automatic invalidation or independent corroboration.
 - **1.2.4 Delivery.** As a customer I can distinguish a landed change from a working result. **Done when** I can observe the requested behavior at one target and distinguish it from an undeployed commit. **Partial:** the downstream Captain inspected the actual two-file documentation change. A software rollout needs its own recipient observation; no inference from a green lander.
