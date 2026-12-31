@@ -22,6 +22,8 @@ abbrev headOf : String → IO (Option String) :=
 
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
 abbrev runPort : Spec → IO.Ref Nat → Nat → AgentMode → IO Event :=
-  LungSpec.OrchestrateAgentRead.ioRunTaskAgent @Lung.OrchestrateWorkspace.git pump @Lung.OrchestrateEnd.readEnd
+  fun sp prev round mode =>
+    LungSpec.RepairEnd.withReader sp.journal (LungSpec.OrchestrateAgentRead.keyHomeOf sp.scratch) mode fun read =>
+      LungSpec.OrchestrateAgentRead.ioRunTaskAgent @Lung.OrchestrateWorkspace.git pump read sp prev round mode
 
 end Lung.OrchestrateTaskAgent

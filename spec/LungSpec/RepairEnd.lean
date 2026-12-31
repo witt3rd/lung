@@ -7,6 +7,8 @@ prior length separates current outcomes from history. Never slice billing. -/
 namespace LungSpec.RepairEnd
 open VbmOrchestrator
 
+variable {RoundEvent : Type}
+
 def since (n : Nat) (session : Bool) (es : List Entry) : AgentEnd.End :=
   { AgentEnd.endOf session es with outcome := AgentEnd.selectOutcome session (es.drop n) }
 
@@ -25,7 +27,7 @@ theorem cumulative (n : Nat) (session : Bool) (es : List Entry) :
 /-- On resume only, snapshot the authenticated prefix before launching the
 child. Journal verification failures propagate, never default to offset zero. -/
 def withReader (journal scratchHome : String) (mode : AgentMode)
-    (run : (String → Bool → Option String → IO AgentEnd.End) → IO Event) : IO Event := do
+    (run : (String → Bool → Option String → IO AgentEnd.End) → IO RoundEvent) : IO RoundEvent := do
   match mode with
   | .first => run @AgentEnd.ioReadEnd
   | .resume _ =>
@@ -34,11 +36,11 @@ def withReader (journal scratchHome : String) (mode : AgentMode)
       let (_, es) ← AgentEnd.ioOpenReadOnly path home
       return since n session es.toList
 
-theorem first (j h : String) (run : (String → Bool → Option String → IO AgentEnd.End) → IO Event) :
+theorem first (j h : String) (run : (String → Bool → Option String → IO AgentEnd.End) → IO RoundEvent) :
     withReader j h .first run = run @AgentEnd.ioReadEnd := rfl
 
 theorem resume (j h : String) (fb : Feedback)
-    (run : (String → Bool → Option String → IO AgentEnd.End) → IO Event) :
+    (run : (String → Bool → Option String → IO AgentEnd.End) → IO RoundEvent) :
     withReader j h (.resume fb) run = (do
       let (_, prior) ← AgentEnd.ioOpenReadOnly j (some h)
       run fun path session home => do

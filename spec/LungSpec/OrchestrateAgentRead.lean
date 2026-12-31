@@ -1,5 +1,6 @@
 import VbmOrchestrator
 import LungSpec.AgentEnd
+import LungSpec.RepairEnd
 import LungSpec.OrchestrateMainRead
 /-! # OrchestrateAgentRead: what the orchestrator's agent port decides (decision 0043; roadmap section 3, decision 0047)
 
@@ -160,7 +161,7 @@ def taskCommit (directPlanSubmit : Bool) (outcome : VbmWork.Outcome) (mode : Age
 def taskFinished (code : Nat) (outcome : Option VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) (cost : Nat)
     (directPlanSubmit : Bool := false) : Event :=
   let o := taskOutcome code outcome
-  .agentFinished o (taskCommit directPlanSubmit o mode headBefore head) cost
+  .agentFinished o (outcome.bind fun fresh => taskCommit directPlanSubmit fresh mode headBefore head) cost
 
 /-- One step of the copy of the agent's output: `none` when the stream ended (flush and stop); `some nl` for a chunk to write, `nl` saying the file is flushed after it (the chunk starts with a newline: it is read one byte at a time). -/
 def pumpStep (bytes : ByteArray) : Option Bool :=
@@ -519,9 +520,9 @@ theorem taskCommit_directPlanSubmit_nonDone (o : VbmWork.Outcome) (mode : AgentM
     taskCommit true o mode headBefore head = none := by
   simp [taskCommit, h]
 
-/-- A `scripts/task` round with no typed end reports `noEnd` and the round's commit and cost. -/
-theorem taskFinished_none (code cost : Nat) (mode : AgentMode) (headBefore head : Option String) :
-    taskFinished code none mode headBefore head cost = .agentFinished (LungSpec.AgentEnd.noEnd code) (roundCommit mode headBefore head) cost := rfl
+/-- Without a fresh outcome even an existing branch head is not a delivery. -/
+theorem taskFinished_none (code cost : Nat) (mode : AgentMode) (headBefore head : Option String) (plan : Bool) :
+    taskFinished code none mode headBefore head cost plan = .agentFinished (LungSpec.AgentEnd.noEnd code) none cost := rfl
 
 /-- A `scripts/task` round with a typed end reports it verbatim with the round's commit and cost. -/
 theorem taskFinished_some (code cost : Nat) (o : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) :
@@ -1190,11 +1191,12 @@ def ioRunProcess (sp : DirectAgentSpec) (args : Array String) (outFile : String)
 def ioRunAgentPort
     (commitWork : String → Option String → String → String → Option String → IO (Except String (Option String)))
     (sp : DirectAgentSpec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event :=
+  RepairEnd.withReader sp.journal (keyHomeOf sp.scratch) mode fun read =>
   runAgentPortM
     (fun dir => IO.FS.createDirAll dir)
     (fun p text => IO.FS.writeFile p text)
     (ioRunProcess sp)
-    @LungSpec.AgentEnd.ioReadEnd
+    read
     prev.get
     prev.set
     (commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun)
@@ -1220,11 +1222,12 @@ theorem ioRunAgentPort_eq
     (commitWork : String → Option String → String → String → Option String → IO (Except String (Option String)))
     (sp : DirectAgentSpec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) :
     ioRunAgentPort commitWork sp prev round mode =
+      RepairEnd.withReader sp.journal (keyHomeOf sp.scratch) mode fun read =>
       runAgentPortM
         (fun dir => IO.FS.createDirAll dir)
         (fun p text => IO.FS.writeFile p text)
         (ioRunProcess sp)
-        @LungSpec.AgentEnd.ioReadEnd
+        read
         prev.get
         prev.set
         (commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun)
@@ -1248,7 +1251,7 @@ theorem ioRunAgentPort_first
         | .ok o =>
           let r ← commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun
           pure (finished cost o r)) := by
-  simp [ioRunAgentPort, runAgentPortM, feedbackOf]
+  simp [ioRunAgentPort, RepairEnd.first, runAgentPortM, feedbackOf]
 
 /-- On a `.resume fb` round, `ioRunAgentPort` writes `framed fb` to `feedbackPath sp.scratch round` and passes `argsOf sp.prompt sp.journal (some (feedbackPath sp.scratch round))` to `ioRunProcess sp`. -/
 theorem ioRunAgentPort_resume
@@ -1256,12 +1259,16 @@ theorem ioRunAgentPort_resume
     (sp : DirectAgentSpec) (prev : IO.Ref Nat) (round : Nat) (fb : Feedback) :
     ioRunAgentPort commitWork sp prev round (.resume fb) =
       (do
+        let (_, prior) ← AgentEnd.ioOpenReadOnly sp.journal (some (keyHomeOf sp.scratch))
         IO.FS.createDirAll sp.scratch
         let feedback ← do
           IO.FS.writeFile (feedbackPath sp.scratch round) (framed fb)
           pure (some (feedbackPath sp.scratch round))
         let code ← ioRunProcess sp (argsOf sp.prompt sp.journal feedback) (outFile sp.scratch)
-        let e ← LungSpec.AgentEnd.ioReadEnd sp.journal sp.session (some (keyHomeOf sp.scratch))
+        let read : IO AgentEnd.End := do
+          let (_, es) ← AgentEnd.ioOpenReadOnly sp.journal (some (keyHomeOf sp.scratch))
+          pure (RepairEnd.since prior.size sp.session es.toList)
+        let e ← read
         let before ← prev.get
         let (after, cost) := roundCost before e.spent
         prev.set after
@@ -1270,7 +1277,7 @@ theorem ioRunAgentPort_resume
         | .ok o =>
           let r ← commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun
           pure (finished cost o r)) := by
-  simp [ioRunAgentPort, runAgentPortM, feedbackOf]
+  simp [ioRunAgentPort, RepairEnd.resume, runAgentPortM, feedbackOf]
 
 private def sampleDirectAgentSpec : DirectAgentSpec :=
   { bin := "lung-agent", cwd := "/wt", workdir := "/wt", journal := "j", scratch := "/s",

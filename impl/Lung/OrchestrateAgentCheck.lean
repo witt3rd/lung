@@ -47,14 +47,18 @@ def body (tmp : String) (run : Lung.OrchestrateAgent.Spec → IO.Ref Nat → Nat
   if (← (IO.FS.readFile s!"{tmp}/env") <|> pure "") != s!"{tmp}\n" then bad := bad ++ ["(a) the agent did not get the environment"]
   let out ← (IO.FS.readFile s!"{tmp}/scratch/agent.out") <|> pure ""
   unless has out "out-line" && has out "err-line" do bad := bad ++ [s!"(a) agent.out lacks a stream: {out}"]
+  let stale ← run (mk ja 2) prev 2 (.resume (.checks "failed"))
+  if !same stale (.agentFinished (LungSpec.AgentEnd.noEnd 2) none 0) then bad := bad ++ [s!"stale direct end: {repr stale}"]
   -- (b) a resume: the SAME session continued with the failure whole in a file; the cost is this round's, not the journal's total; nothing new to commit is a typed `none`
   let jb ← writeJournal tmp "b" [Rec.toEntry (call true (some 7)), Rec.toEntry (call true (some 5)), Rec.toEntry (call true (some 3)), LungSpec.Outcome.record doneO]
   let fb := Feedback.checks "tests failed: X\nsecond line"
   let prevB ← IO.mkRef 12
-  let eb ← run (mk jb) prevB 2 (.resume fb)
+  let next := s!"{tmp}/continued.journal"
+  let b := mk next
+  let eb ← run { b with launch := #["sh", "-ec", "cp \"$1\" \"$2\"; cp \"$1.sig\" \"$2.sig\"; shift 2; exec \"$@\"", "_", jb, next] } prevB 2 (.resume fb)
   if !same eb (.agentFinished doneO none 3) then bad := bad ++ [s!"(b) a resumed round reported {repr eb}, not done, no new commit and the 3 picodollars of this round"]
   let args := (← (IO.FS.readFile s!"{tmp}/args") <|> pure "")
-  if args != s!"--continue\n{jb}\n--message-file\n{tmp}/scratch/feedback-2.txt\n" then bad := bad ++ [s!"(b) a resume was started with {args.replace "\n" " "}"]
+  if args != s!"--continue\n{next}\n--message-file\n{tmp}/scratch/feedback-2.txt\n" then bad := bad ++ [s!"(b) a resume was started with {args.replace "\n" " "}"]
   if (← (IO.FS.readFile s!"{tmp}/scratch/feedback-2.txt") <|> pure "") != LungSpec.OrchestrateAgentRead.framed fb then bad := bad ++ ["(b) the feedback file is not the framed failure"]
   -- (c) a blocked end commits nothing, even with a change in the worktree
   let jc ← writeJournal tmp "c" [Rec.toEntry (call true (some 1)), LungSpec.Outcome.record (.blocked .budget "spent" [])]
