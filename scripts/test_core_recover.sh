@@ -191,6 +191,28 @@ newmock ',"retention":"unattested"'
 wenv run-n "$(wprofile "$port" b1 true)" LUNG_JOURNAL="$T/jn" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "N: an unattested provider failed the run"
 grep -q "report from agent: \[blocked(missingInput)" "$T/out1" && grep -q "\[memory\] NOT retained lung:run-n:outcome: retention" "$T/out1" && [ "$(recs "$T/jn" memory.unretained)" = 3 ] && [ "$(recs "$T/jn" memory.retained)" = 0 ] && ran_case || fail "N: three unretained (retention) records and the report expected"
 
+# Native lookup and retain share a retention field with the normalized wire.
+# Check actual model input and terminal write receipts, not merely exit status.
+for label in attested unattested omitted malformed unknown; do
+  case $label in
+    omitted) signal='{}' ;;
+    malformed) signal='{"retention":true}' ;;
+    unknown) signal='{"retention":"unknown"}' ;;
+    *) signal=$(jq -cn --arg r "$label" '{retention:$r}') ;;
+  esac
+  replies=$(jq -cn --argjson s "$signal" '{outcome:"evidence",degraded:false} as $g |
+    {"/lookup":($s+$g+{results:[$g+{results:[{document_id:"n1",content:"native lantern"}]}]}),
+     "/retain":($s+{status:"created",document_id:"n2"})}')
+  newmock ",\"native_replies\":$replies"
+  j="$T/native-$label"
+  profile=$(wprofile "$port" b1 true | jq -c '.memory_url |= rtrimstr("/memory")')
+  wenv "native-$label" "$profile" LUNG_JOURNAL="$j" timeout 60 .lake/build/bin/lung-agent 'Compute.' > "$T/out1" 2>&1 || fail "native $label turn"
+  [ "$(recs "$j" memory.call)" = 4 ] && [ "$(count '^memory retain b1$')" = 3 ] || fail "native $label calls"
+  jq -e --arg label "$label" '([.messages[] | select(.role=="user") | .content | tostring | contains("native lantern")] | any) == ($label=="attested")' "$T/bo/1.json" >/dev/null && ran_case || fail "native $label recall"
+  if [ "$label" = attested ]; then good=3; else good=0; fi
+  [ "$(recs "$j" memory.retained)" = "$good" ] && [ "$(recs "$j" memory.unretained)" = "$((3-good))" ] && ran_case || fail "native $label receipts"
+done
+
 # O: OFF IS TODAY, for the retain too: the switch unset or 0 with a write bank in the profile, or on with no write bank: no retain record, no retain post, and the journal's stored texts and events are the run that never heard of memory
 # (a fresh mock for each run: it numbers the model's tool calls across a whole server, so two runs on one server differ in those ids)
 newmock ''

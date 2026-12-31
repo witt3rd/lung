@@ -2973,7 +2973,27 @@ theorem native_empty_iff (status : String) (degraded : Bool) (records : List Rec
 example : lookupOutcome "empty" false [] = .empty := by decide +kernel
 example : lookupOutcome "incomplete" true [] = .unavailable .provider := by decide +kernel
 
+/-- Prospecta Engine.Retention: only an explicit attestation admits strict ZDR.
+Legacy responses without the field are unattested; invalid fields stay errors. -/
+def nativeRetention (j : Json) : Option Attestation :=
+  match j.getObjVal? "retention" with
+  | .error _ => some .unattested
+  | .ok (.str s) => Attestation.ofWord? s
+  | _ => none
+
+theorem native_attested_iff (j : Json) : nativeRetention j = some .attested ↔
+    str j "retention" = some "attested" := by
+  unfold nativeRetention str
+  cases j.getObjVal? "retention" with
+  | error => simp
+  | ok v => cases v <;> simp [Attestation.ofWord?] <;> split <;> simp_all
+
+example : nativeRetention (Json.mkObj [("retention", "attested")]) = some .attested := by decide +kernel
+example : nativeRetention (Json.mkObj []) = some .unattested := by decide +kernel
+example : nativeRetention (Json.mkObj [("retention", .bool true)]) = none := by decide +kernel
+
 private def nativeLookup (bank : String) (j : Json) : Option RecallReply := do
+  let retention ← nativeRetention j
   let .arr #[group] ← (j.getObjVal? "results").toOption | none
   let .arr items ← (group.getObjVal? "results").toOption | none
   let status ← str j "outcome"
@@ -2981,26 +3001,30 @@ private def nativeLookup (bank : String) (j : Json) : Option RecallReply := do
   guard (str group "outcome" == some status && group.getObjValD "degraded" == .bool degraded)
   let records ← items.toList.zipIdx.mapM fun (item, i) => do
     Record.ofJson (← lookupItemToRecord bank i item)
-  return ⟨lookupOutcome status degraded records, .unattested⟩
+  return ⟨lookupOutcome status degraded records, retention⟩
 
-/-- Normalize a standalone REST response from `/lookup` or `/retain` into the `MemoryWire` envelope.
-    Responses that already carry `"retention"` (including `/docs/*`) pass through unchanged. -/
+/-- Prospecta Retain.Decision.status: withdrawal and conflict can also name a
+    document. Only ordinary successful writes are retention receipts. -/
+private def nativeRetain (j : Json) : Option RetainReply := do
+  let status ← str j "status"
+  guard (["created", "replaced", "unchanged"].contains status)
+  return ⟨.retained (← str j "document_id"), ← nativeRetention j⟩
+
+/-- Native payloads are identified by their operation-specific fields, not
+    by retention, which both protocols carry. Preserve wire and doc replies. -/
 def normalizeNativeResponse (op bank body : String) : String :=
   match Json.parse body with
   | .error _ => body
   | .ok j =>
-    match str j "retention" with
-    | some _ => body
-    | none =>
-      match op with
-      | "retain" =>
-        match str j "document_id" with
-        | some id =>
-          (Json.mkObj [("status", "retained"), ("id", .str id), ("retention", "unattested")]).compress
-        | none => body
-      | "search" | "recall" =>
-        ((nativeLookup bank j).getD bad).toJson.compress
-      | _ => body
+    match op with
+    | "retain" =>
+      if (j.getObjVal? "document_id").isOk then
+        ((nativeRetain j).getD ⟨.unavailable .malformed, .unattested⟩).toJson.compress
+      else body
+    | "search" | "recall" =>
+      if (j.getObjVal? "results").isOk then ((nativeLookup bank j).getD bad).toJson.compress
+      else body
+    | _ => body
 
 /-- Concrete kernel witnesses for `stripMemoryBaseUrl`. -/
 example : stripMemoryBaseUrl "http://127.0.0.1:8099/lung-memory/1" = "http://127.0.0.1:8099" := by decide +kernel

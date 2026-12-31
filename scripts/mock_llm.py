@@ -139,6 +139,7 @@ class H(BaseHTTPRequestHandler):
         if mem.get("token") and self.headers.get("Authorization") != f"Bearer {mem['token']}": status, out = 401, json.dumps({"error": "unauthorized"})
         elif mode == "status": status, out = mem.get("status", 503), json.dumps({"error": "mock provider refusal"})
         elif mode == "garbage": out = "this is not json"
+        elif self.path in mem.get("native_replies", {}): out = json.dumps(mem["native_replies"][self.path])
         elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "unknown bank: " + next(b for b in banks if b in mem["unknown_banks"]), "retention": att})
         elif op == "retain" and mem.get("refuse_duplicate_text") and any(b == req.get("bank", "") and s != req.get("source", "") and v["text"] == req.get("text", req.get("content", "")) for (b, s), v in kept.items()):
             status, out = 409, json.dumps({"error": "the same content is already stored under another source"})
