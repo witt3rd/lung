@@ -267,6 +267,32 @@ inherited_red() {
 
 # ---- --push SHA, the second step: push exactly the commit --validate returned (pinned), a fast-forward of the base. No check runs again: the commit IS what was checked. A moved base is typed (exit 16,
 # `moved`) and nothing is pushed: the caller validates again.
+# Validation is not authorization. Read the enrollment from the accepted
+# commit, independently of the caller's config and the candidate checkout.
+publication() {
+  local entry next policy tree port
+  entry=$(git -C "$top" ls-tree --full-tree "$bsha" -- "$LAND_PUBLICATION") || stop 12 refused 'cannot read publication policy'
+  [ -n "$entry" ] || return 0
+  step=publication
+  [[ $entry == '100644 blob '* ]] || stop 12 refused 'invalid publication policy'
+  next=$(git -C "$top" ls-tree --full-tree "$sha" -- "$LAND_PUBLICATION") || stop 12 refused 'cannot read candidate policy'
+  [[ $next == '100644 blob '* ]] || stop 12 refused 'publication policy cannot be removed'
+  [ -n "$expected" ] || stop 12 refused 'review required: use --validate then --expected-base OID --push SHA'
+  policy=$(git -C "$top" rev-parse --verify "$bsha:$LAND_PUBLICATION") || stop 12 refused 'missing policy object'
+  tree=$(git -C "$top" rev-parse --verify "$sha^{tree}") || stop 12 refused 'missing candidate tree'
+  [[ ${HOME:-} = /* ]] || stop 12 refused 'operator home unavailable'
+  port=$HOME/.local/libexec/vbm-land/authorize
+  [ -x "$port" ] || stop 12 refused 'publication authority unavailable'
+  jq -cn --arg remote "$remote" --arg ref "refs/heads/$base" --arg base "$bsha" --arg commit "$sha" \
+    --arg tree "$tree" --arg policy "$policy" '{remote:$remote,ref:$ref,base:$base,commit:$commit,tree:$tree,policy:$policy}' \
+    >"$run/subject" || stop 12 refused 'cannot encode publication subject'
+  (cd / && bounded "$st" 'publication authority' /usr/bin/env -i "$port" "$top" <"$run/subject") >"$run/permit" ||
+    stop 12 refused 'publication not authorized'
+  { printf 'approve '; cat "$run/subject"; } >"$run/required" || stop 12 refused 'cannot encode expected authorization'
+  cmp -s "$run/required" "$run/permit" || stop 12 refused 'missing or mismatched publication authorization'
+  holdcheck; freezecheck
+  step=push
+}
 if [ "$pushmode" = 1 ]; then
   step=push; sha=$tip0; pin=refs/vbm-land/validated/$tip0
   fetch_base "$gt" "$top" || die "cannot fetch $remote $base (timed out or failed)"
@@ -296,6 +322,7 @@ HOOK
     chmod +x "$run/exact/pre-push"
     opts=(-c "core.hooksPath=$run/exact")
   fi
+  publication
   if ! bounded "$gt" "git push" git -C "$top" "${opts[@]}" push -q "$remote" "$sha:refs/heads/$base" 2>"$run/push.log"; then
     fetch_base "$gt" "$top" || die "cannot fetch $remote $base (timed out or failed)"
     if git -C "$top" merge-base --is-ancestor "$sha" "$remote/$base"; then echo "land-direct: the push reported a failure but ${sha:0:12} is in $base: landed"
@@ -425,6 +452,7 @@ while :; do
   fi
   holdcheck; freezecheck   # the verdict is only good while nobody has held or frozen landing
   [ "$dry" = 0 ] || break
+  publication
   if bounded "$gt" "git push" git -C "$wt" push -q "$remote" "$sha:refs/heads/$base" 2>"$run/push.log"; then break; fi   # a plain push: the remote refuses what is not a fast-forward, and that refusal is the arbiter between landers
   # refused or timed out: ask the remote. Our commit in it = it was accepted after all; the base moved on = lost the race, again; neither = a real refusal, not retried
   fetch_base "$gt" "$wt" || die "cannot fetch $remote $base (timed out or failed)"

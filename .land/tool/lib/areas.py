@@ -176,6 +176,8 @@ def decide(areas, prot, changes, rc):
             if not owners and not gd:
                 owners = enclosing(areas, p)
                 if not owners:
+                    if "/" not in p and p.endswith(".md") and st != "D":
+                        continue
                     unmapped.add(p)
                     full = True
             for n in owners:

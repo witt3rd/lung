@@ -3,6 +3,7 @@ LAND_HOME=.land                          # the ONE folder that holds everything 
 LAND_DIR=$LAND_HOME/tool                 # the vendored tool folder: replaced whole on every install, never edited
 LAND_PIN=$LAND_HOME/PIN                  # version, commit and checksum of the vendored tool (OUTSIDE tool/, so replacing tool/ never removes it)
 LAND_MANIFEST_FILE=$LAND_DIR/MANIFEST.sha256   # the per-file checksum list of the vendored tool
+LAND_PUBLICATION=$LAND_HOME/publication  # accepted publication policy (data, never executed)
 LAND_CONF_FILE=$LAND_HOME/land.conf      # the repository's own settings
 LAND_HOOKS_DEFAULT=$LAND_HOME/land.d     # the repository's own hooks
 LAND_SIGNERS_FILE=$LAND_HOME/land.signers   # who may sign releases
