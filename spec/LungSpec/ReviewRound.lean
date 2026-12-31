@@ -150,18 +150,16 @@ example : (read []).rounds = 0 ∧ line [] = ReviewTool.verdictLine [] :=
   ⟨rfl, line_zero_rounds [] rfl⟩
 
 /-- Non-vacuity witness for `line_reviewed`: `roundOne` has `rounds > 0` and
-`completed = some []` (checked by `#guard` above; given the codec roundtrips for
-`Stored.decodeAssistant` and `ReviewTool.argsReview`), so `line_reviewed` applies. -/
-example
-    (hd : Stored.decodeAssistant (Stored.encodeAssistant "" (ReviewTool.reportCalls "{\"findings\":[]}")) =
-      some ("", ReviewTool.reportCalls "{\"findings\":[]}"))
-    (ha : ReviewTool.argsReview "{\"findings\":[]}" = some ([] : Review)) :
-    (read roundOne).rounds > 0 ∧
+`completed = some []`, so `line_reviewed` applies unconditionally. -/
+example : (read roundOne).rounds > 0 ∧
     (read roundOne).completed = some [] ∧
     line roundOne =
       ((ReviewTool.reviewJsonOf (some ([] : Review))).setObjVal! "verdict"
         (.str (if VbmWork.hasFix ([] : Review) then "blocked" else if ([] : Review).isEmpty then "clean" else "notes"))
         |>.setObjVal! "rounds" (toJson (read roundOne).rounds)).compress := by
+  have hd : Stored.decodeAssistant (Stored.encodeAssistant "" (ReviewTool.reportCalls "{\"findings\":[]}")) =
+      some ("", ReviewTool.reportCalls "{\"findings\":[]}") := by native_decide
+  have ha : ReviewTool.argsReview "{\"findings\":[]}" = some ([] : Review) := by native_decide
   have hcomp : (read roundOne).completed = some [] := by
     dsimp only [ReviewTool.reportCalls, ReviewTool.reportName] at hd
     dsimp only [read, roundOne, ReviewTool.replyEntry, ReviewTool.reportCalls, ReviewTool.machineCalls, marker]
