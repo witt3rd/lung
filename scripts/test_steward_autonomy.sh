@@ -369,6 +369,9 @@ runs --wake-file "$T/wake13.json" || fail 'lost report wake failed'
 pid=00000000-0000-7000-8000-000000000002
 key=direction-$pid-next
 docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
+-- The actual outcome wake has no inline capacity override. Supply the same
+-- spare capacity as the hint below despite other projects' queued fixtures.
+update lung.host_profiles set limits=jsonb_set(limits,'{slots}','18') where host_id='h1';
 insert into lung.goals(goal_id,project_id,slug,title,metric,target,priority)
 values(gen_random_uuid(),'$pid','restore','Recover the receipt','receipt',1,1);
 insert into lung.scopes(scope_id,kind,slug,title,project_id,metadata)
@@ -396,6 +399,38 @@ runq snapshot pool | jq -se --arg key "$key" --arg pid "$pid" '
       contains("Recover the original") and contains("Verify recovery") and contains("fixture-pin") and
       (contains("private-control")|not) and (contains("unrelated-control")|not)))' >/dev/null && ran_case || fail 'direction was not a single scoped report'
 
+# Two prepaid reports: a real finish wakes review once, never planning.
+proposal=$(jq -cn '{disposition:"propose",scope:"isolated_verification",goal:"restore",story:"case",title:"Recover",rationale:"Unverified",done_when:"Observe the recipient"}')
+for variant in stale malformed accepted; do
+  source_id=direction-$pid-$variant
+  review_id=$source_id-review
+  docker exec -i "$ID" psql -XAtq -U postgres -v ON_ERROR_STOP=1 <<SQL
+insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
+select gen_random_uuid(),'$pid','operator','upsert_provider',jsonb_build_object('task_budget',jsonb_build_object('assignments',jsonb_build_object(
+ '$source_id',jsonb_build_object('kind','direction','project','demo','project_id','$pid','criterion_revision','$variant','context','Assess','allowance_usd','0.15','fuse_usd','0.75'),
+ '$review_id',jsonb_build_object('kind','direction','project','demo','project_id','$pid','criterion_revision','$variant-review','review_of','$source_id','revision','tip','goal','restore','story','case','allowance_usd','0.40','fuse_usd','0.75')))),max(version)+1 from lung.project_provider_history where project_id='$pid';
+SQL
+  jq --arg lane "$variant" '.lane=$lane' "$T/direction" > "$T/start-pair"
+  runs --wake-file "$T/start-pair" || fail 'proposal wake'
+  claim=$(runq claim pool "$source_id" 30); msg=$(jq -er .msg_id <<<"$claim")
+  rev=tip; doc=$proposal
+  if [[ $variant == stale ]];then rev=other;fi
+  if [[ $variant == malformed ]];then doc='{}';fi
+  runq finish pool "$msg" 1 "$(jq -nc --arg id "$source_id" --arg revision "$rev" --arg reply "$doc" '{id:$id,project:"demo",outcome:"finding",kind:"report",revision:$revision,reply:$reply}')" >/dev/null
+  runq snapshot pool | jq -se --arg id "$source_id" '[.[]|.body|select(.kind=="outcome_wake" and .item_id==$id)]|first' > "$T/pair-wake" || fail 'missing outcome wake'
+  wake_claim=$(runq claim pool "$(jq -er .id "$T/pair-wake")" 30)
+  runs --wake-file "$T/pair-wake" || fail 'review wake'
+  expected=0; if [[ $variant == accepted ]];then expected=1;fi
+  jq -e --argjson n "$expected" '.dispatched==$n and .plan_dispatched==0' "$T/out" >/dev/null && ran_case || fail "outcome wake $variant"
+  runq finish pool "$(jq -er .msg_id <<<"$wake_claim")" 1 '{"outcome":"done","kind":"steward"}' >/dev/null
+  jq --arg lane "$variant-replay" '.lane=$lane' "$T/direction" > "$T/again-pair"
+  runs --wake-file "$T/again-pair" && jq -e '.dispatched==0 and .plan_dispatched==0' "$T/out" >/dev/null && ran_case || fail 'review replay'
+  runq snapshot pool | jq -se --arg key "$review_id" --arg variant "$variant" --arg reply "$proposal" --arg msg "$msg" '
+    [.[]|.body|select(.id==$key)] | if $variant=="accepted" then length==1 and (.[0]|
+      .task_kind=="report" and .deliverable=="finding" and .retries==0 and .allowance_usd=="0.40" and
+      (.intent|split("\n")[1]|fromjson|.reply==$reply and .proposal_id==($msg|tonumber))) else length==0 end' >/dev/null && ran_case || fail "paired $variant"
+done
+
 # A named assessment is not authority for a newly ready implementation.
 docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL
 insert into lung.initiatives(initiative_id,project_id,goal_id,slug,title,status,next_step,priority)
@@ -413,7 +448,7 @@ alter table lung.initiatives add column if not exists criterion_revision uuid;
 update lung.initiatives set next_step='verify_outcome',criterion_revision=gen_random_uuid(),summary='Rehearse recovery first' where project_id='$pid';
 insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
 select gen_random_uuid(),project_id,'operator','upsert_provider',jsonb_build_object('task_budget',jsonb_build_object('assignments',jsonb_build_object(
- 'verify-'||initiative_id||'-'||criterion_revision,jsonb_build_object('kind','verify_outcome','project','demo','project_id',project_id,'initiative_id',initiative_id,'criterion_revision',criterion_revision,'allowance_usd','0.15','fuse_usd','0.75')))),2
+ 'verify-'||initiative_id||'-'||criterion_revision,jsonb_build_object('kind','verify_outcome','project','demo','project_id',project_id,'initiative_id',initiative_id,'criterion_revision',criterion_revision,'allowance_usd','0.15','fuse_usd','0.75')))),5
 from lung.initiatives where project_id='$pid';
 SQL
 for step in first again stale; do

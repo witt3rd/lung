@@ -110,4 +110,29 @@ private def issued : Json := Json.mkObj [("task_budget",Json.mkObj [("assignment
 #guard (pair issued "pid" "steward:demo" ["goal"]).isSome
 #guard (pair issued "pid" "steward:other" ["goal"]).isNone
 #guard (pair issued "pid" "steward:demo" []).isNone
+/-- Preserve the singleton assessment. A paired reviewer evaluates the exact
+proposal instead of receiving a second instruction to pick a new outcome. -/
+def commission (funding : Json) (pid steward : String) (goals lines : List String)
+    (rows : List Json) : Option (String × Json) := do
+  if let some a := mandate funding pid steward then return (a.id, body a lines)
+  let p ← pair funding pid steward goals
+  let a ← next p rows
+  let request := body a lines
+  if a.id != p.reviewer.id then return (a.id, request)
+  let intent := "Read only. No commands that change state. " ++ a.context ++
+    "\nProject goals and dispositions:\n" ++ String.intercalate "\n" lines
+  return (a.id, (request.setObjVal! "intent" (.str intent)).setObjVal! "done_when"
+    "Return the exact proposal_id, decision and reason JSON; do not commission work.")
+
+private def journey : Option Bool := do
+  let p ← pair issued "pid" "steward:demo" ["goal"]
+  let row := (receipt.setObjVal! "id" (.str p.source.id)).setObjVal! "body"
+    ((receipt.getObjValD "body").setObjVal! "id" (.str p.source.id))
+  let run := commission issued "pid" "steward:demo" ["goal"] []
+  let (first,_) ← run []
+  let (second,brief) ← run [row]
+  let funded ← WorkProfile.fundedBody issued "pool" second none brief
+  return first == p.source.id && second == p.reviewer.id && first != second &&
+    WorkItem.delivery funded == .report && (run [row,Json.mkObj [("id",.str second)]]).isNone
+#guard journey == some true
 end LungSpec.DirectionReview
