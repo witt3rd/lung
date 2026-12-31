@@ -19,7 +19,7 @@ structure Pair where
 
 private def field (j : Json) (k : String) := (j.getObjValAs? String k).toOption
 
-private def named (pid steward id : String) (g : Json) : Option Mandate := do
+def named (pid steward id : String) (g : Json) : Option Mandate := do
   let row := Json.mkObj [("task_budget",g)]
   guard (WorkProfile.commissionTerms row).isSome
   mandate (Json.mkObj [("task_budget",Json.mkObj [("assignments",Json.mkObj [(id,g)])])]) pid steward
