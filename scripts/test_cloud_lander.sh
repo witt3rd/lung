@@ -375,7 +375,8 @@ done
 # LAN: actual two-step lander, first candidate rejected, repaired one accepted.
 mkdir -p "$T/work/.land"
 echo 'LAND_TEST_CMD=test -s work.txt' > "$T/work/.land/land.conf"
-git -C "$T/work" add .land/land.conf
+cp .agents/skills/lean4-spec-auditor/SKILL.md "$T/work/audit.md"
+git -C "$T/work" add .land/land.conf audit.md
 git -C "$T/work" commit -qm 'chore: install fixture checks'
 git clone -q --bare "$T/work" "$T/remote.git"
 git -C "$T/remote.git" config core.logAllRefUpdates true
@@ -412,10 +413,12 @@ local_gate stale-gate 1 || fail 'stale repair failed to report'
 kill "$MOCK_LLM_PID"; MOCK_LLM_PID=''
 # Reviewer, continuing author, reviewer, then reviewer again on a moved base.
 clean='{"tool_calls":[{"name":"report_findings","arguments":{"findings":[]}}]}'
-MOCK_LOG="$T/council.log" mock_serve "{\"replies\":[{\"tool_calls\":[{\"name\":\"report_findings\",\"arguments\":{\"findings\":[{\"declaration\":\"claim\",\"severity\":\"fix\",\"why\":\"state the actual equality\"}]}}]},$reply,$clean,$clean]}"
+MOCK_LOG="$T/council.log" mock_serve "{\"cost\":0.0001,\"replies\":[{\"tool_calls\":[{\"name\":\"report_findings\",\"arguments\":{\"findings\":[{\"declaration\":\"claim\",\"severity\":\"fix\",\"why\":\"state the actual equality\"}]}}]},$reply,$clean,$clean]}"
 MOCK_LLM_PID=$srv
-printf '%s\n' "$AGENT" "$port" > "$T/bin/settings"
-cp .agents/skills/lean4-spec-auditor/SKILL.md "$T/bin/skill"
+printf '%s\n' "$ORCH" "$port" > "$T/bin/settings"
+mkdir "$T/bin/independent"
+jq -nc --arg root "$T/bin/independent" --arg digest "$(sha256sum "$T/work/audit.md" | cut -d' ' -f1)" \
+  '{delivery:"delivery",author:"coder",role:"lean4-spec-auditor",policy:"accepted",reviewer:"independent",root:$root,skill:"audit.md",skill_sha256:$digest,model:"mock",allowance_usd:"0.01",fuse_usd:"0.03",calls_per_hour:60,wall_s:30}' > "$T/bin/binding"
 # Typed selector fixture: only one of two catalog entries is relevant.
 cat > "$T/bin/select" <<'SELECT'
 #!/bin/bash
@@ -433,24 +436,9 @@ cat > "$T/bin/review" <<'REVIEW'
 set -euo pipefail
 bin=${0%/*}; mapfile -t settings < "$bin/settings"
 [[ $PWD == / && -z ${LUNG_LAND_TOKEN+x} && -z ${GITHUB_TOKEN+x} ]]
-jq -e '.role=="lean4-spec-auditor" and .policy=="accepted"' <<<"$1" >/dev/null
-commit=$(jq -r .commit <<<"$1"); base=$(jq -r .base <<<"$1")
-[[ $(git -C "$2" rev-parse "$commit^{tree}") == "$(jq -r .tree <<<"$1")" ]]
-d="$bin/independent"; mkdir -p "$d"
-work=$(mktemp -d "$d/work.XXXXXX")
-git -C "$2" archive "$commit" | tar xf - -C "$work"
-export HOME="$d" LUNG_HOME="$d/home" LUNG_JOURNAL="$d/review" LUNG_WORKDIR="$work" LUNG_PY_STATE="$d/state"
-export LUNG_BASE_URL="http://127.0.0.1:${settings[1]}/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_MAX_TASKS=1 LUNG_JAIL_WORK_RO=1
-{ echo "$1"; git -C "$2" diff "$base" "$commit"; } > "$d/request"
-if [[ -e $LUNG_JOURNAL ]]; then
-  expected=$(( $(wc -l < "$bin/receipts") + 1 ))
-  args=(--continue "$LUNG_JOURNAL" --message-file "$d/request")
-else
-  expected=1
-  args=("$(cat "$bin/skill" "$d/request")")
-fi
-timeout 30 "${settings[0]}" --no-orient --no-skills --reviewer --session "${args[@]}" >"$d/out" 2>&1
-"${settings[0]}" review "$LUNG_JOURNAL" | jq -ce --argjson req "$1" --argjson expected "$expected" 'select(.rounds==$expected) | . + {request:$req,reviewer:"independent"}' | tee -a "$bin/receipts"
+export LUNG_BASE_URL="http://127.0.0.1:${settings[1]}/v1" LUNG_API_KEY=x LUNG_MAX_TASKS=1 LUNG_DEPTH=1
+export LUNG_REVIEW_BINDING="$(<"$bin/binding")"
+"${settings[0]}" review "$@" | tee -a "$bin/receipts"
 REVIEW
 # Advance only the disposable recipient after the first clean review.
 cat > "$T/bin/race" <<'RACE'
@@ -494,4 +482,14 @@ jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and .[0].prior==[] and
 jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and map(.rounds)==[1,2,3] and .[0].verdict=="blocked" and .[0].request.round==1 and .[0].request.commit!=$sha and .[1].verdict=="clean" and .[1].request.round==2 and .[1].request.commit!=$sha and .[2].verdict=="clean" and .[2].request.round==2 and .[2].request.base==$moved and .[2].request.commit==$sha' "$T/bin/receipts" >/dev/null &&
   jq -e --arg sha "$after" '.rounds==2 and .landed==$sha' "$T/out" >/dev/null &&
   [ "$(git -C "$T/remote.git" show main:Example.lean)" = 'theorem claim (n : Nat) : n + 0 = n := rfl' ] && ran_case || fail 'council repair did not reach receiver'
+jq -se 'map(.spentPico)==[100000000,100000000,100000000] and map(.cumulativePico)==[100000000,200000000,300000000]' "$T/bin/receipts" >/dev/null && ran_case || fail 'review spend not reconciled'
+# Reusing the root with a different reviewer or a changed skill must not
+# start a fourth review or return a receipt, even on an otherwise valid request.
+req=$(tail -1 "$T/bin/receipts" | jq -c .request)
+for change in '.reviewer="different"' '.skill_sha256=("0"*64)' '.delivery="different"'; do
+  rc=0
+  env -i PATH="$PATH" LUNG_REVIEW_BINDING="$(jq -c "$change" "$T/bin/binding")" LUNG_BASE_URL=http://127.0.0.1:1 \
+    timeout 10 "$ORCH" review "$req" "$T/work" >"$T/refusal" || rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$T/refusal" ] && ran_case || fail 'invalid binding did not refuse before launch'
+done
 ran_done test_cloud_lander

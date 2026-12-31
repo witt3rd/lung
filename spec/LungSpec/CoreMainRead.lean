@@ -10,6 +10,7 @@ import LungSpec.Instances
 import LungSpec.MemoryPlan
 import LungSpec.MeshPlan
 import LungSpec.CallTotals
+import LungSpec.ReviewLaunch
 import LungSpec.HostDrive
 /-! # LungSpec.CoreMainRead: what `lung-agent`'s command line decides, as pure functions (decision 0043, decision 0047)
 
@@ -550,6 +551,9 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
   let (lim, texts, evs, srcs) ← match h.rebuild entries with
     | .ok r => pure r
     | .error err => return ← emitM h.println h.eprintln (RecoverPlan.failedSay err)
+  let some lim := ReviewLaunch.resumeLimits reviewerFlag lim entries.toList | do
+    finish
+    return ← emitM h.println h.eprintln (refusalOut "reviewer spend exhausted or unknown")
   let flush ← match ← h.archive jr path mem chatFlag requireSig (some entries.toList) with
     | .ok action => pure action
     | .error line => finish; return ← emitM h.println h.eprintln (refusalOut line)
