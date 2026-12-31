@@ -5,7 +5,7 @@ import LungSpec.CallTotals
 import LungSpec.JudgeRound
 import LungSpec.CloudLanderPlan
 import LungSpec.OrchestrateDrive
-import LungSpec.CouncilPort
+import LungSpec.CouncilSelection
 /-! # OrchestrateMainRead: the entry and port wiring of `lung-orchestrate`, decided (decision 0043; roadmap section 3, decision 0047)
 
 `Lung.OrchestrateMain` is the composition root of the orchestrated worker: it reads one run spec, builds the ports and prints the one report. Every decision it used to take lives here, as total functions of typed data, and the
@@ -444,28 +444,52 @@ def cloudLanderConfigFromEnvM {m : Type → Type} [Monad m]
 /-- Monadic port record matching `Lung.Orchestrate.Ports` over an arbitrary monad `m`. -/
 abbrev PortsM := LungSpec.OrchestrateDrive.PortsM
 
+/-- Configuration checks the catalog against any explicitly requested roster.
+The catalog is not itself the initial selection: preserve the input's existing
+obligations, including an explicitly required full roster. -/
+def initialCouncil (cfg : VbmOrchestrator.Config) (rules : CouncilSelection.Rules) : Option VbmOrchestrator.Config :=
+  (CouncilPort.configure cfg rules.policy).map fun effective => { effective with reviewers := cfg.reviewers }
+
+theorem initial_preserves (cfg : VbmOrchestrator.Config) (rules : CouncilSelection.Rules)
+    (out : VbmOrchestrator.Config) (h : initialCouncil cfg rules = some out) :
+    out.reviewers = cfg.reviewers ∧ out.fuse = cfg.fuse ∧
+      (cfg.reviewers = [] ∨ cfg.reviewers = rules.policy.roles) := by
+  simp only [initialCouncil, CouncilPort.configure] at h
+  split at h <;> simp_all
+  subst out; exact ⟨rfl, rfl⟩
+
+private def exampleRules : CouncilSelection.Rules :=
+  ⟨⟨"/review","revision","author",["a","b"]⟩,some "/select",[]⟩
+example : initialCouncil ⟨1,[]⟩ exampleRules = some ⟨1,[]⟩ := by decide
+example : initialCouncil ⟨1,["a","b"]⟩ exampleRules = some ⟨1,["a","b"]⟩ := by decide
+example : initialCouncil ⟨1,["other"]⟩ exampleRules = none := by decide
+
 /-- Bind the supervisor's decision above the worker's run spec, so even an
 empty worker roster cannot erase an assigned council. An invalid selection
 or absent exact validation route stops before starting the coder. -/
 def withCouncil {m : Type → Type} [Monad m] {α : Type}
     (raw delivery : Option String) (approved : m (Option (InlineAcceptance.Candidate × String)))
-    (call : String → String → CouncilPort.Request → m IO.Process.Output)
+    (call : String → String → Json → m IO.Process.Output)
     (run : VbmOrchestrator.Config → PortsM m → m α)
     (cfg : VbmOrchestrator.Config) (ports : PortsM m) : m α := do
   let some data := raw | return ← run cfg ports
   let refuse := fun (_ : Unit) => run cfg { ports with
     prepare := pure (.preparedFailed "invalid council policy or missing exact acceptance route") }
   let some task := delivery | return ← refuse ()
-  let some p := CouncilPort.policy data | return ← refuse ()
-  let some effective := CouncilPort.configure cfg p | return ← refuse ()
-  run effective { ports with review := fun s commit => do
-    let some (candidate, dir) ← approved | return CouncilPort.unavailable
-    if candidate.commit != commit then return CouncilPort.unavailable
-    CouncilPort.collect (call p.command dir) effective p task s (some candidate) }
+  let some rules := CouncilSelection.rules data | return ← refuse ()
+  let some effective := initialCouncil cfg rules | return ← refuse ()
+  run effective { ports with
+    selectRoles := fun n prior c => do
+      CouncilSelection.choose call rules task n prior c (← approved)
+    review := fun roles s commit => do
+      let some (candidate, dir) ← approved | return CouncilPort.unavailable
+      if candidate.commit != commit then return CouncilPort.unavailable
+      let p := { rules.policy with roles }
+      CouncilPort.collect (fun r => call p.command dir r.json) {effective with reviewers := roles} p task s (some candidate) }
 
 theorem council_requires_delivery {m : Type → Type} [Monad m] {α : Type}
     (raw : String) (approved : m (Option (InlineAcceptance.Candidate × String)))
-    (call : String → String → CouncilPort.Request → m IO.Process.Output)
+    (call : String → String → Json → m IO.Process.Output)
     (run : VbmOrchestrator.Config → PortsM m → m α)
     (cfg : VbmOrchestrator.Config) (ports : PortsM m) :
     withCouncil (some raw) none approved call run cfg ports = run cfg { ports with
@@ -512,7 +536,7 @@ def portsOfM {m : Type → Type} [Monad m] (env : PortsEnv m) (sp : Decoded)
       else match cloudLander with
         | some cfg => env.validateCloud cfg c
         | none => env.validateLocal c
-    review := fun _ _ => pure CouncilPort.unavailable
+    review := fun _ _ _ => pure CouncilPort.unavailable
     push := fun c =>
       if sp.isDirectPlanSubmit then pure (.pushed (.landed c))
       else match cloudLander with
@@ -1160,7 +1184,7 @@ theorem cloudLanderConfigFromEnvM_const_none {m : Type → Type} [Monad m] [Lawf
 /-- Without a supervisor-bound review port a request explicitly fails. -/
 theorem portsOfM_review {m : Type → Type} [Monad m] [LawfulMonad m]
     (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (c : String) :
-    ∀ s, (do let p ← portsOfM env sp cl; p.review s c) = (do let _ ← env.monoMsNow; pure CouncilPort.unavailable) := by
+    ∀ roles s, (do let p ← portsOfM env sp cl; p.review roles s c) = (do let _ ← env.monoMsNow; pure CouncilPort.unavailable) := by
   simp [portsOfM]
 
 /-- `portsOfM` always cleans up to `.cleaned`. -/
@@ -1666,6 +1690,12 @@ private def samplePortsEnvId (isDirVal : Bool) (nowVal : Nat) : PortsEnv Id :=
     printReport := fun _ => ()
     stepStamp := fun f => (f 0).1
     writeTrace := fun _ => () }
+
+private def selectorWitness (roles : Option (List String)) : PortsM Id :=
+  { (portsOfM (samplePortsEnvId true 5) sampleDecodedForCloud none : PortsM Id) with
+    selectRoles := fun _ _ _ => roles }
+example : (selectorWitness none).selectRoles 1 [] "C" = none := rfl
+example : (selectorWitness (some ["audit"])).selectRoles 1 [] "C" = some ["audit"] := rfl
 
 example : (portsOfM (samplePortsEnvId true 5) sampleDecodedForCloud none).prepare = .preparedOk := rfl
 example : (portsOfM (samplePortsEnvId false 5) sampleDecodedForCloud none).validate "c1" = .validated (.failed "c1") := rfl

@@ -61,10 +61,10 @@ private def assess (g : Gate) (grant : IO.Ref (Option (Candidate × String))) (d
 
 /-- Trusted external review port. No ambient credentials, candidate cwd or
 shell evaluation. Only a typed reply is consumed, never diagnostic text. -/
-private def review (command dir : String) (r : LungSpec.CouncilPort.Request) : IO IO.Process.Output := do
+private def review (command dir : String) (r : Json) : IO IO.Process.Output := do
   try
     IO.Process.output {
-      cmd := "/usr/bin/env", cwd := some "/", args := #["-i", command, r.json.compress, dir] }
+      cmd := "/usr/bin/env", cwd := some "/", args := #["-i", command, r.compress, dir] }
   catch _ => return { exitCode := 1, stdout := "", stderr := "" }
 
 /-- Both transports use the same validation and consume the same one-shot approval.

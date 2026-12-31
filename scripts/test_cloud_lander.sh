@@ -410,11 +410,24 @@ local_gate stale-gate 1 || fail 'stale repair failed to report'
 # Supervisor-selected specialist: signed report_findings, whole repair feedback,
 # then fresh approval on the corrected candidate. No credentials from the author.
 kill "$MOCK_LLM_PID"; MOCK_LLM_PID=''
-# The mock answers the reviewer, the continuing author, then the reviewer.
-MOCK_LOG="$T/council.log" mock_serve "{\"replies\":[{\"tool_calls\":[{\"name\":\"report_findings\",\"arguments\":{\"findings\":[{\"declaration\":\"claim\",\"severity\":\"fix\",\"why\":\"state the actual equality\"}]}}]},$reply,{\"tool_calls\":[{\"name\":\"report_findings\",\"arguments\":{\"findings\":[]}}]}]}"
+# Reviewer, continuing author, reviewer, then reviewer again on a moved base.
+clean='{"tool_calls":[{"name":"report_findings","arguments":{"findings":[]}}]}'
+MOCK_LOG="$T/council.log" mock_serve "{\"replies\":[{\"tool_calls\":[{\"name\":\"report_findings\",\"arguments\":{\"findings\":[{\"declaration\":\"claim\",\"severity\":\"fix\",\"why\":\"state the actual equality\"}]}}]},$reply,$clean,$clean]}"
 MOCK_LLM_PID=$srv
 printf '%s\n' "$AGENT" "$port" > "$T/bin/settings"
 cp .agents/skills/lean4-spec-auditor/SKILL.md "$T/bin/skill"
+# Typed selector fixture: only one of two catalog entries is relevant.
+cat > "$T/bin/select" <<'SELECT'
+#!/bin/bash
+set -eu
+[[ $PWD == / && -z ${LUNG_LAND_TOKEN+x} && -z ${GITHUB_TOKEN+x} ]]
+jq -e '.catalog==["interface","lean4-spec-auditor"] and .required==[]' <<<"$1" >/dev/null
+[[ $(git -C "$2" rev-parse "$(jq -r .commit <<<"$1")^{tree}") == "$(jq -r .tree <<<"$1")" ]]
+jq -c . <<<"$1" >> "${0%/*}/selections"
+jq -c '{request:.,selected:["lean4-spec-auditor"]}' <<<"$1"
+SELECT
+printf '#!/bin/bash\njq -c '\''{request:(.base="stale"),selected:["lean4-spec-auditor"]}'\'' <<<"$1"\n' > "$T/bin/stale"
+chmod +x "$T/bin/select" "$T/bin/stale"
 cat > "$T/bin/review" <<'REVIEW'
 #!/bin/bash
 set -euo pipefail
@@ -431,13 +444,27 @@ prompt=$(cat "$bin/skill"; git -C "$2" diff "$base" "$commit")
 timeout 30 "${settings[0]}" --no-orient --no-skills --reviewer "$prompt" >"$d/out" 2>&1
 "${settings[0]}" review "$LUNG_JOURNAL" | jq -c --argjson req "$1" '. + {request:$req,reviewer:"independent"}' | tee -a "$bin/receipts"
 REVIEW
-chmod +x "$T/bin/review"
+# Advance only the disposable recipient after the first clean review.
+cat > "$T/bin/race" <<'RACE'
+#!/bin/bash
+set -eu
+bin=${0%/*}
+"$bin/review" "$@"
+if [[ $(jq -r .round <<<"$1") == 2 && ! -e $bin/moved ]]; then
+  git -C "$bin/../other" push -q origin HEAD:main
+  git -C "$bin/../other" rev-parse HEAD > "$bin/moved"
+fi
+RACE
+chmod +x "$T/bin/review" "$T/bin/race"
 printf '#!/bin/sh\necho passed\n' > "$T/bin/accept";chmod +x "$T/bin/accept"
 council_run() {
   git -C "$T/work" switch -qc "fixture-$1" "$before"
   write_spec "$1"
   local policy
   policy=$(jq -nc --arg cmd "$2" '{command:$cmd,revision:"accepted",author:"coder",roles:["lean4-spec-auditor"]}')
+  if [[ -n ${3:-} ]]; then
+    policy=$(jq -c --arg selector "$3" '. + {selector:$selector,roles:["interface","lean4-spec-auditor"],required:[]}' <<<"$policy")
+  fi
   run_orch "$1" LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/accept" \
     LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" \
     TEST_LEAN=1 LUNG_REVIEW_COUNCIL="$policy"
@@ -445,10 +472,18 @@ council_run() {
 council_run missing "$T/bin/not-installed" || fail 'missing council did not report'
 jq -e '.outcome.kind=="unableToReview" and .landed==null' "$T/out" >/dev/null &&
   [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ran_case || fail 'missing reviewer allowed publication'
-council_run reviewed "$T/bin/review" || fail 'council run failed'
+council_run stale-selection "$T/bin/review" "$T/bin/stale" || fail 'stale selection failed to report'
+jq -e '.outcome.outcome=="blocked" and .landed==null' "$T/out" >/dev/null && [ ! -e "$T/bin/receipts" ] &&
+  [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] && ran_case || fail 'stale selection reached review or push'
+git clone -q "$T/remote.git" "$T/other"
+echo intervening > "$T/other/other.txt";git -C "$T/other" add other.txt
+git -C "$T/other" -c user.name=test -c user.email=test@example.invalid commit -qm 'feat: advance fixture'
+council_run reviewed "$T/bin/race" "$T/bin/select" || fail 'council run failed'
 after=$(git -C "$T/remote.git" rev-parse main)
-[ "$(git -C "$T/remote.git" reflog show --format=%H main)" = "$(printf '%s\n%s' "$after" "$before")" ] || fail 'unexpected intermediate publication'
-jq -se --arg sha "$after" 'length==2 and .[0].verdict=="blocked" and .[0].request.round==1 and .[0].request.commit!=$sha and .[1].verdict=="clean" and .[1].request.round==2 and .[1].request.commit==$sha' "$T/bin/receipts" >/dev/null &&
+moved=$(<"$T/bin/moved")
+[ "$(git -C "$T/remote.git" reflog show --format=%H main)" = "$(printf '%s\n%s\n%s' "$after" "$moved" "$before")" ] || fail 'unexpected intermediate publication'
+jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and .[0].prior==[] and .[1].prior==["lean4-spec-auditor"] and .[2].prior==.[1].prior and .[2].base==$moved and .[2].commit==$sha' "$T/bin/selections" >/dev/null && ran_case || fail 'selection not refreshed'
+jq -se --arg moved "$moved" --arg sha "$after" 'length==3 and .[0].verdict=="blocked" and .[0].request.round==1 and .[0].request.commit!=$sha and .[1].verdict=="clean" and .[1].request.round==2 and .[1].request.commit!=$sha and .[2].verdict=="clean" and .[2].request.round==2 and .[2].request.base==$moved and .[2].request.commit==$sha' "$T/bin/receipts" >/dev/null &&
   jq -e --arg sha "$after" '.rounds==2 and .landed==$sha' "$T/out" >/dev/null &&
   [ "$(git -C "$T/remote.git" show main:Example.lean)" = 'theorem claim (n : Nat) : n + 0 = n := rfl' ] && ran_case || fail 'council repair did not reach receiver'
 ran_done test_cloud_lander

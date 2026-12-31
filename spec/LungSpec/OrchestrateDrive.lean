@@ -110,7 +110,8 @@ structure PortsM (m : Type → Type) [Pure m] where
   runAgent : Nat → AgentMode → m Event
   askJudge : Nat → Feedback → Nat → m Event
   validate : String → m Event
-  review : State → String → m Event
+  selectRoles : Nat → List String → String → m (Option (List String)) := fun _ rs _ => pure (some rs)
+  review : List String → State → String → m Event
   push : String → m Event
   cleanup : m Event
   report : VbmWork.Outcome → Option String → m Unit
@@ -118,12 +119,12 @@ structure PortsM (m : Type → Type) [Pure m] where
   trace : Action → Option Event → Nat → m Unit := fun _ _ _ => pure ()
 
 /-- Perform one action through its port in `m`. `none` for `.report`: nothing answers it, the run is over. -/
-def performM {m : Type → Type} [Monad m] (p : PortsM m) (s : State) : Action → m (Option Event)
+def performM {m : Type → Type} [Monad m] (p : PortsM m) (cfg : Config) (s : State) : Action → m (Option Event)
   | .prepare => some <$> p.prepare
   | .runAgent r mode => some <$> p.runAgent r mode
   | .askJudge r fb n => some <$> p.askJudge r fb n
   | .validate c => some <$> p.validate c
-  | .review c => some <$> p.review s c
+  | .review c => some <$> p.review cfg.reviewers s c
   | .push c => some <$> p.push c
   | .cleanup => some <$> p.cleanup
   | .report o l => do p.report o l; pure none
@@ -131,6 +132,34 @@ def performM {m : Type → Type} [Monad m] (p : PortsM m) (s : State) : Action �
 /-- Poll the world only when `b` is true; otherwise return `none` without touching `m`. -/
 def pollIfM {m : Type → Type} [Applicative m] (b : Bool) (act : m (Option Event)) : m (Option Event) :=
   if b then act else pure none
+
+/-- A validated candidate needs a new decision before the machine can skip
+or request review, including after a moved base in the same worker round.
+Only the roster can change. The selector receives the previous obligations. -/
+def afterValidation {m : Type → Type} [Monad m] (p : PortsM m) (cfg : Config)
+    (s : State) (ev : Option Event) : m (Config × Option Event) := do
+  match s.phase, ev with
+  | .validating n _, some (.validated (.passed c)) =>
+    match ← p.selectRoles n cfg.reviewers c with
+    | none => return (cfg, some (.validated (.unavailable "specialist selection unavailable")))
+    | some roles => return ({cfg with reviewers := roles}, ev)
+  | _, _ => return (cfg, ev)
+
+theorem selection_refused (p : PortsM Id) (cfg : Config) (n spent : Nat) (d : Delivery) (c : String)
+    (h : p.selectRoles n cfg.reviewers c = none) :
+    let s := State.mk (.validating n d) spent
+    let pair := afterValidation p cfg s (some (.validated (.passed c)))
+    (afterCall pair.1 s pair.2).2 = [.cleanup] := by
+  simp [afterValidation, bind, h, pure, afterCall, step, onValidated, close]
+
+/-- A nonempty selection on a passed validation requests review of that
+commit, not a push, even if the incoming roster was empty. -/
+theorem selected_review (p : PortsM Id) (cfg : Config) (n spent : Nat) (d : Delivery)
+    (c role : String) (rest : List String) (h : p.selectRoles n cfg.reviewers c = some (role :: rest)) :
+    let s := State.mk (.validating n d) spent
+    let pair := afterValidation p cfg s (some (.validated (.passed c)))
+    pair.1 = { cfg with reviewers := role :: rest } ∧ (afterCall pair.1 s pair.2).2 = [.review c] := by
+  simp [afterValidation, bind, h, pure, afterCall, step, onValidated]
 
 /-- Drive the orchestrator machine in `m`, parameterized by `refuse` (two actions at once) and `monoMsNow` (timing). -/
 partial def driveM {m : Type → Type} [Monad m]
@@ -142,7 +171,8 @@ partial def driveM {m : Type → Type} [Monad m]
     (fun a e s' acts' => do p.trace a (some e) 0; driveM refuse monoMsNow cfg p s' acts')
     (fun a => do
       let t0 ← monoMsNow
-      let ev ← performM p s a
+      let result ← performM p cfg s a
+      let (cfg, ev) ← afterValidation p cfg s result
       let t1 ← monoMsNow
       p.trace a ev (t1 - t0)
       let r := afterCall cfg s ev
@@ -179,23 +209,23 @@ theorem pollIfM_false {m : Type → Type} [Applicative m] (act : m (Option Event
 theorem pollIfM_true {m : Type → Type} [Applicative m] (act : m (Option Event)) :
     pollIfM true act = act := rfl
 
-theorem performM_prepare {m : Type → Type} [Monad m] (p : PortsM m) (s : State) :
-    performM p s .prepare = some <$> p.prepare := rfl
+theorem performM_prepare {m : Type → Type} [Monad m] (p : PortsM m) (cfg : Config) (s : State) :
+    performM p cfg s .prepare = some <$> p.prepare := rfl
 
-theorem performM_cleanup {m : Type → Type} [Monad m] (p : PortsM m) (s : State) :
-    performM p s .cleanup = some <$> p.cleanup := rfl
+theorem performM_cleanup {m : Type → Type} [Monad m] (p : PortsM m) (cfg : Config) (s : State) :
+    performM p cfg s .cleanup = some <$> p.cleanup := rfl
 
-theorem performM_report {m : Type → Type} [Monad m] (p : PortsM m) (o : VbmWork.Outcome) (l : Option String) (s : State) :
-    performM p s (.report o l) = (do p.report o l; pure none) := rfl
+theorem performM_report {m : Type → Type} [Monad m] (p : PortsM m) (o : VbmWork.Outcome) (l : Option String) (cfg : Config) (s : State) :
+    performM p cfg s (.report o l) = (do p.report o l; pure none) := rfl
 
-theorem performM_validate {m : Type → Type} [Monad m] (p : PortsM m) (c : String) (s : State) :
-    performM p s (.validate c) = some <$> p.validate c := rfl
+theorem performM_validate {m : Type → Type} [Monad m] (p : PortsM m) (c : String) (cfg : Config) (s : State) :
+    performM p cfg s (.validate c) = some <$> p.validate c := rfl
 
-theorem performM_push {m : Type → Type} [Monad m] (p : PortsM m) (c : String) (s : State) :
-    performM p s (.push c) = some <$> p.push c := rfl
+theorem performM_push {m : Type → Type} [Monad m] (p : PortsM m) (c : String) (cfg : Config) (s : State) :
+    performM p cfg s (.push c) = some <$> p.push c := rfl
 
-theorem performM_review {m : Type → Type} [Monad m] (p : PortsM m) (c : String) (s : State) :
-    performM p s (.review c) = some <$> p.review s c := rfl
+theorem performM_review {m : Type → Type} [Monad m] (p : PortsM m) (c : String) (cfg : Config) (s : State) :
+    performM p cfg s (.review c) = some <$> p.review cfg.reviewers s c := rfl
 
 theorem runM_eq {m : Type → Type} [Monad m]
     (refuse : m State) (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) :

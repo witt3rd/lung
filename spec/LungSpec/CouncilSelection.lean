@@ -55,6 +55,13 @@ theorem exact (catalog required prior chosen out : List String)
     · intro r; rw [mem]; simp
   · contradiction
 
+theorem catalog_order (catalog required prior chosen out : List String)
+    (h : roster catalog required prior chosen = some out) : out.Sublist catalog := by
+  unfold roster at h
+  split at h
+  · cases h; exact List.filter_sublist
+  · contradiction
+
 example : roster ["a","b","c","d"] ["b"] ["a"] ["c"] = some ["a","b","c"] := by decide
 example : roster ["a"] ["a"] [] [] = none := by decide
 example : roster ["a"] [] [] ["b"] = none := by decide
@@ -107,6 +114,8 @@ theorem automatic (call : String → String → Json → IO.Process.Output)
 
 private def sample : Rules := ⟨⟨"/review","P","author",["a","b"]⟩,some "/select",[]⟩
 example : sample.selector = some "/select" := rfl
+#guard (rules "{\"command\":\"/review\",\"revision\":\"P\",\"author\":\"A\",\"roles\":[\"x\"],\"selector\":\"/select\"}").isNone
+#guard (rules "{\"command\":\"/review\",\"revision\":\"P\",\"author\":\"A\",\"roles\":[\"x\",\"x\"]}").isNone
 private def exercise (base : String) : Option (List String) := choose (m := Id) (fun _ _ _ =>
   ⟨0, (Json.mkObj [("request",subject sample "job" 1 ⟨base,"C","T"⟩ ["a"]),
     ("selected",toJson ["b"])]).compress, ""⟩) sample "job" 1 ["a"] "C" (some (⟨"B","C","T"⟩,"repo"))
