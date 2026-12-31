@@ -101,19 +101,16 @@ done
 BROKER_PORT=$(cat "$T/broker.port")
 [ -n "$BROKER_PORT" ] || fail "mock broker server did not write port"
 
-# Pre-seed a signed journal for each case using lung-agent + mock_llm.py, OR have fake-agent copy a pre-built signed journal.
-# Using a pre-built signed journal via `lung-agent --session` against mock_llm.py once guarantees valid Lung.Jnl signature!
+# Seed a signed session. Only the successful repair appends a second round.
 source scripts/mock-serve.sh
-MOCK_LOG="$T/mock_llm.log" mock_serve '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+reply='{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}'
+MOCK_LOG="$T/mock_llm.log" mock_serve "{\"replies\":[$reply,$reply]}"
 MOCK_LLM_PID=$srv
 
 mkdir -p "$T/seed_home" "$T/seed_work" "$T/seed_state"
 env LUNG_HOME="$T/seed_home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   LUNG_JOURNAL="$T/seed.journal" LUNG_WORKDIR="$T/seed_work" LUNG_PY_STATE="$T/seed_state" \
-  timeout 30 "$AGENT" "Seed journal." > "$T/seed.out" 2>&1 || fail "seed lung-agent failed: $(cat "$T/seed.out")"
-
-kill "$MOCK_LLM_PID" 2>/dev/null || true
-MOCK_LLM_PID=""
+  LUNG_MAX_TASKS=1 timeout 30 "$AGENT" --session "Seed journal." > "$T/seed.out" 2>&1 || fail "seed lung-agent failed: $(cat "$T/seed.out")"
 
 # Fake agent: commits a file in $LUNG_WORKDIR and installs the signed journal + key into $LUNG_JOURNAL / $LUNG_HOME
 cat > "$T/bin/fake-agent" <<'AGENT'
@@ -129,6 +126,13 @@ git commit -qm "feat: agent commit"
 j="${LUNG_TEST_JOURNAL:?}"
 h="${LUNG_TEST_HOME:?}"
 mkdir -p "$(dirname "$j")" "$h"
+if [[ $1 == --continue ]]; then
+  if [[ ${STALE_REPAIR:-} == 1 ]]; then exit 0; fi
+  exec env -i PATH="$PATH" HOME="$seed_dir" LUNG_HOME="$h" LUNG_JOURNAL="$j" \
+    LUNG_BASE_URL="$TEST_MODEL_URL" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_MAX_TASKS=1 \
+    LUNG_WORKDIR="$PWD" LUNG_PY_STATE="$seed_dir/seed_state" \
+    timeout 30 "$TEST_AGENT" --session --continue "$j" --message-file "$3"
+fi
 cp "$seed_dir/seed.journal" "$j"
 cp "$seed_dir/seed.journal.sig" "$j.sig"
 cp "$seed_dir/seed_home/journal.key" "$h/journal.key"
@@ -204,7 +208,7 @@ write_spec() {
       agent: {
         command: [$agent],
         cwd: $workdir,
-        session: false,
+        session: true,
         env: { LUNG_TEST_JOURNAL: $journal, LUNG_TEST_HOME: ($scratch + "/home"), LUNG_TEST_WORKDIR: $workdir }
       }
     }' > "$T/spec-$case_id.json"
@@ -380,8 +384,18 @@ echo "$3" >> "$log"; echo passed
 CHECK
 chmod +x "$T/bin/check-object"
 write_spec local-gate
-run_orch local-gate LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/check-object" \
-  LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" || fail 'LAN acceptance run failed'
+local_gate() {
+  run_orch "$1" LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/check-object" \
+    LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" STALE_REPAIR="$2"
+}
+local_gate local-gate 0 || fail 'LAN acceptance run failed'
 [ "$(wc -l < "$T/bin/checked")" = 2 ] && [ "$(git -C "$T/remote.git" reflog show --format=%H main)" = "$(tail -1 "$T/bin/checked")" ] &&
   jq -e --arg oid "$(tail -1 "$T/bin/checked")" '.landed==$oid' "$T/out" >/dev/null && ran_case || fail 'only the corrected candidate should reach the remote'
+# Even a new commit and exit 0 must not reuse the first round's signed success.
+mv "$T/bin/checked" "$T/bin/approved-run"
+before=$(git -C "$T/remote.git" rev-parse main)
+write_spec stale-gate
+local_gate stale-gate 1 || fail 'stale repair failed to report'
+[ "$(wc -l < "$T/bin/checked")" = 1 ] && [ "$(git -C "$T/remote.git" rev-parse main)" = "$before" ] &&
+  jq -e '.rounds==2 and .landed==null and .outcome.kind=="noFinish"' "$T/out" >/dev/null && ran_case || fail 'stale repair reached validation or publication'
 ran_done test_cloud_lander
