@@ -27,26 +27,33 @@ structure Cursor where
   pending : Option (Nat × Review) := none
   ran : Option Review := none
   completed : Option Review := none
+  requested : Bool := false
 
 /-- Reuse the wire decoder and resolve handles on the whole signed log.
 Keep the call ID so an unrelated successful tool cannot confirm a report. -/
-def proposed (es : List Entry) (h : Nat) (cs : List ToolCall) : Option (Nat × Review) := do
+def proposed (es : List Entry) (h : Nat) (cs : List ToolCall) : Option ((Nat × Review) × Bool) := do
   let (_, calls) ← (ReviewTool.putText es h).bind Stored.decodeAssistant
   guard (calls.size == cs.length)
   let [(c, t)] := (calls.toList.zip cs).filter (fun pair => pair.1.name == ReviewTool.reportName) | none
   guard (ReviewTool.isReport (c, some t))
-  return (t.id, ← ReviewTool.argsReview c.args)
+  return ((t.id, ← ReviewTool.argsReview c.args), ((ReviewTool.argsJson c.args).bind ReviewEvidence.question).isSome)
 
 def advance (es : List Entry) (s : Cursor) : Entry → Cursor
-  | .ev (.llmReply (.ref h _) _ cs false) _ => { rounds := s.rounds, pending := proposed es h cs }
+  | .ev (.llmReply (.ref h _) _ cs false) _ =>
+    let p := proposed es h cs
+    { rounds := s.rounds, pending := p.map Prod.fst, requested := p.any Prod.snd }
   | .ev (.llmReply ..) _ | .ev (.llmFailed ..) _ => { rounds := s.rounds }
   | .ev (.toolDone t _ _) _ =>
     match s.pending with
-    | some (id, r) => if t.callId == id then { rounds := s.rounds, ran := if t.outcome.isOk then some r else none } else s
+    | some (id, r) => if t.callId == id then
+        { rounds := s.rounds, ran := if t.outcome.isOk then some r else none
+          requested := s.requested && t.outcome.isOk } else s
     | none => s
   | .ev e _ => if Session.isInput e then { rounds := s.rounds } else s
   | .record k j =>
-    if k == Session.roundKind then { rounds := s.rounds + 1, completed := if j == markerJson then s.ran else none }
+    if k == Session.roundKind then
+      { rounds := s.rounds + 1, completed := if j == markerJson then s.ran else none
+        requested := s.requested && s.ran.isSome && j == markerJson }
     else if k == "outcome" then { rounds := s.rounds } else s
   | _ => s
 
@@ -60,7 +67,8 @@ theorem reset (es : List Entry) (s : Cursor) (e : System.SEvent) (src : Option S
 /-- The only result transferred at a boundary is the current execution, not
 an earlier completion or merely a tool request. -/
 theorem finish (es : List Entry) (s : Cursor) :
-    advance es s marker = { rounds := s.rounds + 1, completed := s.ran } := by
+    advance es s marker =
+      { rounds := s.rounds + 1, completed := s.ran, requested := s.requested && s.ran.isSome } := by
   simp [marker, advance]
 
 theorem success (es : List Entry) (n id h size : Nat) (r : Review) :
@@ -92,6 +100,11 @@ private def input : Entry := .ev (.deliver .owner ⟨1,.ref 9 1⟩) none
 example : Session.isInput (.deliver .owner ⟨1,.ref 9 1⟩) = true := rfl
 private def roundOne := ReviewTool.replyEntry 0 "" (ReviewTool.reportCalls "{\"findings\":[]}") ++
   [.ev (.toolDone ⟨1,.ok 1⟩ 1 1) none, marker]
+private def asking := ReviewTool.replyEntry 0 "" (ReviewTool.reportCalls "{\"request_evidence\":\"comparison\"}")
+#guard !(read (asking ++ [marker])).requested
+#guard !(read (asking ++ [.ev (.toolDone ⟨1,.failed⟩ 1 1) none, marker])).requested
+#guard (read (asking ++ [.ev (.toolDone ⟨1,.ok 1⟩ 1 1) none, marker])).requested
+#guard !(read (asking ++ [.ev (.toolDone ⟨1,.ok 1⟩ 1 1) none, marker, input])).requested
 #guard (read roundOne).completed == some []
 #guard (read (roundOne ++ [Session.roundRecord (.done [])])).completed == none
 #guard (read (roundOne ++ [input])).completed == none

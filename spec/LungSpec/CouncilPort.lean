@@ -74,6 +74,7 @@ theorem no_validation (cfg : Config) (p : Policy) (task : String) (s : State) :
 /-- A missing report is not a clean review. Recompute the verdict from the
 findings and require the port's typed verdict to agree, including for `[]`. -/
 def decodeReport (j : Json) : Option VbmWork.Review := do
+  guard (!(j.getObjVal? "request_evidence").isOk)
   let findings ← (j.getObjVal? "findings").toOption
   let review ← (ReviewWire.decode (Json.mkObj [("findings",findings)])).toOption
   if text j "verdict" == some (ReviewTool.verdictName (VbmWork.verdict review)) then some review else none
@@ -82,7 +83,7 @@ theorem verdict_agrees (j : Json) (review : VbmWork.Review) (h : decodeReport j 
     text j "verdict" = some (ReviewTool.verdictName (VbmWork.verdict review)) := by
   unfold decodeReport at h
   simp only [bind, Option.bind_eq_some_iff] at h
-  obtain ⟨_, _, _, _, h⟩ := h
+  obtain ⟨_, _, _, _, _, _, h⟩ := h
   split at h
   · cases h; simp_all
   · contradiction
@@ -115,7 +116,7 @@ theorem receipt_bound (r : Request) (out : IO.Process.Output) (a : Council.Recei
     · exact eq_of_beq ‹_›
     · contradiction
 
-def unavailable : VbmOrchestrator.Event := .reviewed [.error ⟨"council evidence unavailable"⟩]
+def unavailable : VbmOrchestrator.Event := .reviewed [.error ⟨"council evidence unavailable; check the assigned reviewer journal and any evidence-failure.json for this request"⟩]
 
 /-- No raw batch from the port goes to the machine. Any failed call fails
 closed, and VBM checks the ordered obligations and distinct identities. -/
@@ -173,6 +174,8 @@ private def reply (r : Request) (v actor : String) : IO.Process.Output :=
       ("verdict",.str v),("findings",.arr #[])]).compress }
 example : configure ⟨1,[]⟩ examplePolicy = some ⟨1,["spec"]⟩ := by decide
 #guard (receipt sample (reply sample "clean" "auditor")).isSome
+#guard (decodeReport (Json.mkObj [("verdict",.str "clean"),("findings",.arr #[]),
+  ("request_evidence",.str "missing")])).isNone
 #guard (receipt sample {reply sample "clean" "auditor" with exitCode := 1}).isNone
 #guard (receipt sample (reply {sample with round := 2} "clean" "auditor")).isNone
 #guard (receipt sample (reply sample "unreviewed" "auditor")).isNone

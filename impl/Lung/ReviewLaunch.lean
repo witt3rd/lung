@@ -26,7 +26,7 @@ def checkedDiff (repo base commit expectedTree : String) : IO String := do
   gitRead #["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
     "--binary", "--full-index", base, commit, "--"]
 
-private def run (j : Job) (repo : String) : IO UInt32 := do
+private def run (binding : Json) (j : Job) (repo : String) : IO UInt32 := do
   let diff ← checkedDiff repo j.base j.commit j.tree
   let skill ← git repo #["cat-file", "blob", j.base ++ ":" ++ j.skill]
   unless approvedSkill j skill do return 2
@@ -40,16 +40,28 @@ private def run (j : Job) (repo : String) : IO UInt32 := do
     let existing ← System.FilePath.pathExists journal
     let prior ← if existing then entries journal home else pure []
     if existing && !sameSession j prior then return 2
-    let before := meter prior
-    let some left := remaining j.fuse before.spent before.known | return 2
     IO.FS.createDirAll home
     IO.FS.createDirAll work
-    IO.FS.writeFile message (prompt j skill diff existing)
     let agent := (← IO.appDir) / "lung-agent"
-    let out ← IO.Process.output (spawn j agent.toString home work journal message left existing)
-    let after ← entries journal home
-    unless sameSession j after do return 2
-    let some result := receipt j before after out.exitCode | return 1
+    let review := fun (es : List LungSpec.Entry) (packet : Option Json) => do
+      let before := meter es
+      let some left := remaining j.fuse before.spent before.known | return none
+      IO.FS.writeFile message (match packet with
+        | none => prompt j skill diff existing
+        | some data => supplement j diff data)
+      let out ← IO.Process.output (spawn j agent.toString home work journal message left (existing || packet.isSome))
+      let after ← entries journal home
+      unless sameSession j after do return none
+      return (receipt j before after out.exitCode).map fun r => (after, r)
+    let observe := fun (subject : Json) => do
+      let file := j.root ++ "/evidence-request.json"
+      IO.FS.writeFile file subject.compress
+      let some cmd := observation binding j file | return none
+      try return LungSpec.ReviewEvidence.packet subject (← IO.Process.output cmd)
+      catch _ => return none
+    let refuse := fun subject why => IO.FS.writeFile (j.root ++ "/evidence-failure.json")
+      (Json.mkObj [("subject",subject),("reason",.str why)]).compress
+    let some result ← exchange prior review observe refuse | return 1
     IO.println result.compress
     return 0
   finally lock.unlock
@@ -61,6 +73,6 @@ def main (request repo : String) : IO UInt32 := do
     let .ok binding := Json.parse raw | return 2
     let .ok req := Json.parse request | return 2
     let some j := job binding req | return 2
-    run j repo
+    run binding j repo
   catch _ => return 2
 end Lung.ReviewLaunch

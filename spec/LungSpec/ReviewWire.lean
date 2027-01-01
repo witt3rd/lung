@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import LungSpec.ReviewEvidence
 import VbmWork
 import VbmWorkProofs.Review
 /-! # ReviewWire: the typed contract of a reviewer (decision 0030)
@@ -7,7 +8,8 @@ A reviewer is a lung agent with a *viewpoint* (0030 section 1), and what it repo
 caller to parse: a `Review` is the findings of one reviewer in one round, each a `Finding` — the `declaration` it is
 about, the `severity` the reviewer itself rates it (`fix` or `note`) and `why`. The `verdict` is the **truth table** over
 those findings, and the wire is `decode`: the reviewer's answer under a JSON-schema structured output (`schema`) is an
-object whose only key is `findings`, an array of objects with exactly the keys `declaration`, `severity` and `why`.
+object whose only key is `findings`, an array of objects with exactly the keys `declaration`, `severity` and `why`,
+or a disjoint `request_evidence` object that can only block, never approve.
 
 * **The table.** `blocked` when a finding is a `fix`, else `clean` when there is no finding, else `notes`; only a `fix`
   blocks (`blocked_iff`), findings that are all `note`s are `notes` (`notes_only`), and one finding more never improves
@@ -39,8 +41,8 @@ namespace DecodeError
 /-- The reply is not a JSON object. -/
 def notObject : DecodeError := ⟨"the reply is not a JSON object"⟩
 
-/-- The reply's object has a key other than `findings`, or lacks it. -/
-def keys : DecodeError := ⟨"the reply's object must have exactly one key, findings"⟩
+/-- The reply must use exactly one of the two disjoint forms. -/
+def keys : DecodeError := ⟨"expected findings or a nonblank request_evidence, not both"⟩
 
 /-- A finding has an extra key, lacks one of the three, or is not an object. -/
 def shape : DecodeError := ⟨"a finding must have exactly the keys declaration, severity and why"⟩
@@ -159,13 +161,27 @@ def decodeFinding (j : Json) : Except DecodeError Finding :=
     else throw DecodeError.shape
   | none => throw DecodeError.shape
 
-/-- **Decoding a review**: an object whose only key is `findings`, an array of findings, in the order they are
-written. -/
+def evidenceAnswer (j : Json) : Except DecodeError Review :=
+  match ReviewEvidence.question j with
+  | some q => .ok (ReviewEvidence.objection q)
+  | none => .error DecodeError.keys
+
+theorem evidence_blocked (j : Json) (r : Review) (h : evidenceAnswer j = .ok r) : verdict r = .blocked := by
+  unfold evidenceAnswer at h
+  split at h
+  · cases h; exact ReviewEvidence.not_approval _
+  · contradiction
+
+#guard (evidenceAnswer (Json.mkObj [("request_evidence", .str "plans")])).toOption == some (ReviewEvidence.objection "plans")
+
+/-- Ordinary reports retain their exact shape. An evidence request is a blocking
+objection for every reader, including those without a supervisor port. -/
 def decode : Json → Except DecodeError Review
   | .obj t =>
     if t.size = 1 then
       match t.get? reviewKey with
       | some (.arr xs) => xs.foldrM (fun x acc => do let f ← decodeFinding x; pure (f :: acc)) []
+      | none => evidenceAnswer (.obj t)
       | _ => throw DecodeError.keys
     else throw DecodeError.keys
   | _ => throw DecodeError.notObject
@@ -220,13 +236,13 @@ theorem decode_two :
       .ok [⟨"d1", .fix, "w1"⟩, ⟨"d2", .note, "w2"⟩] := rfl
 
 
-/-- **The JSON schema of a reviewer's answer**, the `response_format` a caller sends: an object whose only required key
-is `findings`, an array of objects whose only keys are `declaration`, `severity` (`fix` or `note`) and `why`, each a
-string. No other key is admitted, so a model that writes one is refused by the caller rather than read around. -/
+/-- Exactly one of findings or a verification request. The decoder additionally
+refuses blank questions. No second field can ride along with an approval. -/
 def schema : Json :=
   Json.mkObj
     [("type", .str "object"),
-     ("properties", Json.mkObj [("findings", Json.mkObj
+     ("properties", Json.mkObj [("request_evidence", Json.mkObj [("type", .str "string")]),
+       ("findings", Json.mkObj
        [("type", .str "array"),
         ("items", Json.mkObj
           [("type", .str "object"),
@@ -236,7 +252,8 @@ def schema : Json :=
               ("why", Json.mkObj [("type", .str "string")])]),
            ("required", .arr #[.str "declaration", .str "severity", .str "why"]),
            ("additionalProperties", .bool false)])])]),
-     ("required", .arr #[.str "findings"]),
+     ("oneOf", .arr #[Json.mkObj [("required", .arr #[.str "findings"])],
+                     Json.mkObj [("required", .arr #[.str "request_evidence"])] ]),
      ("additionalProperties", .bool false)]
 
 /-! ## The contract -/
@@ -277,7 +294,7 @@ def extraKeyJson (extra : String) : Json :=
   Json.obj (SMap.ofList [(reviewKey, Json.arr #[]), (extra, Json.str "d")])
 
 /-- **(e) A reply whose object holds a second key is rejected**: `decode` reads an object of exactly one member,
-`findings`, and this object — written by name, with the key `findings` and one second key beside it — has two, so the
+and this object — written by name, with the key `findings` and one second key beside it — has two, so the
 answer it gives is `DecodeError.keys`. -/
 theorem extra_key_rejected :
     decode (extraKeyJson "declaration") = .error DecodeError.keys := by

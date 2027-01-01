@@ -665,4 +665,53 @@ tail -2 "$T/bin/receipts" | jq -se --arg sha "$(git -C "$T/dialogue.git" rev-par
   .[1].request.producer_assumptions==["The claim uses Nat.add_zero, not commutativity."]' >/dev/null &&
   jq -e 'any(.messages[];.role=="user" and (.content|tostring|contains("not commutativity")))' "$T/dialogue/3.json" >/dev/null &&
   jq -se '[.[]|.action|select(.action=="validate")|.commit] | length==2 and .[0]==.[1]' "$T/scratch/dispute/trace.jsonl" >/dev/null && ran_case || fail 'rebuttal did not reach continuing reviewer'
+# 8408: this reviewer needs the operator's observations, not a producer edit.
+# The port sees no model key, receives no executable input, and may only
+# return evidence for the complete challenged subject. All remotes disposable.
+cat >"$T/bin/observe" <<'OBSERVE'
+#!/bin/bash
+set -eu
+[[ $PWD == / && -z ${LUNG_API_KEY+x} && -z ${LUNG_REVIEW_BINDING+x} ]]
+bin=${0%/*}
+printf 'called\n' >>"$bin/observed"
+case $(<"$bin/observation") in
+  stale) change='.subject.request.base="wrong"' ;;
+  wrong) change='.subject.request.tree="wrong"' ;;
+  round) change='.subject.request.round+=1' ;;
+  absent) change='del(.verification)' ;;
+  denied) change='.status="denied"' ;;
+  unavailable) exit 1 ;;
+  *) change='.' ;;
+esac
+jq -c '{subject:.,status:"observed",source:"enclosing source",verification:"paired plans and identical output"}' "$1" | jq -c "$change"
+OBSERVE
+chmod +x "$T/bin/observe"
+ask='{"tool_calls":[{"name":"report_findings","arguments":{"request_evidence":"Supply enclosing source, plans and paired comparison"}}]}'
+for mode in absent denied unavailable stale wrong round repeated missing supplied; do
+  kill "$MOCK_LLM_PID"; MOCK_LLM_PID=''
+  next=$clean; if [[ $mode == repeated ]]; then next=$ask; fi
+  MOCK_BODIES="$T/$mode-bodies" mock_serve "{\"cost\":0.0001,\"replies\":[$ask,$next]}"; MOCK_LLM_PID=$srv
+  printf '%s\n' "$ORCH" "$port" > "$T/bin/settings"
+  root="$T/bin/evidence-$mode"; mkdir "$root"
+  echo "$mode" >"$T/bin/observation"; : >"$T/bin/observed"
+  jq --arg root "$root" --arg cmd "$T/bin/observe" --arg mode "$mode" '.root=$root | if $mode=="missing" then del(.evidence_command) else .evidence_command=$cmd end' "$T/bin/binding" >"$T/bin/updated"
+  mv "$T/bin/updated" "$T/bin/binding"
+  git -C "$T/work" switch -qc "fixture-evidence-$mode" "$before"
+  git -C "$T/dialogue.git" update-ref refs/heads/main "$before"
+  write_spec "evidence-$mode"
+  run_orch "evidence-$mode" LUNG_LAND_REPO= LUNG_COUNCIL_DELIVERY=delivery LUNG_ACCEPTANCE_LANDER="$T/bin/exact" \
+    LUNG_REVIEW_COUNCIL="$(jq -nc --arg cmd "$T/bin/review" '{command:$cmd,revision:"accepted",author:"coder",roles:["lean4-spec-auditor"]}')" \
+    NO_EDIT_REPLY=1 TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" || fail "evidence $mode"
+  receipt=$(git -C "$T/dialogue.git" rev-parse main)
+  calls=1; if [[ $mode == missing ]];then calls=0;fi
+  [[ $(wc -l <"$T/bin/observed") == "$calls" ]] && jq -e '.rounds==1' "$T/out" >/dev/null || fail "evidence loop: $mode"
+  if [[ $mode == supplied ]]; then
+    jq -e --arg sha "$receipt" '.landed==$sha' "$T/out" >/dev/null &&
+      jq -e --arg sha "$receipt" '.request.commit==$sha and .request.round==1 and .rounds==2 and .verdict=="clean" and .spentPico==200000000 and .cumulativePico==200000000 and (.evidenceDigest|length)==64' "$T/bin/review.out" >/dev/null &&
+      jq -e 'any(.messages[]; .role=="user" and (.content|tostring|contains("paired plans and identical output")))' "$T/$mode-bodies/2.json" >/dev/null && ran_case || fail 'no fresh evidence review'
+  else
+    [[ $receipt == "$before" && ! -s $T/bin/review.out ]] && jq -e '.landed==null and .outcome.kind=="unableToReview"' "$T/out" >/dev/null &&
+      jq -e --arg m "$mode" '.reason==(if $m=="repeated" then "evidence_exhausted" else "observation_unavailable" end)' "$root/evidence-failure.json" >/dev/null && ran_case || fail "unsafe evidence $mode"
+  fi
+done
 ran_done test_cloud_lander

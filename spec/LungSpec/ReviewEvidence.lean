@@ -39,14 +39,16 @@ def packet (subject : Json) (out : IO.Process.Output) : Option Json := do
 theorem packet_bound (s : Json) (out : IO.Process.Output) (p : Json) (h : packet s out = some p) :
     out.exitCode = 0 ∧ ∃ j, (Json.parse out.stdout).toOption = some j ∧
       (j.getObjVal? "subject").toOption = some s ∧ j.getObjValD "status" = .str "observed" ∧
-      (nonblank j "source").isSome ∧ (nonblank j "verification").isSome := by
+      ∃ src obs, nonblank j "source" = some src ∧ nonblank j "verification" = some obs ∧
+        p = Json.mkObj [("subject",s),("source",.str src),("verification",.str obs)] := by
   simp only [packet, bind, Option.bind_eq_some_iff] at h
-  obtain ⟨_, he, j, hj, _, hs, _, hv, src, hsrc, obs, hobs, _⟩ := h
-  refine ⟨?_, j, ?_, ?_, ?_, by simp [hsrc], by simp [hobs]⟩
+  obtain ⟨_, he, j, hj, _, hs, _, hv, src, hsrc, obs, hobs, hp⟩ := h
+  refine ⟨?_, j, ?_, ?_, ?_, src, obs, hsrc, hobs, ?_⟩
   · unfold guard at he; split at he <;> simp_all
   · exact hj
   · unfold guard at hs; split at hs <;> simp_all
   · unfold guard at hv; split at hv <;> simp_all
+  · exact (Option.some.inj hp).symm
 
 /-- A single exchange per invocation. A second evidence request cannot
 cycle through the coder or count as a review. A real fix remains a fix. -/

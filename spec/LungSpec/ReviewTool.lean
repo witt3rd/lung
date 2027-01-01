@@ -71,6 +71,7 @@ theorem reportSlot_eq : reportSlot = 2 := rfl
 when there is nothing wrong; call it once, last. -/
 def description : String :=
   "Report your findings on the change; the run ends with this call. Report EVERY finding you have. Severity `fix` only for something wrong in a way that matters (a claim, theorem or definition that is false; a name or docstring that claims more than the statement says; a hypothesis that cannot be met; a rule the code contradicts); `note` for everything else (wording, a missing explanation, a weaker claim). " ++
+  "If verification evidence is missing, instead return ONLY {\"request_evidence\":\"describe the source and observations needed\"}. This blocks approval. Do not ask the producer for privileged verification. " ++
   "An empty findings list means there is nothing wrong. Each finding gives the `declaration` it is about, its `severity` and `why`. Call it ONCE and LAST: it ends the run, and plain text does not."
 
 /-- The keys of the declaration's function object. -/
