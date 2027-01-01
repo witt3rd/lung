@@ -2,7 +2,7 @@
 
 **Start here for product work.** This is the working record of objectives, key results, epics, stories and acceptance evidence. The [reconciliation](docs/mission-reconciliation.md) preserves historical findings. The [roadmap](ROADMAP.md) describes engineering constraints and sequencing, not a second backlog.
 
-[Acceptance scorecard](#acceptance-scorecard) · [Current delivery brief](#current-delivery-brief)
+[Acceptance scorecard](#acceptance-scorecard) · [Current delivery brief](#current-delivery-brief) · [Earlier fleet goals](#earlier-fleet-goals)
 
 **Assessment checkpoint — Lung Captain, December 31, 2026 Pacific.** Reviewed through `56cc4873`: `pool` generation 1, 8154, 8157, 8160, 8205–8206, 8214, 8220, 8223, 8226, 8229, 8232 and 8234–8238, plus the isolated 2.2.3 replay and the owner's report of Spire acceptance below. This updates 1.2.5, 2.2.3, 2.2.5 and 4.2.1 only. **Prior checkpoint, December 30:** Implementation reviewed through `d91f3cbd`. Execution evidence through 2026-12-31 04:51:18.761941 UTC: `pool`, generation 1, Lung outcomes 7998, 8006, 8013, 8018, 8023, 8031, 8037, 8039, 8051, 8054, 8057 and 8060. These are the reviewed records, not a cutoff by message number. Reviewed 12 non-completed Lung initiatives. Earlier evidence stands within its stated scope unless revised below. This is a Captain reconciliation, not a fresh independent replay of all stories.
 
@@ -252,7 +252,7 @@ Evidence labels: **Observed** means a named run or recipient was reported; **iso
 
 ## Acceptance scorecard
 
-Five questions organize the review: can I trust the work (M1), direct it (M2), operate Lung independently (M3), carry experience forward (M4), and build and run my own application without rebuilding the infrastructure (M5)? The last is a first-class objective, not a fifth system. The technical commitments apply across all five. The [historical database snapshot](docs/mission-reconciliation.md#scope-and-history) still describes four mission goals. The read-only check for this review found no active initiative.
+Five questions organize the review: can I trust the work (M1), direct it (M2), operate Lung independently (M3), carry experience forward (M4), and build and run my own application without rebuilding the infrastructure (M5)? The last is a first-class objective, not a fifth system. The technical commitments apply across all five. The [historical database snapshot](docs/mission-reconciliation.md#scope-and-history) predates M5. Use the five objectives here and their 16 key results below. The fleet mandate projects this scorecard; it is not a separate set of targets.
 
 | Objective | Key result for the first useful demonstration | KPI and evidence source | Baseline and qualification |
 |---|---|---|---|
@@ -484,3 +484,18 @@ Still open: discovery across destinations beyond a supplied skill collection, re
 ### Epic 5.6. Upgrade without rebuilding (KR5.5)
 
 **5.6.1 Inherit an improvement.** As a maintainer I can adopt a signed Lung update without reconstructing my application. **Done when** one existing app demonstrates the inherited improvement, preserves a representative domain interaction and existing state, and accounts for local customizations. **Open:** distinguish a changed `lung-app.json` from the code actually shipped. M3 checks the distribution, M5 checks the consumer. No promise of compatibility with every prior version.
+
+## Earlier fleet goals
+
+Use M1–M5 for new work. Choose the story whose **Done when** describes the beneficiary's result. A key result says what to observe across journeys. A diagnostic helps explain a result; it cannot accept a story. For example, a fast green build that missed a required check fails 3.3.3. An old red reading is not a current incident without a fresh observation.
+
+| Historical goal | Where the obligation continues | What to check |
+|---|---|---|
+| P0 · Fleet health | 2.4.1–2, 3.4.1, 3.3.3 | Reconcile a stuck or blocked job with worker, queue and recipient; identify hosts missing telemetry. Report blocked attempts with their denominator and validation latency by affected area. A quiet queue proves neither recovery nor coverage. |
+| P1 · Local autonomy | 2.2.3–5, 1.2.2, 3.1.2 | After restart, recover decisions and outstanding work from shared state without a second effect or an operator feeding the queue. Check schema compatibility on rollback. Database migration tooling and counts of local files are not outcomes. |
+| P2 · Oversight and adoption | 2.1.1, 2.3.1, 2.4.1–2, 5.3.1 | Trace a question, owner decision or change of direction to the affected job, provider and charge. Measure time to a useful, correct view separately. Verify the consuming application's interaction, not just shared controls. |
+| P3 · Cloud onboarding | 3.1.1–3, 5.1.1, 5.6.1 | Record setup steps and time to the first useful result on the chosen deployment, then verify an upgrade and recovery. A one-command demo is not downstream adoption. Consumer rollout remains the consumer's decision. |
+| G1 · Binary footprint | 3.3.2 | Compare the same workload and target, including resident memory and behavior. Linked imports and artifact bytes help locate overhead; neither proves an improvement for the operator. |
+| G2 · Verification coverage | 3.3.1 across all objectives | Trace the decision to the shipped effect, including dependencies. Report deciding glue and unverified mass separately. A scorecard trend or a count of libraries does not establish correspondence. |
+
+Retain the former thresholds and dated readings with the historical goals. They are not current service commitments. M1–M5 reference the scorecard's KR identifiers, not sentences to be polled as numeric counters. Leave a scalar target unset unless a defined measurement actually supplies it. Unknown is not zero. This reconciliation changes no story verdict.
