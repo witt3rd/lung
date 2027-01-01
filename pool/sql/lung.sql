@@ -891,7 +891,8 @@ begin
          ) as goal_id
        from live_msgs lm
      ),
-     out_7d as (
+      -- Materialize so archive JSON keys are extracted once per outcome before the correlated goal_items lookup, not once per item.
+     out_7d as materialized (
        select
          o.msg_id,
          o.at,
