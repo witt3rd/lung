@@ -48,6 +48,21 @@ reset() { rm -f "$T/args" "$T/log" "$T/snapshot" "$T/reaped" "$T/reap.profile" "
 # an empty pool: nothing claimed, no run record
 reset; serve && ran_case || fail "an empty pool: serve failed"
 [ "$(count lung.claim)" = 0 ] && [ -z "$(ls "$T/home/runs")" ] && ran_case || fail "an empty pool claimed something or made a run record"
+# 8274/8276: do not consume a report on a disqualified host. Keep its
+# held keys and dependency identity visible to unrelated candidates.
+for blocked in '["h1"]' 'null';do
+  reset; jq -c --argjson x "$blocked" '.body += {task_kind:"report",excluded_hosts:$x}' "$T/snap.item" > "$T/snapshot"
+  serve && [ "$(count lung.claim)" = 0 ] && ran_case || fail 'excluded report was claimed'
+  jq -c '.msg_id=10 | .body.id="other" | .body.deps=["item9"]' "$T/snap.item" >> "$T/snapshot"
+  serve && [ "$(count lung.claim)" = 0 ] && ran_case || fail 'excluded dependency disappeared'
+done
+reset; jq -c '.visible=false | .vt_at=3000 | .host="h2" | .gen=1 | .body += {task_kind:"report",excluded_hosts:["h1"],keys:["busy"]}' "$T/snap.item" > "$T/snapshot"
+jq -c '.msg_id=10 | .body.id="other" | .body.keys=["busy"]' "$T/snap.item" >> "$T/snapshot"
+serve && [ "$(count lung.claim)" = 0 ] && ran_case || fail 'excluded holder lost its lock'
+for patch in '{"task_kind":"report","excluded_hosts":["h2"]}' '{"excluded_hosts":["h1"]}';do
+  reset; jq -c --argjson p "$patch" '.body += $p' "$T/snap.item" > "$T/snapshot"
+  serve && [ "$(count lung.claim)" = 1 ] && ran_case || fail 'unrelated host or ordinary assignment lost eligibility'
+done
 # an item: claimed by id, run to its end, finished once from the typed report
 reset; cp "$T/snap.item" "$T/snapshot"; serve && ran_case || fail "a claimed item: serve failed"
 [ "$(count lung.claim)" = 1 ] && ran_case || fail "the item was not claimed exactly once"

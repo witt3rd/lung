@@ -93,7 +93,7 @@ theorem exhausted (p : Pair) (rows : List Json)
 
 private def demo : Pair := ⟨⟨"one","demo","pid","p","scope"⟩,⟨"two","demo","pid","r","review"⟩,"tip","goal","story"⟩
 private def proposal := r#"{"disposition":"propose","scope":"isolated_verification","goal":"goal","story":"story","title":"Check","rationale":"Open","done_when":"Observed"}"#
-private def receipt := Json.mkObj [("id","one"),("msg_id",toJson 7),("gen",toJson 1),
+private def receipt := Json.mkObj [("id","one"),("host","source"),("msg_id",toJson 7),("gen",toJson 1),
   ("body",Json.mkObj [("id","one"),("project","demo"),("revision","tip"),("kind","report"),
     ("outcome","finding"),("reply",.str proposal)])]
 #guard (next demo [receipt]).map (·.id) == some "two"
@@ -119,6 +119,10 @@ def commission (funding : Json) (pid steward : String) (goals lines : List Strin
   let a ← next p rows
   let request := body a lines
   if a.id != p.reviewer.id then return (a.id, request)
+  let [source] := rows.filter (matchesSource p) | none
+  let host ← field source "host"
+  guard (!host.trimAscii.isEmpty)
+  let request := request.setObjVal! "excluded_hosts" (toJson [host])
   let intent := "Read only. No commands that change state. " ++ a.context ++
     "\nProject goals and dispositions:\n" ++ String.intercalate "\n" lines
   return (a.id, (request.setObjVal! "intent" (.str intent)).setObjVal! "done_when"
@@ -133,6 +137,7 @@ private def journey : Option Bool := do
   let (second,brief) ← run [row]
   let funded ← WorkProfile.fundedBody issued "pool" second none brief
   return first == p.source.id && second == p.reviewer.id && first != second &&
+    funded.getObjValD "excluded_hosts" == toJson ["source"] &&
     WorkItem.delivery funded == .report && (run [row,Json.mkObj [("id",.str second)]]).isNone
 #guard journey == some true
 end LungSpec.DirectionReview

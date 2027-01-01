@@ -70,7 +70,10 @@ def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option
         for (id, why) in refused do IO.eprintln (LungSpec.AddressedRows.refusalLine id why)
         match Lung.PoolRows.queueOf (LungSpec.DispatchTickRead.labelsOf e.profile) data outs with
         | .error why => IO.eprintln (LungSpec.DispatchTickRead.rowsErrorLine why); pure .storeDown
-        | .ok r => rows.set (some r); pure (.queue r.queue)
+        | .ok r =>
+          let localRows := r.forHost e.profile.id
+          rows.set (some localRows)
+          pure (.queue localRows.queue)
   claim := fun id => do
     let some r ← rows.get | pure .storeDown
     let some name := r.nameOf id | pure .storeDown
