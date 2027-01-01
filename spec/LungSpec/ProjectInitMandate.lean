@@ -84,7 +84,7 @@ private def payload (s : String) :=
 
 /-- Only the mission, current mandate and project-local bindings are exposed.
 Publish rechecks the same snapshot under a serializable scope lock. -/
-private def snapshot :=
+def snapshot :=
   "select jsonb_build_object('project_id',p.project_id,'mission',p.problem_statement,\n" ++
   "'goals',(select jsonb_object_agg(g.goal_id,jsonb_build_object('slug',g.slug,'title',g.title)) from lung.goals g where g.project_id=p.project_id and g.horizon<>'archived' and g.slug<>'unassigned'),\n" ++
   "'initiatives',(select jsonb_object_agg(i.initiative_id,i.slug) from lung.initiatives i where i.project_id=p.project_id),\n" ++
