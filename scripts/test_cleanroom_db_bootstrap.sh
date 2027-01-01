@@ -701,4 +701,31 @@ trace_work story S01 >"$T/forward" && jq -e '.paths[0] | .story.verdict=="Unveri
 trace_work item "$mt" | cmp - "$T/forward" && trace_work commit "$sha" | cmp - "$T/forward" && ran_case || fail 'reverse lookup'
 rc=0; trace_work commit "${sha:0:7}" >"$T/short" || rc=$?
 [ "$rc" = 2 ] && [ ! -s "$T/short" ] && ran_case || fail 'short SHA selected'
+# Assessment history is publication history, not an inference from job results.
+history_of() { env -i PATH="$PATH" HOME="$T" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-admin" "$Q" mandate history "$mp" "$1" 2>"$T/err"; }
+history_of S01 | jq -e '.current_generation==2 and all(.publications[]; .record.attribution=="unattributed")' >/dev/null && ran_case || fail 'invented assessor'
+rc=0; history_of unknown >"$T/no" || rc=$?
+[ "$rc" = 2 ] && [ ! -s "$T/no" ] && ran_case || fail 'unknown story history'
+jq --arg p "$mp" --arg g "$mg" --arg sha "$sha" '.goals[$g].epics[0].stories[0] |=
+  (.verdict="Satisfied" | .evidence="One receipt" | .assessment=({story,done_when,verdict,evidence,qualification} +
+    {project_id:$p,goal_id:$g,epic_id:"E1",scope:"Sandbox",story_id:.id,producer:"maker",assessor:"observer",
+     independence_basis:"Separate recipient audit",product_revision:$sha,assessed_at:"2027-01-01T00:00:00Z",
+     evidence_ref:"receipt:1",observation:"One charge",control:"Lost response",result:"passed"}))' "$T/linked" >"$T/pass"
+for edit in '.assessment.assessor="maker"' '.assessment=null' '.assessment.result="failed"' '.done_when="Different promise"' '.assessment.product_revision="short"' '.assessment.project_id="other"' '.assessment.scope="production"'; do
+  jq --arg g "$mg" ".goals[\$g].epics[0].stories[0] |= ($edit)" "$T/pass" >"$T/bad"
+  refused_mandate preview bad
+done
+mandate preview pass >"$T/approved" && mandate publish approved >/dev/null && ran_case || fail 'publish assessment'
+jq --arg g "$mg" '.goals[$g].epics[0].stories[0] |= (.verdict="Partial" | .evidence="Duplicate" |
+  .assessment += {verdict,evidence,result:"failed",observation:"Double charge",evidence_ref:"receipt:2",product_revision:"abcdef0123456789012345678901234567890123",assessed_at:"2027-01-02T00:00:00Z"})' "$T/pass" >"$T/regression"
+mandate preview regression >"$T/reopen" && mandate publish reopen >/dev/null && mandate publish reopen >/dev/null || fail 'publish regression'
+history_of S01 | jq -e '.current_generation==4 and [.publications[].generation]==[0,1,2,3,4] and
+  (.publications[3].record.story | .verdict=="Satisfied" and .assessment.evidence_ref=="receipt:1") and
+  (.publications[4].record | .attribution=="declared" and .story.verdict=="Partial" and .story.assessment.result=="failed")' >/dev/null && ran_case || fail 'history lost failure or prior acceptance'
+trace_work story S01 | jq -e '.paths[0].story.verdict=="Partial"' >/dev/null && ran_case || fail 'trace stale after regression'
+# An obligation absent from a later publication is not silently current.
+jq --arg g "$mg" '.goals[$g].epics[0].stories[0].id="S02"' "$T/linked" >"$T/replacement"
+mandate preview replacement >"$T/replace-plan" && mandate publish replace-plan >/dev/null || fail 'publish replacement'
+history_of S01 | jq -e '.current_generation==5 and .publications[5].record==null and .publications[4].record.story.verdict=="Partial"' >/dev/null && ran_case || fail 'retired story shown as current'
+history_of S02 | jq -e 'all(.publications[:5][]; .record==null) and .publications[5].record.attribution=="unattributed"' >/dev/null && ran_case || fail 'backfilled new story'
 ran_done test_cleanroom_db_bootstrap

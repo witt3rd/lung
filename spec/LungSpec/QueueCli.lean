@@ -130,6 +130,7 @@ inductive Cmd where
   | mandatePreview (project file : String)
   | mandatePublish (project file : String)
   | mandateVerify (project file : String)
+  | mandateHistory (project story : String)
   | mandateTrace (project : String) (kind : TraceKey) (key : String)
   | doctor (asJson : Bool)
   | ping
@@ -139,13 +140,13 @@ inductive Cmd where
 def Cmd.word : Cmd → String
   | .send .. => "send" | .claim .. => "claim" | .renew .. => "renew" | .finish .. => "finish" | .snapshot .. => "snapshot" | .outcomes .. => "outcomes"
   | .cancel .. => "cancel" | .release .. => "release" | .open_ .. => "open" | .close .. => "close" | .fleetView .. => "fleet-view" | .fleetPublish .. => "fleet-publish" | .todaySummary .. => "today-summary" | .itemsPage .. => "items-page" | .health .. => "health" | .register .. => "register" | .registerImport .. => "register" | .providers .. => "providers" | .providersImport .. => "providers" | .stewardReport .. => "steward-report" | .decisions .. => "decisions" | .decisionsImport .. => "decisions" | .hosts .. => "hosts" | .hostsImport .. => "hosts" | .projectInit .. => "project-init"
-  | .mandatePreview .. | .mandatePublish .. | .mandateVerify .. | .mandateTrace .. => "mandate"
+  | .mandatePreview .. | .mandatePublish .. | .mandateVerify .. | .mandateTrace .. | .mandateHistory .. => "mandate"
   | .doctor .. => "doctor" | .ping => "ping"
 
 /-- The verbs, in the usage text's order. -/
 def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "mandate", "doctor", "ping"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | mandate preview|publish|verify PROJECT_UUID FILE | mandate trace PROJECT_UUID story|item|commit KEY | doctor [--json] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds))"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | mandate preview|publish|verify PROJECT_UUID FILE | mandate trace PROJECT_UUID story|item|commit KEY | mandate history PROJECT_UUID STORY_ID | doctor [--json] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds))"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -229,6 +230,7 @@ def parseMandate : List String → Except Refusal Cmd
   | ["preview", p, f] => pure (.mandatePreview p f)
   | ["publish", p, f] => pure (.mandatePublish p f)
   | ["verify", p, f] => pure (.mandateVerify p f)
+  | ["history", p, s] => pure (.mandateHistory p s)
   | ["trace", p, "story", k] => pure (.mandateTrace p .story k)
   | ["trace", p, "item", k] => pure (.mandateTrace p .item k)
   | ["trace", p, "commit", k] => pure (.mandateTrace p .commit k)
@@ -539,6 +541,7 @@ structure Handlers (α : Type) where
   mandatePreview : String → String → α
   mandatePublish : String → String → α
   mandateVerify : String → String → α
+  mandateHistory : String → String → α
   mandateTrace : String → TraceKey → String → α
   doctor : Bool → α
   ping : α
@@ -572,12 +575,13 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .mandatePreview p f => h.mandatePreview p f
   | .mandatePublish p f => h.mandatePublish p f
   | .mandateVerify p f => h.mandateVerify p f
+  | .mandateHistory p s => h.mandateHistory p s
   | .mandateTrace p kind k => h.mandateTrace p kind k
   | .doctor j => h.doctor j
   | .ping => h.ping
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .mandatePreview, .mandatePublish, .mandateVerify, .mandateTrace, .doctor, .ping⟩
+def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .mandatePreview, .mandatePublish, .mandateVerify, .mandateHistory, .mandateTrace, .doctor, .ping⟩
 
 theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
   cases c <;> rfl

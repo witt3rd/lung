@@ -1,4 +1,5 @@
 import LungSpec.Media
+import LungSpec.ProjectInitAssessment
 import LungSpec.ReviewLaunch
 import LungSpec.QueueConn
 
@@ -56,7 +57,8 @@ def valid (state card : Json) : Bool :=
     !rs.isEmpty && !es.isEmpty &&
     rs.all (fun r => present r ["label", "target", "kpi", "baseline"] && located r &&
       es.any fun e => (rows e "results").contains (field r "id")) &&
-    es.all (epic (field state "initiatives") (rs.map (text · "id")))
+    es.all (epic (field state "initiatives") (rs.map (text · "id"))) &&
+    es.all fun e => (rows e "stories").all (StoryAssessment.acceptsAt (text state "project_id") id e)
 
 /-- Git reads the three coordinates in order in the operator's checkout. -/
 def bound (project git : String) (state card : Json) : Bool :=

@@ -57,6 +57,30 @@ Publish compares the expected project, mission, goal identities and titles, init
 2. Rehearse against an isolated recipient first. Use the native operation for the mandate. Changes to mission or objective rows require their own authorized transaction and concurrency checks. Do not grant additional privileges or change a schema to force publication.
 3. Read back from a fresh connection. Compare mission, source hashes, IDs, criteria, verdicts, evidence, history and counts to the approved projection. Check `goal.v1` by goal UUID and the steward's project goal input where installed. Missing scope access is not an empty product. Report which readers were actually exercised. On unknown commit outcome reconcile before retry. Restore a previous reviewed projection only against the expected current state with separate authority.
 
+## Record and inspect independent assessments
+
+For an independent assessment, attach `assessment` to the story before preview. Copy `story`, `done_when`, `verdict`, `evidence` and `qualification` exactly from the assessed story. Add `project_id`, `goal_id` (UUIDs), `epic_id`, `scope` (the epic's exact scope) and `story_id`. Include the following fields, replacing every illustrative value with the assessor's own account:
+
+```json
+{
+  "producer": "maker-identity", "assessor": "reviewer-identity",
+  "independence_basis": "Separate observer checked recipient records, not the producer's logs",
+  "product_revision": "<full Git commit of the product exercised>",
+  "assessed_at": "2027-01-01T00:00:00Z", "evidence_ref": "sandbox:orders:case-1",
+  "observation": "One order and one charge after retry",
+  "control": "Dropped confirmation after recipient commit; retry found the original order",
+  "result": "passed"
+}
+```
+
+Use `passed`, `failed` or `unknown` for the scoped observation. A declared `Satisfied` assessment requires `passed`; a passing observation does not imply that the whole story is satisfied. Preserve adverse results, limits and corrections. Use stable canonical principal IDs. The publisher must authenticate the assessor, check actual independence, dates, source, tested build, positive and adverse observations, and confirm access to the cited evidence. Lung checks distinct identifiers and record consistency, **not** identity, truth, chronology, or whether a product commit is deployed. Do not copy sensitive material into the scorecard.
+
+```sh
+lung-queue mandate history "$project_id" S01
+```
+
+Read `publications` in generation order, ending at `current_generation`. Each entry pins the publishing source; the assessed `product_revision` can differ. `record: null` means absent in that snapshot. `unattributed` means no structured assessment, even if the recorded verdict says Satisfied. Never invent an assessor from Git authorship or a landing. `declared` means publisher testimony, not independently authenticated proof. Repeated records are not additional reviews. This is retained publication history, not a complete audit of edits before publication, direct database changes or earlier versions that were never captured. Publish a new reviewed account for a regression; do not rewrite the old one.
+
 ## Trace current work without changing acceptance
 
 When commissioning against a published story, include its exact `story_id` in the initiative's deliverable checklist entry alongside the entry's own `id` and `done_when`. Keep the assignment's `deliverable_id` equal to that entry's `id`, not necessarily the story ID. Include the initiative UUID and slug in the epic's reviewed `history`. Verify the stored checklist and criterion revision; do not edit a historical criterion just to manufacture a link.

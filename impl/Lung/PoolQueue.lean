@@ -463,6 +463,11 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   mandatePreview := mandate c .preview
   mandatePublish := mandate c .publish
   mandateVerify := mandate c .verify
+  mandateHistory pid story := do
+    let result ← run c LungSpec.StoryAssessment.sql [("pid",pid)]
+    report (reading result (LungSpec.StoryAssessment.render pid story)) fun doc => do
+      IO.println doc.compress
+      return 0
   mandateTrace pid kind key := do
     let result ← run c LungSpec.MandateTrace.sql [("pid",pid)]
     report (reading result (LungSpec.MandateTrace.render kind key pid)) fun doc => do
