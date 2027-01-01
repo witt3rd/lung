@@ -1,7 +1,7 @@
 # Worktree discipline (Worktrunk)
 
 Every lung change, by a person or an agent, is made in its own git worktree, created and removed with
-[Worktrunk](https://worktrunk.dev) (`wt`) and landed direct to `main` with `scripts/land-direct` (decision 0012). The primary
+[Worktrunk](https://worktrunk.dev) (`wt`) and landed direct to `main` with `.land/land-direct` (decision 0012). The primary
 clone (`~/src/witt3rd/lung`) stays on `main` and is never edited by hand; it only moves when a worktree lands. `wt` is
 installed on every host by fleet-ops (pacman `worktrunk` on Arch, mise on the gb10 twins, with its fish integration), not
 pinned here; `scripts/wt` runs it with lung's layout, so worktrees live in `~/src/witt3rd/lung.wt/<branch>` (fleet-git's
@@ -12,10 +12,16 @@ house rule).
 scripts/wt switch -c agent/<task>   # new branch + worktree; pre-start seeds traced build artifacts
 cd ~/src/witt3rd/lung.wt/agent-<task>
 ...edit, build, commit small...
-scripts/land-direct                 # commits land direct to main (docs/decisions/0012-land-direct.md); no branch is pushed, no PR is opened
-scripts/wt list                     # every worktree with its status
-scripts/wt remove                   # abandon one (never destructive without consent)
+.land/land-direct --validate HEAD  # review the exact validated candidate before publication
+.land/land-direct --expected-base BASE --push SHA
+# After confirming the recipient, check the originating worktree(s) from the primary clone:
+scripts/wt list
+scripts/wt remove --foreground --no-hooks --no-delete-branch agent/<task>  # only the verified clean copy
 ```
+Landing retires the lander's scratch checkout, **not the author's worktree**. The creator owns retirement, including any separate build-host copy. Check the exact commit on the recipient, local changes (including ignored material), earlier unlanded heads, current users and claims. Keep ambiguous or unlanded work. Confirm the directory and registration are gone; a clean status alone does not establish delivery. Do not use `wt merge` or the historical PR workflow below.
+
+For ordinary worker runs with a recorded checkout and base, `lung-work` verifies absence on disk and in Git after removal. If it cannot confirm retirement it retains scratch and the run record. Resolve the cause before reaping again; check recipient state independently before considering a retry. A missing checkout record cannot prove a checkout never existed.
+
 `.config/wt.toml` runs the existing `.land/land.d/prepare` hook synchronously. A second call by the worker skips populated directories. A missing warm snapshot leaves a cold build; Lake still validates dependencies.
 
 | Hook | What lung runs | Why |

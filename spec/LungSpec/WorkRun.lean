@@ -379,8 +379,8 @@ inductive Step where
   | wtRemove
   /-- `git worktree remove --force <work>`. -/
   | gitWorktreeRemove
-  /-- `git worktree prune`. -/
-  | gitWorktreePrune
+  /-- Require the recorded checkout to be absent from disk and Git. -/
+  | confirmCheckout
   /-- `git branch -D <branch>`: the one place a branch is deleted. -/
   | branchDelete
   /-- Remove `<repo>.wt` when it is empty. -/
@@ -413,16 +413,29 @@ structure EndIn where
   landed : Bool
 
 /-- **The end of a run, as steps in order**: the patch first (it needs the worktree); the evidence unless the evidence is `off` or there is no scratch, pruned only in the default directory; with a
-clone: the tool's own project removes its worktree through `scripts/wt`, then the git worktree and its prune, the branch only for a landed FOREIGN project, then the `.wt` directory; the scratch; the run
+clone: the tool's own project removes its worktree through `scripts/wt`, then Git removal and a check of this checkout, the branch only for a landed FOREIGN project, then the `.wt` directory; the scratch; the run
 record last. Idempotent: every step tolerates its target being gone. -/
 def steps (e : EndIn) : List Step :=
   (if e.hasWork && e.hasBase && e.workExists then [Step.keepPatch] else []) ++
   (if e.keep == "off" || !e.hasScratch then [] else Step.keepEvidence :: (if prunes e.keep e.home then [Step.pruneKept] else [])) ++
   (if e.hasRepo then
-    (if e.project == "lung" then [Step.wtClear, Step.wtRemove] else []) ++ (if e.hasWork then [Step.gitWorktreeRemove] else []) ++ [Step.gitWorktreePrune] ++
+    (if e.project == "lung" then [Step.wtClear, Step.wtRemove] else []) ++ (if e.hasWork then [Step.gitWorktreeRemove, Step.confirmCheckout] else []) ++
     (if e.landed && e.project != "lung" then [Step.branchDelete] else []) ++ [Step.rmdirWt]
    else []) ++
   (if e.hasScratch then [Step.rmScratch] else []) ++ [Step.rmRunDir]
+
+/-- Every ordinary Git removal is followed immediately by confirmation,
+before any branch, scratch or run record cleanup. -/
+theorem checkout_order (e : EndIn) (hr : e.hasRepo = true) (hw : e.hasWork = true) :
+    ∃ pre post, steps e = pre ++ [.gitWorktreeRemove, .confirmCheckout] ++ post ∧
+      Step.rmRunDir ∉ pre ∧ Step.rmScratch ∉ pre ∧ Step.branchDelete ∉ pre := by
+  let pre := (if e.hasWork && e.hasBase && e.workExists then [Step.keepPatch] else []) ++
+    (if e.keep == "off" || !e.hasScratch then [] else Step.keepEvidence :: (if prunes e.keep e.home then [Step.pruneKept] else [])) ++
+    (if e.project == "lung" then [Step.wtClear, Step.wtRemove] else [])
+  refine ⟨pre, (if e.landed && e.project != "lung" then [Step.branchDelete] else []) ++ [Step.rmdirWt] ++
+    (if e.hasScratch then [Step.rmScratch] else []) ++ [Step.rmRunDir], ?_, ?_⟩
+  · simp [steps,pre,hr,hw,List.append_assoc]
+  · unfold pre; split <;> split <;> simp <;> grind
 
 /-- **The run record goes last.** -/
 theorem steps_last (e : EndIn) : (steps e).getLast? = some Step.rmRunDir := by
@@ -469,10 +482,10 @@ theorem keepEvidence_not_off (e : EndIn) (h : Step.keepEvidence ∈ steps e) : e
 
 /-- Non-vacuity: a landed foreign run with a worktree in the default directory takes every step in order; the tool's own project removes its worktree through `scripts/wt` and deletes no branch. -/
 example : steps { project := "proj", hasRepo := true, hasWork := true, hasBase := true, workExists := true, hasScratch := true, keep := "/h/kept", home := "/h", landed := true }
-    = [Step.keepPatch, Step.keepEvidence, Step.pruneKept, Step.gitWorktreeRemove, Step.gitWorktreePrune, Step.branchDelete, Step.rmdirWt, Step.rmScratch, Step.rmRunDir] := by decide
+    = [Step.keepPatch, Step.keepEvidence, Step.pruneKept, Step.gitWorktreeRemove, Step.confirmCheckout, Step.branchDelete, Step.rmdirWt, Step.rmScratch, Step.rmRunDir] := by decide
 
 example : steps { project := "lung", hasRepo := true, hasWork := true, hasBase := true, workExists := true, hasScratch := true, keep := "off", home := "/h", landed := true }
-    = [Step.keepPatch, Step.wtClear, Step.wtRemove, Step.gitWorktreeRemove, Step.gitWorktreePrune, Step.rmdirWt, Step.rmScratch, Step.rmRunDir] := by decide
+    = [Step.keepPatch, Step.wtClear, Step.wtRemove, Step.gitWorktreeRemove, Step.confirmCheckout, Step.rmdirWt, Step.rmScratch, Step.rmRunDir] := by decide
 
 example : steps { project := "", hasRepo := false, hasWork := false, hasBase := false, workExists := false, hasScratch := false, keep := "off", home := "/h", landed := false }
     = [Step.rmRunDir] := by decide

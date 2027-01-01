@@ -420,7 +420,7 @@ example : pathEnv "/a/bin" "/usr/bin" = [("PATH", some "/a/bin:/usr/bin")] := by
 /-- A process to run: the command, its arguments and the directory it runs in. -/
 abbrev Proc := String × List String × Option String
 
-/-- **What one end step asks of the interpreter** (`WorkRun.Step`): `inl 0` the patch, `inl 1` the evidence, `inl 2` the pruning (the three file steps), or `inr` the exact process of a destroy step. Plain
+/-- **What one end step asks of the interpreter** (`WorkRun.Step`): `inl 0` the patch, `inl 1` the evidence, `inl 2` the pruning (file steps; `inl 3` confirms checkout retirement), or `inr` the exact process of a destroy step. Plain
 types, so the interpreter runs the answer without branching on a spec type. -/
 def endAct (repo work branch scratch runDir : String) : WorkRun.Step → Sum Nat Proc
   | .keepPatch => .inl 0
@@ -429,7 +429,7 @@ def endAct (repo work branch scratch runDir : String) : WorkRun.Step → Sum Nat
   | .wtClear => .inr ("scripts/wt", ["config", "state", "vars", "clear", "claim", "--branch", branch], some repo)
   | .wtRemove => .inr ("scripts/wt", ["remove", branch, "--force", "--foreground"], some repo)
   | .gitWorktreeRemove => .inr ("git", ["-C", repo, "worktree", "remove", "--force", work], none)
-  | .gitWorktreePrune => .inr ("git", ["-C", repo, "worktree", "prune"], none)
+  | .confirmCheckout => .inl 3
   | .branchDelete => .inr ("git", ["-C", repo, "branch", "-D", branch], none)
   | .rmdirWt => .inr ("rmdir", [repo ++ ".wt"], none)
   | .rmScratch => .inr ("rm", ["-rf", "--", scratch], none)
@@ -469,7 +469,7 @@ theorem endIn_hasWork (project repo work base scratch keep home : String) (w l :
 example : endActs (endIn "p" "" "" "" "" "off" "/h" false false) "" "" "" "" "/d" = [.inr ("rm", ["-rf", "--", "/d"], none)] := by decide
 
 example : endActs (endIn "p" "/r" "/w" "b" "/s" "/h/kept" "/h" true true) "/r" "/w" "b" "/s" "/d" =
-    [.inl 0, .inl 1, .inl 2, .inr ("git", ["-C", "/r", "worktree", "remove", "--force", "/w"], none), .inr ("git", ["-C", "/r", "worktree", "prune"], none),
+    [.inl 0, .inl 1, .inl 2, .inr ("git", ["-C", "/r", "worktree", "remove", "--force", "/w"], none), .inl 3,
      .inr ("git", ["-C", "/r", "branch", "-D", "b"], none), .inr ("rmdir", ["/r.wt"], none), .inr ("rm", ["-rf", "--", "/s"], none), .inr ("rm", ["-rf", "--", "/d"], none)] := by decide
 
 /-- **The project's gate** (`WorkItem.validProject`): the first setup step. -/
@@ -1029,12 +1029,12 @@ def registryProc (repo : String) : Proc :=
 
 def checkoutGone (work branch : String) (absent : Bool) (listing : ProcResult) : Bool :=
   let fields := listing.out.splitOn "\x00"
-  absent && listing.code == 0 && listing.out.startsWith "worktree " && listing.out.endsWith "\x00\x00" &&
+  work != "" && absent && listing.code == 0 && listing.out.startsWith "worktree " && listing.out.endsWith "\x00\x00" &&
     !fields.contains ("worktree " ++ work) && !fields.contains ("branch refs/heads/" ++ branch)
 
 theorem checkoutGone_iff (work branch : String) (absent : Bool) (listing : ProcResult) :
     checkoutGone work branch absent listing = true ↔
-    absent = true ∧ listing.code = 0 ∧ listing.out.startsWith "worktree " = true ∧
+    work ≠ "" ∧ absent = true ∧ listing.code = 0 ∧ listing.out.startsWith "worktree " = true ∧
     listing.out.endsWith "\x00\x00" = true ∧
     "worktree " ++ work ∉ listing.out.splitOn "\x00" ∧
     "branch refs/heads/" ++ branch ∉ listing.out.splitOn "\x00" := by
@@ -1042,6 +1042,7 @@ theorem checkoutGone_iff (work branch : String) (absent : Bool) (listing : ProcR
 
 private def remaining : ProcResult := ⟨0,"worktree /clone\x00HEAD abc\x00branch refs/heads/main\x00\x00",""⟩
 #guard checkoutGone "/work" "agent/task" true remaining
+#guard !checkoutGone "" "agent/task" true remaining
 #guard !checkoutGone "/work" "agent/task" false remaining
 #guard !checkoutGone "/clone" "agent/task" true remaining
 #guard !checkoutGone "/work" "main" true remaining
@@ -1115,15 +1116,16 @@ theorem keepJournal_ok {m : Type → Type} [Monad m] [LawfulMonad m]
 
 /-- Whether an end step is required to succeed before `rmRunDir` can erase the run record,
 and whether its own failure makes `finish` / `reap` report nonzero.
-`keepEvidence`, `rmScratch` and `rmRunDir` are required (stopping before `rmScratch` / `rmRunDir` on failure);
-best-effort steps (`rmdirWt`, worktree/branch cleanup, etc.) do not halt cleanup or fail `finish`. -/
+Worktrunk and Git removal attempts can overlap. Their observed postcondition,
+not either exit code, must succeed before scratch or the run record is retired. -/
 def endStepRequired : WorkRun.Step → Bool
-  | .keepEvidence => true
+  | .keepEvidence | .confirmCheckout => true
   | .rmScratch => true
   | .rmRunDir => true
   | _ => false
 
 theorem endStepRequired_keepEvidence : endStepRequired .keepEvidence = true := rfl
+theorem endStepRequired_checkout : endStepRequired .confirmCheckout = true := rfl
 theorem endStepRequired_rmScratch : endStepRequired .rmScratch = true := rfl
 theorem endStepRequired_rmRunDir : endStepRequired .rmRunDir = true := rfl
 theorem endStepRequired_rmdirWt : endStepRequired .rmdirWt = false := rfl

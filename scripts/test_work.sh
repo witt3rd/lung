@@ -333,6 +333,22 @@ cmp -s "$T/checkpoint" "$T/kept/item7/judgments.jsonl" && [ ! -e "$T/kept/item7/
 grep -q new.txt "$T/kept/item7/change.patch" && ran_case || fail "reap did not keep the unsaved work as change.patch"
 [ ! -e "$T/clone.wt/agent-item7" ] && [ ! -e "$T/home/runs/item7" ] && [ ! -e "$T/tmp/lung-run.dead" ] && ran_case || fail "reap left the worktree, the run record or the scratch"
 git -C "$T/clone" rev-parse --verify -q refs/heads/agent/item7 >/dev/null && ran_case || fail "reap deleted a branch that never landed (the artifact rule)"
+# A based checkout can refuse removal even after evidence was saved. A
+# locked worktree needs two forces; the worker must never override the lock.
+rec="$T/home/runs/locked"; wt="$T/clone.wt/agent-locked"; scr="$T/tmp/lung-run.locked"
+mkdir -p "$rec" "$scr/journals"
+git -C "$T/clone" worktree add -q "$wt" -b agent/locked origin/main
+git -C "$T/clone" worktree lock "$wt"
+echo "$T/clone" > "$rec/repo"; echo proj > "$rec/project"; echo agent/locked > "$rec/branch"
+echo "$wt" > "$rec/work"; echo "$base" > "$rec/base"; echo "$scr" > "$rec/scratch"
+echo retained > "$scr/journals/j"; echo unpublished > "$wt/new.txt"
+reap_locked() { env -i PATH="$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_KEEP_RUN="$T/kept" "$W" reap locked; }
+rc=0; reap_locked 2>"$T/locked.err" || rc=$?
+[ "$rc" = 2 ] && [ -s "$T/locked.err" ] && [ -s "$rec/work" ] && [ -s "$scr/journals/j" ] &&
+  [ "$(cat "$wt/new.txt")" = unpublished ] && [ "$(leftovers)" = 2 ] && ran_case || fail 'locked checkout lost evidence or ownership'
+git -C "$T/clone" worktree unlock "$wt"
+reap_locked && [ ! -e "$rec" ] && [ ! -e "$wt" ] && [ ! -e "$scr" ] && [ "$(leftovers)" = 1 ] &&
+  grep -q unpublished "$T/kept/locked/change.patch" && [ -s "$T/kept/locked/journals/j" ] && ran_case || fail 'checkout retry or preserved patch failed'
 # Interrupted foreign checkout: add succeeded but HEAD is not recorded yet.
 # No patch base exists, so a refused Git removal must preserve the entire run.
 rec="$T/home/runs/handoff"; wt="$T/clone.wt/agent-handoff"; sibling="$T/clone.wt/other"

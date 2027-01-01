@@ -174,7 +174,9 @@ def finish (c : Ctx) (m : Made) (ask : Option String := none) : IO Unit := do
         unless staged do say c s!"{aid}: shared patch unconfirmed; retaining local evidence"
       pure (.ok ())
     | 1 => keepEvidence keep c.id m.scratch
-    | _ => do pruneKept keep c.id; pure (.ok ())
+    | 2 => do pruneKept keep c.id; pure (.ok ())
+    | 3 => WorkSteps.confirmRetirement System.FilePath.symlinkMetadata runWorkProc m.repo m.work m.branch
+    | _ => pure (.error "unknown retirement action")
   let runProc := runWorkProc
   let stepActs := WorkSteps.finishStepActs m.project m.repo m.work m.branch m.scratch m.base m.landed keep c.home c.id workExists
   match ← WorkSteps.runEndStepActs runFile runProc stepActs with
