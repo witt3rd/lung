@@ -129,12 +129,24 @@ structure Body where
   needs    : List String
   retries  : Nat
   priority : Nat
+  excluded : Option (List String) := some []
   deriving Repr, DecidableEq
+
+/-- Story 2.2.5, 8274/8276: enforce report separation before spending.
+A malformed exclusion makes this report ineligible, not its neighbors.
+Do not reinterpret retry hints on code assignments as permanent bans. -/
+def exclusions (j : Json) : Option (List String) := do
+  if (j.getObjVal? "task_kind").toOption != some (.str "report") || !(j.getObjVal? "excluded_hosts").isOk then
+    return []
+  let hosts ← (texts j "excluded_hosts").toOption
+  guard (hosts.all fun h => !h.trimAscii.isEmpty)
+  return hosts
 
 /-- An item's body. -/
 def bodyOf (j : Json) : Except String Body := do
   return { id := ← text j "id", deps := ← texts j "deps", keys := ← texts j "keys", cls := ← classOf (← text j "class"),
-           needs := ← texts j "needs", retries := ← number j "retries", priority := ← number j "priority" }
+           needs := ← texts j "needs", retries := ← number j "retries", priority := ← number j "priority",
+           excluded := exclusions j }
 
 /-- A live message, as `pool/pool-fold` reads one snapshot line. Times are the database's clock in whole seconds. -/
 structure Snap where
@@ -403,6 +415,30 @@ def queueOf (lb : Labels) (data outcome : List String) : Except String Rows := d
     else if live.any (fun (n, _) => n == o.msg) then none else some (o.msg, heldFor names live o)
   return { queue := ⟨entries.map (·.2) ++ finished.map (·.2)⟩, names := names.eraseDups, live, out := outs
            ambiguous := ambiguousOf (outs.filterMap fun o => o.id.map fun s => (o.msg, s)) }
+
+/-- Project only after resolving dependencies. Held entries and terminal
+facts must remain visible even if this host cannot take the assignment. -/
+def Rows.forHost (r : Rows) (host : String) : Rows :=
+  let denied := r.live.filterMap fun (msg,s) =>
+    if s.body.excluded.any (fun xs => !xs.contains host) then none else some msg
+  {r with queue := ⟨r.queue.entries.filter fun e => e.state != .pending || !denied.contains e.item.id⟩}
+
+theorem pending_iff (r : Rows) (h : String) (e : Entry) (hp : e.state = .pending) :
+    e ∈ (r.forHost h).queue.entries ↔ e ∈ r.queue.entries ∧
+      ∀ s, (e.item.id,s) ∈ r.live → s.body.excluded.any (fun xs => !xs.contains h) = true := by
+  simp [Rows.forHost, hp, List.mem_filterMap]
+  grind
+
+theorem nonpending_iff (r : Rows) (h : String) (e : Entry) (hp : e.state ≠ .pending) :
+    e ∈ (r.forHost h).queue.entries ↔ e ∈ r.queue.entries := by
+  simp [Rows.forHost, hp]
+
+private def independent := r#"{"msg_id":1,"gen":0,"visible":true,"exhausted":false,"host":null,"enq_at":1,"vt_at":1,"db_now":2,"body":{"id":"review","class":"impl","task_kind":"report","deps":[],"needs":[],"keys":[],"priority":1,"retries":0,"excluded_hosts":["source"]}}"#
+#guard ((queueOf ⟨fun _ => none,[]⟩ [independent] []).toOption).any fun r =>
+  (r.forHost "source").queue.entries.isEmpty && (r.forHost "other").queue.stateOf 1 == some .pending
+#guard (exclusions (Json.mkObj [("task_kind","report"),("excluded_hosts",.null)])).isNone
+#guard exclusions (Json.mkObj [("excluded_hosts",.arr #["source"])]) == some []
+example : (stateOf .finding) ≠ .pending := by decide
 
 /-- The store's string id of a chosen `Nat` id. -/
 def Rows.nameOf (r : Rows) (id : ItemId) : Option String := (r.names.find? (·.1 == id)).map (·.2)
