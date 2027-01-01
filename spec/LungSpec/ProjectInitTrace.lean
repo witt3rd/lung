@@ -1,4 +1,5 @@
 import LungSpec.ProjectInitMandate
+import LungSpec.QueueCli
 
 /-! Product practice, database-publication.md, “Hand off only an authorized gap”:
 trace current checklist work in both directions without deriving acceptance.
@@ -7,9 +8,7 @@ match is a lead only; even a named story is not proof of historical intent. -/
 namespace LungSpec.MandateTrace
 open LeanJson.Compat
 
-inductive Lookup where
-  | story | item | commit
-  deriving DecidableEq, Repr
+abbrev Lookup := QueueCli.TraceKey
 
 private def str (j : Json) (k : String) := (j.getObjValAs? String k).toOption.getD ""
 private def rows (j : Json) (k : String) :=
@@ -52,8 +51,8 @@ def select (byKey : Lookup) (key goal : String) (epic story : Json) (work : List
     | .item => str w "item_id" == key
     | .commit => (rows w "attempts").any (landed · key)
 
-theorem item_in_story (key goal : String) (e s : Json) (ws : List Json) :
-    select .item key goal e s ws ⊆ select .story (str s "id") goal e s ws := by
+theorem lookup_in_story (how : Lookup) (key goal : String) (e s : Json) (ws : List Json) :
+    select how key goal e s ws ⊆ select .story (str s "id") goal e s ws := by
   intro w hw
   simp only [select,List.mem_filter,Bool.and_eq_true] at hw ⊢
   exact ⟨hw.1, hw.2.1, by simp⟩
@@ -108,10 +107,11 @@ select jsonb_agg(jsonb_build_object('goal_id',g.goal_id,'initiative_id',i.initia
    and a.body->'id'=to_jsonb(t.slug) order by a.msg_id)) order by t.item_id)
 from lung.projects p join lung.goals g using(project_id)
 join lung.initiatives i using(project_id,goal_id) join lung.items t using(project_id,initiative_id)
-cross join lateral jsonb_array_elements(i.deliverables) d
+cross join lateral (select case when jsonb_typeof(i.deliverables)='array' then i.deliverables else '[]'::jsonb end as criteria) cl
+cross join lateral jsonb_array_elements(cl.criteria) d
 where p.project_id=:'pid'::uuid and i.criterion_revision is not null and t.deliverable_id<>'' and d->'id'=to_jsonb(t.deliverable_id)
  and jsonb_typeof(d->'done_when')='string' and d->>'done_when'<>''
- and (select count(*) from jsonb_array_elements(i.deliverables) x where x->'id'=d->'id')=1
+ and (select count(*) from jsonb_array_elements(cl.criteria) x where x->'id'=d->'id')=1
 ),'[]'::jsonb))"#
 
 end LungSpec.MandateTrace

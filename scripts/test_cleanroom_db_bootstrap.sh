@@ -619,7 +619,7 @@ SQL
 # overwrite each other. No plan, queue or provider side effects.
 mp=00000000-0000-4000-8000-000000000081
 mg=00000000-0000-4000-8000-000000000082
-mdb() { "$T/bin/psql-admin" -XAtq -v ON_ERROR_STOP=1 -v p="$mp" -v g="$mg"; }
+mdb() { "$T/bin/psql-admin" -XAtq -v ON_ERROR_STOP=1 -v p="$mp" -v g="$mg" "$@"; }
 mdb <<'SQL'
 insert into lung.projects(project_id,slug,name,problem_statement) values(:'p','sample','Sample','Reliable orders');
 insert into lung.scopes(scope_id,kind,project_id,slug,title,metadata) values(:'p','project',:'p','sample','Sample','{"problem_statement":"Reliable orders","keep":42}');
@@ -679,4 +679,26 @@ select 1/(count(*)=1)::int from lung.scopes where scope_id=:'p' and metadata->>'
  and jsonb_array_length(metadata->'mandate_history')=1 and metadata#>>array['mandate_history','0','goals',:'g','epics','0','scope']='Sandbox'
  and not exists(select from lung.initiatives where project_id=:'p');
 SQL
+# Current story trace: checklist ID differs from story ID. Two historical
+# attempts, a stale criterion and a generation mismatch share one item.
+trace_work() { env -i PATH="$PATH" HOME="$T" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-admin" "$Q" mandate trace "$mp" "$@" 2>"$T/err"; }
+trace_work story S01 | jq -e '.paths[0].work==[]' >/dev/null && ran_case || fail 'invented work'
+mi=00000000-0000-4000-8000-000000000083
+mt=00000000-0000-4000-8000-000000000084
+sha=0123456789012345678901234567890123456789
+mdb -v mi="$mi" -v mt="$mt" -v sha="$sha" <<'SQL'
+insert into lung.initiatives(initiative_id,project_id,goal_id,slug,title,status,next_step,priority,deliverables)
+values(:'mi',:'p',:'g','example','Example','paused','none',1,'[{"id":"task","story_id":"S01","done_when":"Retry","status":"open"}]');
+insert into lung.items(item_id,project_id,initiative_id,slug,title,status,priority,deliverable_id)
+values(:'mt',:'p',:'mi','retry','Retry','landed',1,'task');
+insert into pgmq.a_pool(msg_id,read_ct,vt,message) select n,1,now(),jsonb_build_object('project_id',:'p','project','sample','goal','O1','initiative','example','item_id',:'mt','id','retry','criterion_revision',case when n=-3 then gen_random_uuid() else criterion_revision end,'done_when','Retry') from lung.initiatives cross join generate_series(-4,-1) n where initiative_id=:'mi';
+insert into lung.outcome(q,msg_id,gen,host,body) select 'pool',n,case when n=-4 then 2 else 1 end,'fixture',jsonb_build_object('project','sample','id','retry','outcome',case when n=-2 then 'blocked' else 'landed' end,'landedCommit',:'sha') from generate_series(-4,-1) n;
+SQL
+trace_work story S01 | jq -e '.paths[0].work==[]' >/dev/null && ran_case || fail 'unlinked initiative leaked'
+jq --arg g "$mg" --arg i "$mi" '.goals[$g].epics[0].history=[{initiative_id:$i,slug:"example"}]' "$T/card" >"$T/linked"
+mandate preview linked >"$T/link-plan" && mandate publish link-plan >/dev/null || fail 'publish link'
+trace_work story S01 >"$T/forward" && jq -e '.paths[0] | .story.verdict=="Unverified" and .work[0].link=="explicit" and [.work[0].attempts[].outcome]==["blocked","landed"]' "$T/forward" >/dev/null && ran_case || fail 'trace mixed generations or promoted story'
+trace_work item "$mt" | cmp - "$T/forward" && trace_work commit "$sha" | cmp - "$T/forward" && ran_case || fail 'reverse lookup'
+rc=0; trace_work commit "${sha:0:7}" >"$T/short" || rc=$?
+[ "$rc" = 2 ] && [ ! -s "$T/short" ] && ran_case || fail 'short SHA selected'
 ran_done test_cleanroom_db_bootstrap

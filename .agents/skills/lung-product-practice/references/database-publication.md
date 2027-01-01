@@ -57,6 +57,20 @@ Publish compares the expected project, mission, goal identities and titles, init
 2. Rehearse against an isolated recipient first. Use the native operation for the mandate. Changes to mission or objective rows require their own authorized transaction and concurrency checks. Do not grant additional privileges or change a schema to force publication.
 3. Read back from a fresh connection. Compare mission, source hashes, IDs, criteria, verdicts, evidence, history and counts to the approved projection. Check `goal.v1` by goal UUID and the steward's project goal input where installed. Missing scope access is not an empty product. Report which readers were actually exercised. On unknown commit outcome reconcile before retry. Restore a previous reviewed projection only against the expected current state with separate authority.
 
+## Trace current work without changing acceptance
+
+When commissioning against a published story, include its exact `story_id` in the initiative's deliverable checklist entry alongside the entry's own `id` and `done_when`. Keep the assignment's `deliverable_id` equal to that entry's `id`, not necessarily the story ID. Include the initiative UUID and slug in the epic's reviewed `history`. Verify the stored checklist and criterion revision; do not edit a historical criterion just to manufacture a link.
+
+```sh
+lung-queue mandate trace "$project_id" story S01
+lung-queue mandate trace "$project_id" item "$item_uuid"
+lung-queue mandate trace "$project_id" commit "$full_landed_commit"
+```
+
+Use an operator connection with authorized read access to the project, scope, work, marks, lineage, pool archive and outcomes. The command reads the **published** mandate, not your checkout. Check the revision, story evidence and qualifications. Both directions require the current objective, epic history and a unique checklist entry. `explicit` means the current checklist names the story. `same_id_only` is a lead for older checklists without `story_id`, never proof of intent. Neither establishes that the story was the same at dispatch.
+
+`attempts` reports matching archived pool outcomes (including failures), not all possible activity. It requires exact assignment, project, goal, initiative, current criterion revision and text, and matching message generation. Cost fields are reported observations, not settlement. Reverse commit lookup uses the full landing reported by an attempt, not a short SHA or independent Git verification. `marks` are current deliverable checks; `lineage` reports recorded task relationships separately. Do not infer a recovery from a later similar change. A story with no visible matches has `work: []`; an unmatched reverse lookup refuses. Check for stale criteria, missing links, access limits or out-of-band deliveries before deciding what remains. Never treat these as automatic grounds to repeat work.
+
 ## Hand off only an authorized gap
 
 For example, first obtain the missing sandbox observation for S01. If a second charge occurs, preserve that failure. Only then consider a correction. Bind authorized work to the goal, story, exact deliverable and current criterion revision. `lung.initiatives`, `lung.items`, `lung.work_deliverables` and `lung.deliverable_marks` track execution. Require independent recipient evidence before revising the story. A successful correction does not erase the failed attempt or establish a production KPI.

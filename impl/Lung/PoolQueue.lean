@@ -14,6 +14,7 @@ import LungSpec.DecisionsRun
 import LungSpec.HostProfileDb
 import LungSpec.ProjectInit
 import LungSpec.ProjectInitMandate
+import LungSpec.ProjectInitTrace
 import LungSpec.Doctor
 import LungSpec.StateVersion
 import LungSpec.SchemaCompat
@@ -462,6 +463,11 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   mandatePreview := mandate c .preview
   mandatePublish := mandate c .publish
   mandateVerify := mandate c .verify
+  mandateTrace pid kind key := do
+    let result ← run c LungSpec.MandateTrace.sql [("pid",pid)]
+    report (reading result (LungSpec.MandateTrace.render kind key pid)) fun doc => do
+      IO.println doc.compress
+      return 0
   doctor asJson := (LungSpec.Doctor.runDoctor (doctorPorts c) asJson).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 
