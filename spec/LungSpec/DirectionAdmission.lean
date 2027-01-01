@@ -159,13 +159,15 @@ entire immutable assignment set so a withdrawal or changed question before
 claim cannot authorize an old queued request. -/
 def stamp (funding : Json) : Option String := text funding "grant_event"
 
+def pinTerms (terms : Json) (c : Chain) (job : String × Json) : Option (String × Json) := do
+  guard (current job.2 c.pair.revision)
+  return (job.1,job.2.setObjVal! "verification_terms" (.str (← stamp terms)))
+
 def commission (terms : Json) (pid steward : String) (goals lines : List String)
     (rows : List Json) : Option (String × Json) := do
   let some c := chain terms pid steward goals lines |
     DirectionReview.commission terms pid steward goals lines rows
-  let (id,item) ← step c goals lines rows
-  guard (current item c.pair.revision)
-  return (id,item.setObjVal! "verification_terms" (.str (← stamp terms)))
+  pinTerms terms c (← step c goals lines rows)
 
 /-- The trusted supervisor preserves the sent envelope. This extra check is
 for the pinned report path, not an alternative admission for other work. -/

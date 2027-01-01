@@ -22,7 +22,7 @@ import LungSpec.QueueCli
 import LungSpec.Requeue
 import LungSpec.WorkItem
 import LungSpec.WorkProfile
-import LungSpec.DirectionAdmission
+import LungSpec.DirectionEvaluation
 import LungSpec.ReviewedPlan
 import LungSpec.StewardAskPersist
 import LungSpec.BlockedDigestSteward
@@ -2235,9 +2235,13 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
         | .ok (some _) => effStats0 := { effStats0 with dispatched := effStats0.dispatched ++ [a.id] }
   -- Decision 0053, duty 2. A direction grant cannot fund a plan or code.
   -- The ordinary scoped send path applies the terms and deduplicates the ID.
+  let goalIds := goals.map (·.id)
+  let evaluation := DirectionEvaluation.assignment funding wi.projectId wi.wake.steward goalIds goalLines
   if StewardDirection.eligible effects goalLines initLines && goals.length == goalLines.length then
-    if let some (id, brief) := DirectionAdmission.commission funding wi.projectId wi.wake.steward
-        (goals.map (·.id)) goalLines outcomeJsons then
+    let commission := match evaluation with
+      | some a => (DirectionEvaluation.next a goalIds goalLines outcomeJsons).bind (DirectionAdmission.pinTerms funding a.chain)
+      | none => DirectionAdmission.commission funding wi.projectId wi.wake.steward goalIds goalLines outcomeJsons
+    if let some (id, brief) := commission then
       match ← p.sendPool wi.poolQueue id brief.compress 0 with
       | .error e => p.errLine e.message; return e.exit
       | .ok none => pure ()
@@ -2322,6 +2326,10 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let narrativeMd := "\n\n".intercalate planAssessments
   let reportSent ← if !changed then pure false else do
     let (summary, reportBody) := buildReport wi healthSt dig effStats.actions readyCount blockedCount openAsks effStats.dispatched healed narrativeMd
+    let reportBody := match evaluation.bind fun a =>
+        DirectionEvaluation.disposition a outcomeJsons (freshRows.map (·.msgId)) with
+      | some result => reportBody.setObjVal! "source_evaluation" result
+      | none => reportBody
     let repId := uuidFromTag s!"report:{wi.projectId}:{wi.wake.idempotencyKey}"
     let rep : StewardReportRow := {
       reportId := repId

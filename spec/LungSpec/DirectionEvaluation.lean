@@ -77,7 +77,16 @@ def next (a : Assignment) (goals lines : List String) (rows : List Json) : Optio
   if seen a.chain.observer.id then
     let (d,o) ← evidence a.chain rows
     return (a.evaluator.id,(request a d o).setObjVal! "verification_checkout" (.str a.chain.pair.revision))
-  step a.chain goals lines rows
+  let (id,j) ← step a.chain goals lines rows
+  guard (id != a.evaluator.id)
+  return (id,j)
+
+theorem evaluation_requires_evidence (a : Assignment) (goals lines : List String) (rows : List Json) (j : Json)
+    (h : next a goals lines rows = some (a.evaluator.id,j)) :
+    ∃ d o, evidence a.chain rows = some (d,o) ∧
+      j = (request a d o).setObjVal! "verification_checkout" (.str a.chain.pair.revision) := by
+  cases hr : rows.any (fun r => (r.getObjValAs? String "id").toOption == some a.chain.observer.id) <;>
+    simp [next,hr,guard,Option.bind_eq_some_iff] at h <;> grind
 
 theorem exhausted (a : Assignment) (goals lines : List String) (rows : List Json)
     (h : (rows.any fun j => (j.getObjValAs? String "id").toOption == some a.evaluator.id) = true) :
@@ -108,6 +117,11 @@ private def report : Finding := ⟨4,"two",r#"{"observation_id":3,"assessment":"
 #guard (judge source {report with host := "one"}).isNone
 #guard (judge {source with msg := 2} report).isNone
 #guard (judge source {report with reply := report.reply.replace "evidence_gap" "other"}).isNone
+#guard (decode r#"{"observation_id":3,"assessment":"defect","assessment":"satisfied","reason":"x"}"#).isNone
+#guard (decode r#"{"observation_id":3,"assessment":"satisfied","reason":" "}"#).isNone
+#guard (judge source {report with msg := 2}).isNone
+#guard [("defect","propose_correction"),("satisfied","stop"),("external_blocker","escalate")].all fun (label,action) =>
+  (judge source {report with reply := report.reply.replace "evidence_gap" label}).any (·.fields.2 == action)
 
 private def fixture : Assignment := ⟨⟨.null,
   ⟨⟨"p","demo","pid","p","scope"⟩,⟨"r","demo","pid","r","review"⟩,"tip","goal","story"⟩,
