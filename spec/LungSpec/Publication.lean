@@ -138,4 +138,24 @@ private def witness := Json.mkObj [("grant", Json.mkObj [("subject",target),("de
 #guard (permit line sample picked []).isNone
 #guard (permit line sample picked [reviewed,reviewed]).isNone
 #guard (permit line {sample with round := 2} picked [reviewed]).isNone
+
+/-- Synthetic grant and process outputs (not an authentication proof): exact-match
+and mismatch witnesses for a producer rebuttal at the full `authorize` boundary. -/
+private def disputedFinding := "dispute finding: Spec.foo is total on validated inputs"
+private def rebuttalGrant (xs : List String) : Json :=
+  (witness.getObjValD "grant").setObjVal! "producer_assumptions" (toJson xs)
+private def rebuttalReview (xs : List String) : IO.Process.Output :=
+  ok (Json.mkObj [
+    ("request", (CouncilPort.Request.mk sample.scope 1 (hash 'b') (hash 'c') "spec" xs).json),
+    ("reviewer", "auditor"), ("verdict", "clean"), ("findings", .arr #[])])
+private def rebuttalBundle (grantAssumptions reviewAssumptions : List String) : Json :=
+  Json.mkObj [
+    ("grant", rebuttalGrant grantAssumptions),
+    ("selection", evidence picked),
+    ("reviews", .arr #[evidence (rebuttalReview reviewAssumptions)])]
+#guard authorize line (rebuttalBundle [disputedFinding] [disputedFinding]).compress == some ("approve " ++ line)
+#guard (authorize line (rebuttalBundle [] [disputedFinding]).compress).isNone
+#guard (authorize line (rebuttalBundle [disputedFinding] []).compress).isNone
+#guard (authorize line (rebuttalBundle [disputedFinding] ["dispute finding: Spec.bar is total on validated inputs"]).compress).isNone
+#guard (authorize line (rebuttalBundle [disputedFinding] [disputedFinding, "extra assumption"]).compress).isNone
 end LungSpec.Publication
