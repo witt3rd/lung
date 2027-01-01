@@ -272,8 +272,38 @@ private def acpContinueJournal (args : List String) : Option String :=
   | .acp j => j
   | _ => none
 
+/-- Reuse the progress watcher's eventfd if present; otherwise this
+attempt owns one until the transport returns and unregisters it. -/
+private def interruptible (token : AcpCancel.Token) : Lung.Llm.Interrupt where
+  send fd send := do
+    let own := fd == Lung.Cancel.none
+    let current ← if own then Lung.Cancel.new else pure fd
+    try AcpCancel.withInterrupt token (Lung.Cancel.fire current) (send current)
+    finally if own then Lung.Cancel.close current
+  pause ms := do
+    let wake ← IO.Promise.new
+    AcpCancel.withInterrupt token (wake.resolve ()) do
+      let timer ← Std.Internal.UV.Timer.mk ms.toUInt64 false
+      try
+        let tick ← timer.next
+        discard (IO.waitAny [wake.result?, tick.result?])
+        AcpCancel.check token
+      finally timer.stop
+
+private def driveAcp (token : AcpCancel.Token) (jr : Lung.Jnl.Journal) (env : Lung.Interp.Env)
+    (p : Profile) (host : Host) (report : IO.Ref (Option String)) : IO Unit := do
+  let hk := Lung.Interp.hooks {env with interruptHttp := interruptible token}
+  let guarded := {hk with
+    getStop := do if ← AcpCancel.stopped token then return some AcpCancel.outcome else hk.getStop
+    portRun := fun port args => do
+      if ← AcpCancel.stopped token then return (false, "cancelled before execution")
+      hk.portRun port args }
+  discard (InterpStep.driveH guarded p host report)
+  unless ← AcpCancel.finish token do
+    for record in AcpCancel.terminal do jr.append record
+
 private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : String)
-    (emitUpdate : LungSpec.AcpV1.SessionUpdate → IO Unit) :
+    (emitUpdate : LungSpec.AcpV1.SessionUpdate → IO Unit) (token : AcpCancel.Token) :
     IO (Except String Lung.AcpPort.PromptTurnResult) := do
   let mem ← match ← memoryWiring with
     | .ok w => pure w
@@ -281,7 +311,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
   let streamRef ← IO.mkRef (LungSpec.CoreMainRead.ndjsonInit none [])
   let emittedMessageRef ← IO.mkRef false
-  let acpAppend : Lung.Jnl.Journal → LungSpec.Entry → IO Unit :=
+  let stream : Lung.Jnl.Journal → LungSpec.Entry → IO Unit :=
     LungSpec.CoreMainRead.ioAppendStream Lung.Jnl.Journal.append fun e => do
       let evs ← streamRef.modifyGet fun s =>
         let (st', evs) := LungSpec.ChatTrace.step s.st s.idx e
@@ -291,6 +321,13 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
           if let .agentMessageChunk txt := upd then
             if !txt.isEmpty then emittedMessageRef.set true
           emitUpdate upd
+  let acpAppend : Lung.Jnl.Journal → LungSpec.Entry → IO Unit := fun jr e => do
+    if let .record kind _ := e then
+      if ChatTrace.isEndKind kind then
+        unless ← AcpCancel.finish token do return
+    stream jr e
+  let setupTurn := fun lim vars active => setupFor lim vars active false false true false
+    (Lung.Ports.interruptiblePython (AcpCancel.stopped token))
   let vars ← Lung.Vars.load
   let getVar (k : String) : IO (Option String) :=
     if k == "LUNG_MCP_SERVERS" then
@@ -314,7 +351,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
         acpAppend jr (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)
         if let some e := binding then acpAppend jr e
         let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
-        let setup ← setupFor lim setupVars docActive false false
+        let setup ← setupTurn lim setupVars docActive
         if let some store := setup.sandbox.map (·.cfg.store.toString) then
           try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace store) catch _ => pure ()
         let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] none prompt getVar mem 0 true false acpAppend
@@ -326,9 +363,9 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
         let blk ← recallFront env mem .commission prompt 0
         let dynamicTail ← hydrateDynamicFront env mem (Lung.Vars.get vars) true 0
         let report ← IO.mkRef (none : Option String)
-        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (Lung.Memory.hydrateStartQueue staticHead blk dynamicTail first)) report
+        driveAcp token jr env p (LungSpec.CoreMainRead.hostOf t0 (Lung.Memory.hydrateStartQueue staticHead blk dynamicTail first)) report
         let r ← report.get
-        retainFront env mem jpath (some (prompt, r.getD "")) true
+        unless ← AcpCancel.stopped token do retainFront env mem jpath (some (prompt, r.getD "")) true
         pure r
       finally
         finish
@@ -348,7 +385,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
           | .ok r => pure r
           | .error err => return .error err
         let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
-        let setup ← setupFor lim setupVars docActive false false
+        let setup ← setupTurn lim setupVars docActive
         let (env, p) ← buildEnv lim route base key setup texts jr jpath srcs none
           (LungSpec.SpendRead.intentOf texts evs) getVar mem (LungSpec.MemoryTools.noteCount entries.toList) true false acpAppend
         let (env, p) := filterEnvToolPermissions sess.toolPermissions lim setup.reviewer env p
@@ -363,11 +400,13 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
         let blk ← recallFront env mem .round prompt cnt
         let dynamicTail ← hydrateDynamicFront env mem (Lung.Vars.get vars) false cnt
         let report ← IO.mkRef (none : Option String)
-        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t (Lung.Memory.hydrateContQueue blk dynamicTail q)) report
+        driveAcp token jr env p (LungSpec.CoreMainRead.hostOf t (Lung.Memory.hydrateContQueue blk dynamicTail q)) report
         report.get
       finally
         finish
         Lung.Jnl.Journal.release jr
+  if ← AcpCancel.stopped token then
+    return .ok { outcome := AcpCancel.outcome, cancelled := true, artifact := some (acpWorkArtifact jpath) }
   if !(← emittedMessageRef.get) then
     if let some txt := rep then
       if !txt.isEmpty then

@@ -29,6 +29,9 @@ private abbrev hooks :
 abbrev pythonPort : Lung.Py.Sandbox → IO.Ref (Option VbmWork.Outcome) → ToolPort :=
   LungSpec.ToolPorts.ioPythonPort hooks
 
+def interruptiblePython (stopped : IO Bool) : Lung.Py.Sandbox → IO.Ref (Option VbmWork.Outcome) → ToolPort :=
+  LungSpec.ToolPorts.ioPythonPort { hooks with strike := Lung.Py.Sandbox.strikeUntil stopped }
+
 /-- The tool that ends a run with its typed outcome (`LungSpec.Outcome`). -/
 abbrev finishPort : IO.Ref (Array Lung.Native.Call) → ToolPort :=
   LungSpec.ToolPorts.ioFinishPort hooks

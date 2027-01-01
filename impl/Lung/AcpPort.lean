@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.AcpV1
+import LungSpec.AcpCancel
 import LungSpec.Media
 import VbmJournal.Sha256
 import LungSpec.ChatTrace
@@ -29,7 +30,7 @@ Generic: names no machine, network address, project, forge, or person. -/
 namespace Lung.AcpPort
 
 open LeanJson.Compat
-open LungSpec.AcpV1
+open LungSpec.AcpV1 LungSpec.AcpCancel
 
 /-- Result of running one `session/prompt` turn against the agent core:
     the typed `VbmWork.Outcome`, whether the turn was cancelled, and any `ChatTrace.ChatEvent`s
@@ -65,7 +66,7 @@ structure AcpHandlers where
   /-- Allocate a fresh session (returning its `sessionId` and `journalPath`). -/
   createSession : Option String → IO (Except String AcpSessionState)
   /-- Run one turn for `session` with `prompt`, invoking `emitUpdate` for each live `SessionUpdate`. -/
-  runPrompt     : AcpSessionState → String → (SessionUpdate → IO Unit) → IO (Except String PromptTurnResult)
+  runPrompt     : AcpSessionState → String → (SessionUpdate → IO Unit) → Token → IO (Except String PromptTurnResult)
   /-- Optional notification callback when `session/cancel` is received for `session`. -/
   onCancel      : AcpSessionState → IO Unit := fun _ => pure ()
   /-- Server name/version advertised in `initialize` result. -/
@@ -113,6 +114,9 @@ private def extractIdFallback (raw : String) : JsonRpcId :=
     `session/update` notifications and the final JSON-RPC 2.0 response to `out`. -/
 def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
     (out : IO.FS.Stream) (trimmed : String) : IO Unit := do
+  if let some (none, sid) := cancel? trimmed then
+    if let some sess := findSession? (← stRef.get) sid then handlers.onCancel sess.markCancelled
+    return
   let req ← match parseRequest trimmed with
     | .error ref =>
       emitResponse out (errResponse (extractIdFallback trimmed) ref)
@@ -174,7 +178,7 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
         if imgMarkers.isEmpty then p.prompt
         else if p.prompt.isEmpty then "\n".intercalate imgMarkers
         else "\n".intercalate imgMarkers ++ "\n" ++ p.prompt
-      match ← handlers.runPrompt sess' promptWithImgs emitOne with
+      match ← handlers.runPrompt sess' promptWithImgs emitOne (← LungSpec.AcpCancel.new) with
       | .error e =>
         emitResponse out (errResponse req.id (.internalError e))
       | .ok turnRes =>
@@ -182,10 +186,8 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
         if !streamed then
           for line in sessionUpdateLinesOfChatEvents sess'.sessionId turnRes.events do
             writeLineFlush out line
-        let latestCancelled := match findSession? (← stRef.get) sess'.sessionId with
-          | some cur => cur.cancelled
-          | none => false
-        let cancelled := turnRes.cancelled || latestCancelled
+        -- Only the settled writer can attest cancellation, not the request flag.
+        let cancelled := turnRes.cancelled
         let fallbackArt := if (trimWs sess'.journalPath).isEmpty then none else some { journalPath := sess'.journalPath }
         let artifact := turnRes.artifact.or fallbackArt
         let result := sessionPromptResultOfOutcome turnRes.outcome cancelled artifact
@@ -201,20 +203,47 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
       handlers.onCancel sess'
       emitResponse out (okResponse req.id (Json.mkObj []))
 
-/-- Run the newline-delimited JSON-RPC 2.0 ACP v1 loop over explicit `inp`/`out` streams until EOF. -/
-partial def serveWith (handlers : AcpHandlers) (inp out : IO.FS.Stream) : IO UInt32 := do
+/-- Keep one outstanding read across prompt boundaries. Only cancellation
+may overtake queued work. One turn owns the journal; its updates and control
+replies share the turn mutex. EOF drains rather than abandoning the writer. -/
+def serveWith (handlers : AcpHandlers) (inp out : IO.FS.Stream) : IO UInt32 := do
   let stRef ← IO.mkRef ({} : ServerState)
-  let rec loop : IO Unit := do
-    let raw ← inp.getLine
-    if raw.isEmpty then
-      pure ()
-    else
-      let trimmed := trimWs raw
-      if !trimmed.isEmpty then
-        handleLine handlers stRef out trimmed
-      loop
-  loop
-  pure 0
+  let pending ← IO.mkRef (← IO.asTask (prio := .dedicated) inp.getLine)
+  let queued ← IO.mkRef (∅ : Std.Queue String)
+  let readLine : IO String := do
+    let line ← IO.ofExcept (← IO.wait (← pending.get))
+    if !line.isEmpty then pending.set (← IO.asTask (prio := .dedicated) inp.getLine)
+    return line
+  let run := fun (sess : AcpSessionState) (prompt : String) (emit : SessionUpdate → IO Unit) (t : Token) => do
+    let guarded : SessionUpdate → IO Unit := fun u => t.atomically do
+      if (← get).phase != .stopped then liftM (emit u)
+    let worker ← IO.asTask (prio := .dedicated) (handlers.runPrompt sess prompt guarded t)
+    let done := worker.map (fun _ => true)
+    try
+      while !(← IO.waitAny [done, (← pending.get).map (fun _ => false)]) do
+        let raw ← readLine
+        if raw.isEmpty then break
+        if let some (_, sid) := cancel? (trimWs raw) then
+          stop t sess.sessionId sid
+          t.atomically do liftM (handleLine handlers stRef out (trimWs raw))
+        else queued.modify (·.enqueue raw)
+    catch err =>
+      stop t sess.sessionId sess.sessionId
+      discard (IO.wait worker)
+      throw err
+    match ← IO.wait worker with
+    | .ok result => pure result
+    | .error e => pure (.error e.toString)
+  let live := {handlers with runPrompt := run}
+  repeat
+    let next ← queued.modifyGet fun q => match q.dequeue? with
+      | some (x, xs) => (some x, xs)
+      | none => (none, q)
+    let raw ← match next with | some x => pure x | none => readLine
+    if raw.isEmpty then break
+    let line := trimWs raw
+    unless line.isEmpty do handleLine live stRef out line
+  return 0
 
 /-- Serve ACP v1 JSON-RPC 2.0 over process `stdin` and `stdout` (`lung-agent --acp`). -/
 def serveStdio (handlers : AcpHandlers) : IO UInt32 := do
@@ -242,7 +271,7 @@ def selfTest : IO UInt32 := do
     { createSession := fun _cwd => do
         let n ← nextIdRef.modifyGet fun k => (k + 1, k + 1)
         pure (.ok (AcpSessionState.new s!"acp-s{n}" s!"/tmp/acp-s{n}.journal"))
-    , runPrompt := fun sess prompt emitUpdate => do
+    , runPrompt := fun sess prompt emitUpdate _ => do
         turnPromptsRef.modify (fun xs => xs ++ [(sess.sessionId, sess.turn, prompt)])
         observedPermsRef.modify (fun xs => xs ++ [(sess.sessionId, sess.toolPermissions)])
         if prompt == "cancel-me" then
@@ -272,9 +301,10 @@ def selfTest : IO UInt32 := do
     [ (encodeRequest { id := .num 1, method := "initialize", params := some (encodeInitializeParams { protocolVersion := 1, clientName := some "test-client" }) }).compress
     , (encodeRequest { id := .num 2, method := "initialize", params := some (encodeInitializeParams { protocolVersion := 99 }) }).compress
     , (encodeRequest { id := .num 3, method := "session/new", params := some (encodeSessionNewParams { cwd := some "/work" }) }).compress
+    -- Idle cancel precedes the first prompt; a pipelined cancel after it can now interrupt it.
+    , (encodeRequest { id := .num 6, method := "session/cancel", params := some (encodeSessionCancelParams { sessionId := "acp-s1" }) }).compress
     , (encodeRequest { id := .num 4, method := "session/prompt", params := some (encodeSessionPromptParams { sessionId := "acp-s1", prompt := "hello" }) }).compress
     , (encodeRequest { id := .num 5, method := "session/prompt", params := some (encodeSessionPromptParams { sessionId := "acp-s1", prompt := "follow-up" }) }).compress
-    , (encodeRequest { id := .num 6, method := "session/cancel", params := some (encodeSessionCancelParams { sessionId := "acp-s1" }) }).compress
     , (encodeRequest { id := .num 7, method := "session/prompt", params := some (encodeSessionPromptParams { sessionId := "acp-s1", prompt := "cancel-me" }) }).compress
     , (encodeRequest { id := .num 8, method := "session/prompt", params := some (encodeSessionPromptParams { sessionId := "acp-s1", prompt := "spend-stop" }) }).compress
     , (encodeRequest { id := .num 9, method := "session/prompt", params := some (encodeSessionPromptParams { sessionId := "unknown-sid", prompt := "hi" }) }).compress

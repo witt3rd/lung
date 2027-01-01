@@ -393,6 +393,83 @@ assert set(tool_names) == {"recall", "finish", "mcp__allowed_srv__ping"}, f"unex
 assert "python" not in tool_names and "mcp__blocked_srv__ping" not in tool_names, tool_names
 PY
 
+# Wait for actual admission, not a guessed delay. The slow response would
+# start a tool. The blocked guest has already committed one effect.
+for mode in http watched guest resumed backoff; do
+  stopmock; srv=
+  mkdir -p "$T/$mode"/{home,work,state}
+  if [ "$mode" = guest ]; then
+    script='{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"write(\"before\", \"committed\"); import time; time.sleep(15); write(\"late\", \"bad\")"}},{"name":"python","arguments":{"code":"write(\"second\", \"bad\")"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+  else
+    script='{"delays_ms":[15000,0],"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"write(\"late\", \"bad\")"}}]},{"text":"fresh","tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+  fi
+  if [ "$mode" = backoff ]; then
+    script='{"replies":[{"reset":true},{"text":"fresh","tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+  fi
+  if [ "$mode" = resumed ]; then
+    script='{"delays_ms":[0,15000,0],"replies":[{"text":"first","tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]},{"text":"late"},{"text":"fresh","tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+  fi
+  MOCK_ARRIVE="$T/$mode/arrived" mock_serve "$script"
+  python3 - "$port" "$T/$mode" "$mode" <<'PY' && ran_case || { echo "ACP cancel failed: $mode" >&2; exit 1; }
+import json,os,pathlib,signal,subprocess,sys,time
+port,root,mode=sys.argv[1:]; root=pathlib.Path(root); work=root/'work'
+env=dict(os.environ,LUNG_HOME=str(root/'home'),LUNG_BASE_URL=f'http://127.0.0.1:{port}/v1',LUNG_MODEL='mock',LUNG_API_KEY='x',LUNG_WORKDIR=str(work),LUNG_PY_STATE=str(root/'state'),LUNG_CALL_PROGRESS=str(int(mode=='watched')),LUNG_RETRY_UNBOUNDED='1')
+cmd=['.lake/build/bin/lung-agent','--acp']
+proc=subprocess.Popen(cmd,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+def send(i,method,**params):
+    print(json.dumps(dict(jsonrpc='2.0',id=i,method=method,params=params)),file=proc.stdin,flush=True)
+def receive(i):
+    while True:
+        msg=json.loads(proc.stdout.readline())
+        if 'id' in msg:
+            assert msg['id']==i,msg
+            return msg
+        assert msg['method']=='session/update',msg
+signal.signal(signal.SIGALRM,lambda *_: (_ for _ in ()).throw(TimeoutError('no ACP response')))
+try:
+    signal.alarm(20)
+    send(1,'initialize',protocolVersion=1);receive(1)
+    send(2,'session/new',cwd=str(work));sid=receive(2)['result']['sessionId']
+    if mode=='resumed':
+        send(20,'session/prompt',sessionId=sid,prompt=[{'type':'text','text':'first'}]);assert receive(20)['result']['stopReason']=='end_turn'
+        (root/'arrived').unlink()
+    send(3,'session/prompt',sessionId=sid,prompt=[{'type':'text','text':'slow'}])
+    marker={'guest':work/'before','backoff':root/'home'/'judgments.jsonl'}.get(mode,root/'arrived')
+    while not marker.exists() or not marker.stat().st_size: time.sleep(.01)
+    signal.alarm(5);start=time.monotonic()
+    if mode in ('watched','guest'):
+        send(40,'session/cancel',sessionId='unknown');assert receive(40)['error']['code']==-32602
+    if mode=='resumed':
+        print(json.dumps(dict(jsonrpc='2.0',method='session/cancel',params={'sessionId':sid})),file=proc.stdin,flush=True)
+    else: send(4,'session/cancel',sessionId=sid)
+    frames=[json.loads(proc.stdout.readline()) for _ in range(1 if mode=='resumed' else 2)]
+    replies={m['id']:m['result'] for m in frames}
+    assert (mode=='resumed' or replies[4]=={}) and replies[3]['stopReason']=='cancelled',frames
+    print(mode,'cancelled in',round(time.monotonic()-start,3),'s')
+    journal=pathlib.Path(replies[3]['artifact']['journalPath']);original=journal.read_bytes()
+    signal.alarm(20)
+    send(5,'session/new',cwd=str(work));other=receive(5)['result']['sessionId']
+    for i in [6,7]:
+        send(i,'session/cancel',sessionId=other);assert receive(i)['result']=={}
+    send(8,'session/prompt',sessionId=other,prompt=[{'type':'text','text':'fresh'}]);assert receive(8)['result']['stopReason']=='end_turn'
+    proc.stdin.close();assert proc.wait(timeout=5)==0
+    line=json.dumps(dict(jsonrpc='2.0',id=9,method='session/new',params={'cwd':str(work)}))+'\n'
+    resumed=subprocess.run(cmd+['--continue',str(journal)],input=line,text=True,env=env,capture_output=True,timeout=5,check=True)
+    assert json.loads(resumed.stdout)['error']['code']==-32603,resumed.stdout
+    recovered=subprocess.run([cmd[0],'--recover',str(journal)],text=True,env=env,capture_output=True,timeout=5)
+    assert recovered.returncode==1,recovered
+    ended=subprocess.run([cmd[0],'outcome',str(journal)],text=True,env=env,capture_output=True,timeout=5)
+    outcome=json.loads(ended.stdout)
+    assert outcome==replies[3]['outcome'] and outcome['outcome']=='blocked' and outcome['kind']=='runFailed',outcome
+    assert journal.read_bytes()==original and len((root/'arrived').read_text().splitlines())==2
+    assert not (work/'late').exists() and not (work/'second').exists()
+    if mode=='guest': assert (work/'before').read_text()=='committed'
+finally:
+    signal.alarm(0)
+    if proc.poll() is None: proc.kill();proc.wait()
+PY
+done
+
 # Offline conformance suite via lung-check
 .lake/build/bin/lung-check --only Lung.AcpPort > "$T/check.out" 2> "$T/check.err" && ran_case || { echo "tier1: test_acp: lung-check Lung.AcpPort failed" >&2; cat "$T/check.err" >&2; exit 1; }
 grep -q "acp-port: stdio JSON-RPC 2.0 dispatch, session/update streaming, cancel/refusal stop reasons, and fail-closed errors ok" "$T/check.out" && ran_case || { echo "tier1: test_acp: unexpected lung-check output" >&2; cat "$T/check.out" >&2; exit 1; }

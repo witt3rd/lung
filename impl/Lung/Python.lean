@@ -140,6 +140,23 @@ abbrev Sandbox.strike : Sandbox → String → IO Reply :=
     Lung.Judge.appendRecord
     guestSource
 
+/-- Use the existing process watch cadence and child ownership. On an
+interrupt the strike owner terminates and reaps its own guest before unwinding. -/
+def Sandbox.strikeUntil (stopped : IO Bool) (sb : Sandbox) (code : String) : IO Reply := do
+  let h := LungSpec.PyStrike.ioPyHooks Lung.JailPort.cloudConfigFromEnv Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config Lung.Judge.send Lung.Judge.trailPath Lung.Judge.appendRecord
+  let check : IO Unit := do
+    if ← stopped then
+      if let some c ← sb.child.get then
+        c.kill
+        discard c.wait
+        sb.child.set none
+  LungSpec.PyStrike.sandboxStrikeH (Handle := IO.FS.Handle) { h with
+    sendLine := fun c line => do
+      if ← stopped then check; return false
+      h.sendLine c line
+    sleep10 := do check; h.sleep10 } guestSource sb code
+
 /-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
 
 /-- The first fenced ```python block of a reply, if any (`LungSpec.PyStrike.extractPython`). -/

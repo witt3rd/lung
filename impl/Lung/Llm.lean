@@ -57,13 +57,20 @@ private def decodeReplyOpenResponsesAware (raw : String) : Except String LungSpe
   | some r => r
   | none => Lung.Native.decodeReply raw
 
-private abbrev guardedHooks (send : IO String → IO String) : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress UInt32 (Task (Except IO.Error String)) :=
+structure Interrupt where
+  send : UInt32 → (UInt32 → IO String) → IO String := fun fd run => run fd
+  pause : UInt32 → IO Unit := fun ms => IO.sleep ms
+
+def direct : Interrupt := {}
+
+private abbrev guardedHooks (send : IO String → IO String) (interrupt : Interrupt := direct) : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress UInt32 (Task (Except IO.Error String)) :=
+  let interrupt := interrupt.send
   LungSpec.LlmWatch.ioLlmHooks
     Lung.Breaker.check
-    (fun u b d t c => send (postOpenResponsesAware u b d t c))
-    (fun u b d p t c => send (postWatchedOpenResponsesAware u b d p t c))
-    (fun m u b h k d t c => send (requestOpenResponsesAware m u b h k d t c))
-    (fun m u b h k d p t c => send (requestWatchedOpenResponsesAware m u b h k d p t c))
+    (fun u b d t c => send (interrupt c (postOpenResponsesAware u b d t)))
+    (fun u b d p t c => send (interrupt c (postWatchedOpenResponsesAware u b d p t)))
+    (fun m u b h k d t c => send (interrupt c (requestOpenResponsesAware m u b h k d t)))
+    (fun m u b h k d p t c => send (interrupt c (requestWatchedOpenResponsesAware m u b h k d p t)))
     @Lung.Copilot.bearer
     Lung.CopilotNet.mint
     decodeReplyOpenResponsesAware
@@ -82,7 +89,8 @@ private abbrev guardedHooks (send : IO String → IO String) : LungSpec.LlmWatch
 private abbrev hooks := guardedHooks id
 
 /-- The session guard wraps each HTTP attempt, including watched resends and bearer refresh. -/
-abbrev checkedReply (send : IO String → IO String) := LungSpec.LlmWatch.ioChatReplyW (guardedHooks send)
+abbrev checkedReply (send : IO String → IO String) (interrupt : Interrupt) :=
+  LungSpec.LlmWatch.ioChatReplyW { guardedHooks send interrupt with sleepU32 := interrupt.pause }
 
 /-- One raw chat-completions call (a server-sent-event stream when the provider streams). With a Copilot profile the
 bearer and host are resolved *per request* (the credential is minted on demand), the editor headers are added, and a

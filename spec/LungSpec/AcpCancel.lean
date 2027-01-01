@@ -78,7 +78,7 @@ def check (t : Token) : IO Unit := do
 
 /-- Registration and removal are serialized with firing. Never fire an fd
 once its owner can close it. One active transport per turn. -/
-def withInterrupt (t : Token) (fire : IO Unit) (action : IO String) : IO String := do
+def withInterrupt {α : Type} (t : Token) (fire : IO Unit) (action : IO α) : IO α := do
   t.atomically do
     if (← get).phase != .running then throw (IO.userError "lung:interrupted:-1:cancelled")
     set ({interrupt := fire} : State)
@@ -86,9 +86,18 @@ def withInterrupt (t : Token) (fire : IO Unit) (action : IO String) : IO String 
 
 /-- Use the ACP codec; anything other than a valid cancel remains ordinary
 ordered input. No interpretation of prompt text. -/
-def cancel? (line : String) : Option (AcpV1.JsonRpcId × String) := do
-  let req ← (AcpV1.parseRequest line).toOption
-  let .sessionCancel p ← (AcpV1.decodeAcpMethod req).toOption | none
-  return (req.id, p.sessionId)
+def cancel? (line : String) : Option (Option AcpV1.JsonRpcId × String) := do
+  let j ← (LeanJson.Compat.Json.parse line).toOption
+  if (j.getObjVal? "id").isOk then
+    let req ← (AcpV1.decodeRequest j).toOption
+    let .sessionCancel p ← (AcpV1.decodeAcpMethod req).toOption | none
+    return (some req.id, p.sessionId)
+  let n ← (AcpV1.decodeNotification j).toOption
+  guard (n.method == "session/cancel")
+  let p ← (AcpV1.decodeSessionCancelParams n.params).toOption
+  return (none, p.sessionId)
+
+#guard (cancel? r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#).isSome
+#guard (cancel? r#"{"jsonrpc":"2.0","id":{},"method":"session/cancel","params":{"sessionId":"s"}}"#).isNone
 
 end LungSpec.AcpCancel

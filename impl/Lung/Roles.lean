@@ -72,13 +72,14 @@ abbrev setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false
     lim vars noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
-abbrev setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : IO Setup :=
+abbrev setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) (pythonEnabled : Bool := true) (replyEnds : Bool := false)
+    (python := Lung.Ports.pythonPort) : IO Setup :=
   LungSpec.RolesRead.ioSetupForKit
     @Lung.Instructions.foundSkills
     Lung.Instructions.agentsFiles
     Lung.Py.Sandbox.new
     @Lung.Instructions.orientation
-    Lung.Ports.pythonPort
+    python
     Setup.mk
     LungSpec.Mesh.LoadedVars.plan
     LungSpec.RunLimits.Limits.pyMs
@@ -143,7 +144,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     LungSpec.Policy.Route.model
     LungSpec.Policy.Route.copilot
     (fun a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab =>
-      Lung.Interp.Env.mk a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab append authorizeSend)
+      Lung.Interp.Env.mk a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab append authorizeSend Lung.Llm.direct)
     @Lung.Interp.profileOf
     Setup.ports
     Setup.sysText

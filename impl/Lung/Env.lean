@@ -68,6 +68,7 @@ structure Env where
   intent : String := ""                                       -- the item's INTENT: the first message of the run, as it was given (what a checkpoint's judge reads, `LungSpec.SpendQuestions.taskKey`)
   append : Lung.Jnl.Journal → LungSpec.Entry → IO Unit := Lung.Jnl.Journal.append -- journal append callback (may mirror to NDJSON stream)
   authorizeSend : IO String → IO String := id
+  interruptHttp : Lung.Llm.Interrupt := Lung.Llm.direct
 
 
 /-- Write a per-call number (`LungSpec.CallNumbers`) to the journal via `LungSpec.RoleGuard.ioNote`. -/

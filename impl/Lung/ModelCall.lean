@@ -93,7 +93,7 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
     statsAdapter
     e.stats
     Lung.Instances.offActive
-    (Lung.Llm.checkedReply e.authorizeSend)
+    (Lung.Llm.checkedReply e.authorizeSend e.interruptHttp)
     (note e)
     (put e)
     Lung.Reasoning.record
