@@ -335,4 +335,79 @@ example :
       (fun _ => pure 9) = (do IO.eprintln (dispatchErrorLine "no db"); pure exitRefused) :=
   ioDispatchMain_run_err ["spec.json"] "no db" _ _
 
+/-! ## Post-queue-I/O drain decision (`USER_STORIES.md` 2.4.2) -/
+
+/-- **Pure decision after reading the queue during a tick** (`USER_STORIES.md` 2.4.2):
+re-checks whether `offFile` is present in the sampled directory listing after queue I/O
+(scopes only the sampled instant, not cross-process atomicity).
+- `none`: `.storeDown`
+- `some entries` containing `offFile`: `.queue VbmDispatcher.Pool.Queue.empty`
+- otherwise: `.queue q` -/
+def afterQueueRead (offFile : String) (names : Option (List String)) (q : VbmDispatcher.Pool.Queue) :
+    VbmDispatcher.TickEvent :=
+  match names with
+  | none => .storeDown
+  | some entries =>
+    if LungSpec.DispatchHostRead.hasEntry entries offFile then
+      .queue VbmDispatcher.Pool.Queue.empty
+    else
+      .queue q
+
+/-- An unreadable drain directory listing fails closed as `.storeDown`. -/
+theorem afterQueueRead_none (offFile : String) (q : VbmDispatcher.Pool.Queue) :
+    afterQueueRead offFile none q = .storeDown := rfl
+
+/-- When `offFile` appears in the sampled directory listing, the queue snapshot is replaced with `Queue.empty`. -/
+theorem afterQueueRead_drained (offFile : String) (entries : List String) (q : VbmDispatcher.Pool.Queue)
+    (h : LungSpec.DispatchHostRead.hasEntry entries offFile = true) :
+    afterQueueRead offFile (some entries) q = .queue VbmDispatcher.Pool.Queue.empty := by
+  simp [afterQueueRead, h]
+
+/-- When `offFile` is absent from the sampled directory listing, the read queue `q` is preserved. -/
+theorem afterQueueRead_open (offFile : String) (entries : List String) (q : VbmDispatcher.Pool.Queue)
+    (h : LungSpec.DispatchHostRead.hasEntry entries offFile = false) :
+    afterQueueRead offFile (some entries) q = .queue q := by
+  simp [afterQueueRead, h]
+
+/-- **A drained queue-read result ends the tick `idle` with no claim** (`USER_STORIES.md` 2.4.2;
+sampled instant only, not atomicity). -/
+theorem tick_step_afterQueueRead_drained
+    (cfg : VbmDispatcher.TickConfig) (lc : VbmDispatcher.Pool.Local)
+    (offFile : String) (entries : List String) (q : VbmDispatcher.Pool.Queue)
+    (h : LungSpec.DispatchHostRead.hasEntry entries offFile = true) :
+    VbmDispatcher.Tick.step cfg (.listing lc) (afterQueueRead offFile (some entries) q) =
+      (.ended .idle, [.endTick .idle]) ∧
+    ∀ id, VbmDispatcher.TickAction.claim id ∉
+      (VbmDispatcher.Tick.step cfg (.listing lc) (afterQueueRead offFile (some entries) q)).2 := by
+  have hchoose :
+      VbmDispatcher.Pool.choose cfg.params VbmDispatcher.Pool.Queue.empty cfg.me lc = none := by
+    unfold VbmDispatcher.Pool.choose
+    cases hready : VbmDispatcher.Pool.ready cfg.params cfg.me lc <;>
+      simp [VbmDispatcher.Pool.Queue.empty, VbmDispatcher.Pool.best?]
+  rw [afterQueueRead_drained offFile entries q h]
+  simp [VbmDispatcher.Tick.step, hchoose]
+
+/-! ### Joint non-vacuity witnesses for `afterQueueRead` (including a nonempty queue) -/
+
+theorem afterQueueRead_witness :
+    let cfg : VbmDispatcher.TickConfig := ⟨VbmDispatcher.Pool.pr₀, VbmDispatcher.Pool.hq 1⟩
+    let lc : VbmDispatcher.Pool.Local := VbmDispatcher.Pool.lc₀ 0
+    let q : VbmDispatcher.Pool.Queue := ⟨[⟨VbmDispatcher.Pool.item 7, .pending, 0, [], 0⟩]⟩
+    afterQueueRead "pool.off" none q = .storeDown ∧
+    LungSpec.DispatchHostRead.hasEntry ["a", "pool.off"] "pool.off" = true ∧
+    afterQueueRead "pool.off" (some ["a", "pool.off"]) q = .queue VbmDispatcher.Pool.Queue.empty ∧
+    (VbmDispatcher.Tick.step cfg (.listing lc) (afterQueueRead "pool.off" (some ["a", "pool.off"]) q) =
+      (.ended .idle, [.endTick .idle]) ∧
+     ∀ id, VbmDispatcher.TickAction.claim id ∉
+       (VbmDispatcher.Tick.step cfg (.listing lc) (afterQueueRead "pool.off" (some ["a", "pool.off"]) q)).2) ∧
+    LungSpec.DispatchHostRead.hasEntry ["a"] "pool.off" = false ∧
+    afterQueueRead "pool.off" (some ["a"]) q = .queue q ∧
+    VbmDispatcher.Tick.step cfg (.listing lc) (afterQueueRead "pool.off" (some ["a"]) q) =
+      (.claiming 7 lc, [.claim 7]) := by
+  refine ⟨rfl, by decide, by decide,
+    tick_step_afterQueueRead_drained
+      ⟨VbmDispatcher.Pool.pr₀, VbmDispatcher.Pool.hq 1⟩ (VbmDispatcher.Pool.lc₀ 0)
+      "pool.off" ["a", "pool.off"] ⟨[⟨VbmDispatcher.Pool.item 7, .pending, 0, [], 0⟩]⟩ (by decide),
+    by decide, by decide, by decide⟩
+
 end LungSpec.DispatchTickRead
