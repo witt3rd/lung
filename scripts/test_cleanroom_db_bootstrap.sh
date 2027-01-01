@@ -615,4 +615,68 @@ set local role fixture_reader;
 select 1/(not public.lung_gateway_project_read(:'actor','direct'))::int;
 rollback;
 SQL
+# Native operator publication: two reviews of the same predecessor cannot
+# overwrite each other. No plan, queue or provider side effects.
+mp=00000000-0000-4000-8000-000000000081
+mg=00000000-0000-4000-8000-000000000082
+mdb() { "$T/bin/psql-admin" -XAtq -v ON_ERROR_STOP=1 -v p="$mp" -v g="$mg"; }
+mdb <<'SQL'
+insert into lung.projects(project_id,slug,name,problem_statement) values(:'p','sample','Sample','Reliable orders');
+insert into lung.scopes(scope_id,kind,project_id,slug,title,metadata) values(:'p','project',:'p','sample','Sample','{"problem_statement":"Reliable orders","keep":42}');
+insert into lung.goals(goal_id,project_id,slug,title,metric,priority) values(:'g',:'p','O1','Checkout','KR1',1);
+SQL
+git init -q "$T/author"
+echo 'Reliable orders' > "$T/author/MISSION.md"; echo 'Retry one order' > "$T/author/USER_STORIES.md"
+git -C "$T/author" add MISSION.md USER_STORIES.md
+git -C "$T/author" -c user.email=test@example.invalid -c user.name=Author commit -qm source
+pins() { git -C "$T/author" rev-parse HEAD HEAD:MISSION.md HEAD:USER_STORIES.md; }
+pins | jq -Rn --arg g "$mg" '{revision:input,mission_blob:input,stories_blob:input,goals:{($g):{slug:"O1",title:"Checkout",objective:"Reliable orders",line:1,
+  results:[{id:"KR1",label:"Retry",target:"One order",kpi:"Duplicates",baseline:"Unknown",line:1}],
+  epics:[{id:"E1",title:"Checkout",line:1,scope:"Sandbox",results:["KR1"],history:[],stories:[{id:"S01",story:"Retry one order",line:1,verdict_line:1,done_when:"One order after retry",verdict:"Unverified",qualification:"Sandbox",evidence:"Not observed"}]}]}}}' > "$T/card"
+mandate() { (cd "$T/author" && env -i PATH="$PATH" HOME="$T" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/${mandate_client:-psql-admin}" "$Q" mandate "$1" "$mp" "$T/$2") 2>"$T/err"; }
+refused_mandate() { rc=0; mandate "$@" >"$T/no" || rc=$?; [ "$rc" = 2 ] && [ ! -s "$T/no" ] && ran_case || fail "mandate refusal: $*"; }
+mandate preview card >"$T/plan" && jq -e '.expected.mandate==null' "$T/plan" >/dev/null && ran_case || fail 'preview'
+refused_mandate verify plan
+jq --arg g "$mg" '.goals[$g].epics[0].results=["other"]' "$T/card" >"$T/bad"; refused_mandate preview bad
+jq --arg g "$mg" '.goals[$g].epics[0].stories |= .+.' "$T/card" >"$T/bad"
+refused_mandate preview bad
+jq '.revision="wrong"' "$T/card" >"$T/bad"; refused_mandate preview bad
+{ printf '{"revision":"substituted",'; tail -c +2 "$T/card"; } >"$T/bad"; refused_mandate preview bad
+jq --arg g "$mg" '.goals[$g].epics[0].scope="Revised"' "$T/card" >"$T/revised"
+mandate preview revised >"$T/other" || fail 'second preview'
+# Table UPDATE alone does not confer this command's publication authority.
+mdb <<'SQL'
+create role fixture_editor login;
+grant usage on schema lung to fixture_editor;
+grant select on lung.scopes,lung.goals,lung.projects,lung.initiatives to fixture_editor;
+grant update on lung.scopes to fixture_editor;
+create policy editor_read on lung.goals for select to fixture_editor using (project_id=:'p'::uuid);
+create policy editor_read on lung.initiatives for select to fixture_editor using (project_id=:'p'::uuid);
+SQL
+printf '#!/bin/sh\nexec docker exec -i "%s" psql -U fixture_editor -d postgres "$@"\n' "$ID" > "$T/bin/psql-editor"
+chmod +x "$T/bin/psql-editor"
+mandate_client=psql-editor mandate preview card >"$T/editor" && cmp "$T/editor" "$T/plan" || fail 'editor read control'
+mandate_client=psql-editor refused_mandate publish plan
+refused_mandate verify plan
+mandate publish plan | jq -e '.verified' >/dev/null && ran_case || fail 'publish'
+refused_mandate publish other
+mandate verify plan >/dev/null && mandate publish plan >/dev/null && ran_case || fail 'readback or replay'
+mandate preview revised >"$T/current" || fail 'fresh successor preview'
+# Lose the second process response after commit. Reconcile without a second effect.
+cat >"$T/bin/psql-lost" <<'SH'
+#!/bin/sh
+set -e
+if mkdir "${0}.first" 2>/dev/null; then exec "${0%/*}/psql-admin" "$@"; fi
+"${0%/*}/psql-admin" "$@" >/dev/null
+exit 2
+SH
+chmod +x "$T/bin/psql-lost"
+mandate_client=psql-lost refused_mandate publish current
+mandate verify current >/dev/null && mandate publish current >/dev/null && ran_case || fail 'lost reply reconciliation'
+refused_mandate verify plan
+mdb <<'SQL' >/dev/null && ran_case || fail 'history or unrelated state'
+select 1/(count(*)=1)::int from lung.scopes where scope_id=:'p' and metadata->>'keep'='42'
+ and jsonb_array_length(metadata->'mandate_history')=1 and metadata#>>array['mandate_history','0','goals',:'g','epics','0','scope']='Sandbox'
+ and not exists(select from lung.initiatives where project_id=:'p');
+SQL
 ran_done test_cleanroom_db_bootstrap

@@ -13,6 +13,7 @@ import LungSpec.StewardRun
 import LungSpec.DecisionsRun
 import LungSpec.HostProfileDb
 import LungSpec.ProjectInit
+import LungSpec.ProjectInitMandate
 import LungSpec.Doctor
 import LungSpec.StateVersion
 import LungSpec.SchemaCompat
@@ -310,6 +311,23 @@ def decisionsPorts (c : Conn) : LungSpec.DecisionsRun.Ports IO where
   out := IO.println
   errLine := IO.eprintln
 
+/-- The operator selects the checkout and supplies an explicit project UUID.
+Git arguments are constants. Each query starts a fresh quiet psql process. -/
+def mandate (c : Conn) (mode : LungSpec.Mandate.Mode) (project file : String) : IO UInt32 := do
+  try
+    let source ← IO.Process.output { cmd := "git", args := #["--no-replace-objects", "rev-parse",
+      "HEAD", "HEAD:MISSION.md", "HEAD:USER_STORIES.md"] }
+    if source.exitCode != 0 then throw (IO.userError "source unavailable")
+    let raw ← IO.FS.readFile file
+    let result ← LungSpec.Mandate.run mode c.authority project source.stdout raw fun sql => do
+      return (← run c sql [("pid",project)]).mapError (·.message)
+    match result with
+    | .ok doc => IO.println doc.compress; return 0
+    | .error reason => IO.eprintln s!"mandate: {reason}"; return 2
+  catch _ =>
+    IO.eprintln "mandate: I/O failure; verify recipient state before retrying publication"
+    return 2
+
 /-- The ports of `LungSpec.ProjectInit`: reads a project-init JSON file and executes transactional SQL. -/
 def projectInitPorts (c : Conn) : LungSpec.ProjectInit.Ports IO where
   readFile path := attempt (IO.FS.readFile path)
@@ -441,6 +459,9 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   hosts asJson hid := (LungSpec.HostProfileDb.runHosts (hostsPorts c) asJson hid).map Nat.toUInt32
   hostsImport p := (LungSpec.HostProfileDb.runImport (hostsPorts c) p).map Nat.toUInt32
   projectInit p := (LungSpec.ProjectInit.runProjectInit (projectInitPorts c) p).map Nat.toUInt32
+  mandatePreview := mandate c .preview
+  mandatePublish := mandate c .publish
+  mandateVerify := mandate c .verify
   doctor asJson := (LungSpec.Doctor.runDoctor (doctorPorts c) asJson).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
 

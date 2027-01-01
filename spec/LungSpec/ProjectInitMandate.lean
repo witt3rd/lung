@@ -88,7 +88,7 @@ private def snapshot :=
   "select jsonb_build_object('project_id',p.project_id,'mission',p.problem_statement,\n" ++
   "'goals',(select jsonb_object_agg(g.goal_id,jsonb_build_object('slug',g.slug,'title',g.title)) from lung.goals g where g.project_id=p.project_id and g.horizon<>'archived' and g.slug<>'unassigned'),\n" ++
   "'initiatives',(select jsonb_object_agg(i.initiative_id,i.slug) from lung.initiatives i where i.project_id=p.project_id),\n" ++
-  "'mandate',s.metadata->'mandate') from lung.projects p join lung.scopes s on s.project_id=p.project_id and s.scope_id=p.project_id\n" ++
+  "'generation',coalesce(jsonb_array_length(s.metadata->'mandate_history'),0),'mandate',s.metadata->'mandate') from lung.projects p join lung.scopes s on s.project_id=p.project_id and s.scope_id=p.project_id\n" ++
   "where p.project_id=:'pid'::uuid and p.status='active' and s.kind='project' and s.status='active' and s.metadata->>'problem_statement'=p.problem_statement"
 
 def readSql (raw : String) :=
@@ -96,8 +96,8 @@ def readSql (raw : String) :=
 
 def publishSql (expected card : Json) :=
   "begin isolation level serializable;\n" ++
-  "update lung.scopes set metadata=jsonb_set(case when metadata->'mandate' is null then metadata else jsonb_set(metadata,'{mandate_history}',coalesce(metadata->'mandate_history','[]'::jsonb) || jsonb_build_array(metadata->'mandate')) end,'{mandate}'," ++ payload card.compress ++ "::jsonb),updated_at=now()\n" ++
-  "where scope_id=:'pid'::uuid and project_id=scope_id and coalesce(jsonb_typeof(metadata->'mandate_history'),'array')='array' and (" ++ snapshot ++ ")=" ++ payload expected.compress ++ "::jsonb returning true;\ncommit;"
+  "update lung.scopes set metadata=jsonb_set(case when coalesce(jsonb_typeof(metadata->'mandate'),'null')='null' then metadata else jsonb_set(metadata,'{mandate_history}',coalesce(metadata->'mandate_history','[]'::jsonb) || jsonb_build_array(metadata->'mandate')) end,'{mandate}'," ++ payload card.compress ++ "::jsonb),updated_at=now()\n" ++
+  "where scope_id=:'pid'::uuid and project_id=scope_id and pg_has_role(current_user,(select relowner from pg_catalog.pg_class where oid='lung.scopes'::regclass),'USAGE') and (" ++ snapshot ++ ")=" ++ payload expected.compress ++ "::jsonb returning true;\ncommit;"
 
 inductive Mode where
   | preview | publish | verify
@@ -144,7 +144,12 @@ def run (mode : Mode) (auth : QueueConn.Authority) (project git raw : String)
   unless valid state card do return .error "invalid scorecard or project references"
   if mode == .preview then return .ok (Json.mkObj [("expected",state),("candidate",card)])
   let .obj binding := prior | return .error "missing predecessor"
-  let wanted := Json.obj (binding.insert "mandate" card)
+  unless (prior.getObjVal? "mandate").isOk && input == Json.mkObj [("expected",prior),("candidate",card)] do
+    return .error "invalid preview envelope"
+  let .ok generation := prior.getObjValAs? Nat "generation" | return .error "missing generation"
+  let advance := field prior "mandate" != .null && field prior "mandate" != card
+  let wanted := Json.obj ((binding.insert "mandate" card).insert "generation"
+    (toJson (if advance then generation + 1 else generation)))
   let receipt := Json.mkObj [("verified",toJson true),("project_id",.str project),
     ("revision",field card "revision")]
   if state == wanted then return .ok receipt

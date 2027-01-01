@@ -31,10 +31,30 @@ Set `lung.scopes.metadata.mandate` on the project scope. The following is a synt
 
 `history` entries take `{"initiative_id":"<UUID>","slug":"<existing slug>"}`. They link work, not acceptance. Preserve original parentage. Do not create a proposed initiative per epic. Keep cross-cutting engineering obligations linked to the journeys they support, not a competing queue.
 
-## Publish only with explicit write authority
+## Native publication for an existing project
+
+Use the matching `lung-queue` binary and a trusted operator checkout at the reviewed commit (PostgreSQL 16+, canonical project scope ID). Confirm the project UUID and repository independently. The approved mission must already agree on the project and scope. Provision or reconcile the goals separately. The command changes only the scope's mandate, its prior snapshots in `metadata.mandate_history` and `updated_at`. No grant, enrollment, migration or dispatch is implicit.
+
+```sh
+# card.json is the mandate above, not a wrapper or a Markdown file.
+umask 077
+lung-queue mandate preview "$project_id" card.json > plan.json
+# Inspect BOTH expected and candidate in the private plan. Obtain approval
+# for these exact bytes, checkout, database and project before continuing.
+lung-queue mandate publish "$project_id" plan.json
+lung-queue mandate verify  "$project_id" plan.json
+```
+
+Preview and verify are read-only. The mutation requires effective membership in the scope table's owning role, in addition to normal privileges. Use only an existing approved operator connection; never grant ownership to a worker. This narrows the CLI; it neither changes direct SQL permissions nor authenticates an editorial decision. Keep the reviewed plan private and immutable. A preview is neither a signature nor a grant.
+
+All three operations bind to `HEAD`, `HEAD:MISSION.md` and `HEAD:USER_STORIES.md`, not uncommitted edits. The command checks the declared IDs, required fields and links against the active non-archived goals and project initiatives. An authorized reviewer must still verify source lines, meaning, preservation of obligations, evidence, and the intended recipient. A matching revision alone cannot establish those facts.
+
+Publish compares the expected project, mission, goal identities and titles, initiative bindings, prior mandate and history generation in a serializable update. It verifies the resulting state on a fresh connection. Already-current state is success without a write. A receipt describes observed state, not who caused it. On a missing acknowledgment, run verify against the same plan and checkout before any retry. On disagreement inspect the recipient, preview again and obtain fresh approval. A source change or intervening publication can invalidate an old plan, even after a successful delivery. Do not store secrets or private source material in the mandate or its history.
+
+## Publication review checklist
 
 1. Review the exact diff including removals, changed criteria and counts. Reject stale revisions, duplicate IDs, unresolved result links, foreign goals or initiatives, missing source locations, and unsupported verdicts. Archive obsolete goals only after mapping obligations and checking dependents. `horizon='archived'` alone does not hide them from every reader. Keep measurements and prior evidence. Do not close asks or modify assignments as a side effect.
-2. Use the authorized operator's transaction. Lock the project scope, compare the complete expected prior state and affected goal rows, and abort on concurrent changes. Scope every write by project and exact row identity. Preserve unrelated metadata, update only the approved mission, goals and mandate, verify row counts and references before commit. Rehearse with rollback first. Do not invent a CLI, grant additional privileges or change a schema to force publication.
+2. Rehearse against an isolated recipient first. Use the native operation for the mandate. Changes to mission or objective rows require their own authorized transaction and concurrency checks. Do not grant additional privileges or change a schema to force publication.
 3. Read back from a fresh connection. Compare mission, source hashes, IDs, criteria, verdicts, evidence, history and counts to the approved projection. Check `goal.v1` by goal UUID and the steward's project goal input where installed. Missing scope access is not an empty product. Report which readers were actually exercised. On unknown commit outcome reconcile before retry. Restore a previous reviewed projection only against the expected current state with separate authority.
 
 ## Hand off only an authorized gap
