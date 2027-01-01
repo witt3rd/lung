@@ -8,7 +8,7 @@
 #   1. web/vendor/lung-ui/        (synced from lung/ui/, excluding node_modules/.svelte-kit/dist)
 #   2. lung-app.json              (records pinned framework_ref & framework_sha)
 #   3. cloud/worker/Dockerfile    (if present and uses ghcr.io/witt3rd/lung-worker:*, bumps tag when ref is v*)
-#   4. .agents/skills/lung-*      (syncs framework skills: lung-engineer-practice, lung-steward-practice, lung-new-cloud-app, lean4-vbm)
+#   4. .agents/skills/lung-*      (syncs the framework skills listed below)
 #
 # Zero hardcoded projects, hosts, or accounts. Safe to run in any Lung App Framework repo.
 set -euo pipefail
@@ -59,6 +59,17 @@ fi
 SHORT_SHA="${SHA:0:8}"
 echo "lung-upgrade: source=$SOURCE ref=$REF sha=$SHORT_SHA -> target=$TARGET"
 
+# This name was not reserved by previous releases. Never replace a local
+# product practice silently. Reconcile changes in the app worktree first.
+practice=.agents/skills/lung-product-practice
+if [ -d "$TMP/$practice" ]; then
+  if [ -L "$TARGET/$practice" ] || { [ -e "$TARGET/$practice" ] && ! diff -qr --no-dereference "$TMP/$practice" "$TARGET/$practice" >/dev/null; }; then
+    echo "lung-upgrade: reconcile existing $practice with $REF before upgrading" >&2
+    exit 1
+  fi
+  echo "lung-upgrade: includes $practice"
+fi
+
 if [ "$DRY_RUN" = 1 ]; then
   echo "lung-upgrade: dry-run: would sync ui/ -> $TARGET/web/vendor/lung-ui and update lung-app.json"
   exit 0
@@ -87,10 +98,13 @@ if [[ "$REF" == v* ]]; then
 fi
 
 
-# 4. Sync framework agent skills (lung-engineer-practice, lung-steward-practice, lung-new-cloud-app, lean4-vbm)
+# 4. Sync framework agent skills from the selected release.
 #    Preserves all app-specific skills in $TARGET/.agents/skills/.
 if [ -d "$TMP/.agents/skills" ]; then
   mkdir -p "$TARGET/.agents/skills"
+  if [ -d "$TMP/$practice" ] && [ ! -e "$TARGET/$practice" ]; then
+    cp -a "$TMP/$practice" "$TARGET/$practice"
+  fi
   for sk in lung-engineer-practice lung-steward-practice lung-new-cloud-app lean4-vbm; do
     if [ -d "$TMP/.agents/skills/$sk" ]; then
       rm -rf "$TARGET/.agents/skills/$sk"

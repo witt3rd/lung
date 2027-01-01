@@ -14,4 +14,4 @@ For each consequential claim mark each relevant kind **required or not applicabl
 | Independent validation | What separate reference or reviewer checked the result, without sharing the same error source? |
 | Beneficiary acceptance | Did a representative person accomplish the intended task? |
 
-For a label, a representative usability observation may suffice. For money, identity, privacy, authority or irreversible effects, trace the [conclusion](correspondence.md). Invoke the [specification auditor](../../lean4-spec-auditor/SKILL.md) and [system auditor](../../vbm-system-auditor/SKILL.md) where required; record whether either actually ran. A reference to a skill is not a review.
+For a label, a representative usability observation may suffice. For money, identity, privacy, authority or irreversible effects, trace the [conclusion](correspondence.md). Where required, invoke `lean4-spec-auditor` and `vbm-system-auditor` from the approved review environment; record whether either actually ran. Missing required review blocks approval. A reference to a skill is not a review.

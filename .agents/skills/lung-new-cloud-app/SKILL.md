@@ -7,6 +7,8 @@ description: Provision, seed, and deploy a new cloud-hosted Lung App Framework a
 
 Lung is a **port-first application framework** (Decision `0007`, Decision `0083`): the framework defines the **runtime ports** an app requires, and the **application chooses its cloud stack** (Cloudflare + Supabase, Azure, AWS, or full GCP). Never hardcode a cloud vendor, domain, or tenant inside Lung core.
 
+Use [product practice](../lung-product-practice/SKILL.md) to establish the application's own mission and acceptance criteria. After seeding the project and scope, follow [database publication](../lung-product-practice/references/database-publication.md) under separate authority. Provisioning alone does not authorize work.
+
 ## Core Invariants (Apply to Every Cloud Stack)
 1. **Strict Tenant & Legal Isolation:** Never copy secret values from another project or LLC. Always start from empty secret slots in the operator's secret manager (e.g., Doppler) and generate fresh per-app credentials.
 2. **Zero Secret-Manager Dependency in Production (Decision `0070`):** Doppler (or local secret tooling) is strictly for **operator bootstrap & admin**. Production runtime services read secrets exclusively from the cloud stack's native write-only **Secrets Store** (Cloudflare Secrets Store, Azure Key Vault, AWS Secrets Manager, or GCP Secret Manager).

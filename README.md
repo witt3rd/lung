@@ -72,7 +72,7 @@ Built from Lean 4.37.0 + C23 static OpenSSL into standalone native executables:
 
 ### 5. Zero-Human Trunk-Based Landing (`.land/` + `scripts/lung-upgrade`)
 - **Direct to `main` via `vbm-land` (`.land/land-direct`):** No PRs, no locks — git fast-forward is the arbiter, with area-scoped Tier 1 validation (`.land/areas.json`), cross-area reuse (`LAND_REUSE=1`), and **dual-kernel release-candidate verification** (`leanchecker --fresh` + independent Rust `nano-lean` `nl-fast` on `LAND_RC=1`).
-- **One-command framework upgrades (`scripts/lung-upgrade`):** Product repositories pin a signed `witt3rd/lung` release tag and sync `@lung/ui`, `@lung/ui/server`, framework skills (`lung-engineer-practice`, `lung-steward-practice`, `lung-new-cloud-app`, `lean4-vbm`), worker base image tags, and `lung-app.json` in one command.
+- **One-command framework upgrades (`scripts/lung-upgrade`):** Product repositories pin a signed `witt3rd/lung` release tag and sync `@lung/ui`, `@lung/ui/server`, framework skills ([`lung-product-practice`](.agents/skills/lung-product-practice/SKILL.md), `lung-engineer-practice`, `lung-steward-practice`, `lung-new-cloud-app`, `lean4-vbm`), worker base image tags, and `lung-app.json` in one command.
 
 ---
 
