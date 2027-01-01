@@ -1,4 +1,4 @@
-import LungSpec.OrchestrateLanderRead
+import LungSpec.LocalFeedback
 import LungSpec.AcceptanceDispatch
 
 /-! Independent task acceptance §§1–5, simplified: one supervisor, one trusted
@@ -41,6 +41,7 @@ def candidate (out : IO.Process.Output) : Option Candidate := do
   let s ← (readOutput out.stdout out.exitCode.toNat).toOption
   guard (s.result == .validated && s.exit == 0)
   let j ← (Json.parse (← lastLine out.stdout)).toOption
+  guard (!(j.getObjVal? "producer_feedback").isOk)
   let base ← optStr j "validated_base"
   let tree ← optStr j "validated_tree"
   let c ← s.sha
@@ -86,7 +87,7 @@ theorem restart_blocks (g : Gate) (sha : String) : publishArgs g none sha = none
 def validate {m : Type → Type} [Monad m] (save : Option Candidate → m Unit)
     (run : m IO.Process.Output) (assess : Option (Candidate → m Answer)) : m Event := do
   save none
-  let out ← run
+  let out ← LocalFeedback.revalidate run
   match candidate out with
   | some c =>
     -- An explicit acceptance exemption still needs the exact validated
@@ -97,14 +98,7 @@ def validate {m : Type → Type} [Monad m] (save : Option Candidate → m Unit)
     let (grant, event) := finish c (← evaluate c)
     save grant
     return event
-  | none =>
-    match readOutput out.stdout out.exitCode.toNat with
-    | .ok s => match s.result with
-      | .tier1 => return .validated (.failed "candidate checks failed")
-      | .conflict => return .validated (.conflict "rebase conflict")
-      | .moved => return .validated .moved
-      | _ => return .validated (.unavailable "validation did not yield an exact candidate")
-    | .error _ => return .validated (.unavailable "validation unavailable")
+  | none => return LocalFeedback.event (LocalFeedback.response out)
 
 def push {m : Type → Type} [Monad m] (lander : String) (takeGrant : m (Option Candidate))
     (sha : String) (send : Array String → m Event) : m Event := do

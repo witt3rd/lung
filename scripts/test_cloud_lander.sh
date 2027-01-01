@@ -131,9 +131,15 @@ if [[ ${TEST_LEAN:-} == 1 ]]; then
   fi
   git add Example.lean
 fi
-echo "change-$(date +%s%N)" >> work.txt
-git add work.txt
-git commit -qm "feat: agent commit"
+if [[ ${NO_EDIT_REPLY:-} == 1 && $1 != --continue ]];then
+  echo 'theorem claim (n : Nat) : n + 0 = n := Nat.add_zero n' > Example.lean
+  git add Example.lean
+fi
+if [[ ${NO_EDIT_REPLY:-} != 1 || $1 != --continue ]];then
+  echo "change-$(date +%s%N)" >> work.txt
+  git add work.txt
+  git commit -qm "feat: agent commit"
+fi
 j="${LUNG_TEST_JOURNAL:?}"
 h="${LUNG_TEST_HOME:?}"
 mkdir -p "$(dirname "$j")" "$h"
@@ -586,4 +592,77 @@ for change in '.delivery="other"' '.tree=("0"*40)' '.catalog=[]' '.' '.'; do
 done
 jq -se 'length==5 and .[3].selected==null and .[3].cost_pico==10000000 and .[4].selected==null and .[4].cost_pico==null' "$T/bin/decisions" >/dev/null &&
   jq -se 'length==5 and all(.state_keys==["diff"] and .questions==["interface","lean4-spec-auditor"])' "$T/requests" >/dev/null && ran_case || fail 'wrong decision calls or accounting'
+# Exact validation: the supervisor releases only designated producer data.
+# Repairing a missing dependency repeats validation of the identical SHA,
+# not the producer round; a repeated outage cannot spin or enable a push.
+cat > "$T/bin/local-validation" <<'VALIDATE'
+#!/bin/bash
+set -eu
+bin=${0%/*}
+if [[ $1 == --validate ]];then
+  echo "$2" >> "$bin/attempts"
+  mode=$(<"$bin/mode")
+  if [[ ! -e $bin/tried || $mode == repeated ]];then
+    touch "$bin/tried"
+    echo private-diagnostic >&2
+    case $mode in
+      checks) extra='{"kind":"checks","report":"Example.lean: invalid equality"}' ;;
+      environment) extra='{"kind":"environment","report":"fixture unavailable"}' ;;
+      restored|repeated) extra='{"kind":"restored"}' ;;
+      conflict) echo '{"result":"conflict","exit":11,"reason":"resolve overlap","files":["Example.lean"]}'; exit 11 ;;
+      reason) echo '{"result":"tier1","exit":13,"reason":"compile step failed"}'; exit 13 ;;
+      *) extra=null ;;
+    esac
+    jq -nc --argjson data "$extra" --arg log "$bin/private" '{result:"tier1",exit:13,reason:"private-diagnostic",log:$log,producer_feedback:$data}'
+    exit 13
+  fi
+fi
+exec "$bin/pinned" "$@"
+VALIDATE
+chmod +x "$T/bin/local-validation"
+echo private-diagnostic > "$T/bin/private"; echo passed > "$T/bin/answer"
+kill "$MOCK_LLM_PID"; MOCK_LLM_PID=''
+MOCK_LOG="$T/mechanical.log" mock_serve "{\"replies\":[$reply,$reply,$reply]}"; MOCK_LLM_PID=$srv
+for mode in checks reason conflict restored repeated environment invalid;do
+  write_spec "$mode"; echo "$mode" > "$T/bin/mode"; rm -f "$T/bin/tried" "$T/bin/published" "$T/bin/attempts"
+  run_orch "$mode" LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/assess" \
+    LUNG_ACCEPTANCE_LANDER="$T/bin/local-validation" TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" || fail "validation $mode"
+  trace=$T/scratch/$mode/trace.jsonl; fb=$T/scratch/$mode/feedback-2.txt
+  ! grep -qE 'private-diagnostic|private-sentinel' "$trace" "$T/out" "$T/err" || fail 'private validation details escaped'
+  case $mode in
+    checks|reason|conflict)
+      case $mode in checks) detail='Example.lean: invalid equality';; reason) detail='compile step failed';; conflict) detail='conflicted files: Example.lean';; esac
+      grep -Fq "$detail" "$fb" && jq -e '.rounds==2 and .landed=="rebased"' "$T/out" >/dev/null && ran_case || fail "missing repair $mode" ;;
+    restored)
+      [[ ! -e $fb && $(wc -l < "$T/bin/attempts") == 2 && $(sort -u "$T/bin/attempts"|wc -l) == 1 ]] &&
+        jq -e '.rounds==1 and .landed=="rebased"' "$T/out" >/dev/null && ran_case || fail 'restoration changed producer or revision' ;;
+    *)
+      if [[ $mode == repeated ]];then [[ $(wc -l < "$T/bin/attempts") == 2 ]] || fail 'repeated restoration did not stop';fi
+      if [[ $mode == environment ]];then jq -e '.outcome.reason=="fixture unavailable"' "$T/out" >/dev/null || fail 'lost environmental exception';fi
+      [[ ! -e $fb && ! -e $T/bin/published ]] && jq -e '.rounds==1 and .outcome.outcome=="blocked" and .landed==null' "$T/out" >/dev/null && ran_case || fail "outage resumed producer: $mode" ;;
+  esac
+done
+# A disputed finding is not itself permission. Revalidate unchanged HEAD and
+# require the continuing signed reviewer to clear the objection independently.
+kill "$MOCK_LLM_PID"; MOCK_LLM_PID=''
+objection='{"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"claim","severity":"fix","why":"The proof relies on commutativity, which is out of scope."}]}}]}'
+response='{"tool_calls":[{"name":"finish","arguments":{"outcome":"done_with_assumptions","assumptions":["The claim uses Nat.add_zero, not commutativity."]}}]}'
+MOCK_BODIES="$T/dialogue" MOCK_LOG="$T/dialogue.log" mock_serve "{\"cost\":0.0001,\"replies\":[$objection,$response,$clean]}"; MOCK_LLM_PID=$srv
+printf '%s\n' "$ORCH" "$port" > "$T/bin/settings"
+mkdir "$T/bin/dispute"
+jq --arg root "$T/bin/dispute" '.root=$root' "$T/bin/binding" > "$T/bin/reviewer-next"; mv "$T/bin/reviewer-next" "$T/bin/binding"
+# This disposable remote is separate from the earlier enrolled race fixture.
+git clone -q --bare "$T/work" "$T/dialogue.git"; git -C "$T/work" remote set-url origin "$T/dialogue.git"
+git -C "$T/dialogue.git" update-ref refs/heads/main "$before"
+git -C "$T/dialogue.git" symbolic-ref HEAD refs/heads/main
+git -C "$T/work" switch -qc fixture-dialogue "$before"
+write_spec dispute
+run_orch dispute LUNG_LAND_REPO= LUNG_COUNCIL_DELIVERY=delivery LUNG_ACCEPTANCE_LANDER="$T/bin/exact" \
+  LUNG_REVIEW_COUNCIL="$(jq -nc --arg cmd "$T/bin/review" '{command:$cmd,revision:"accepted",author:"coder",roles:["lean4-spec-auditor"]}')" \
+  NO_EDIT_REPLY=1 TEST_AGENT="$AGENT" TEST_MODEL_URL="http://127.0.0.1:$port/v1" || fail 'disputed finding run'
+tail -2 "$T/bin/receipts" | jq -se --arg sha "$(git -C "$T/dialogue.git" rev-parse main)" '
+  map(.verdict)==["blocked","clean"] and map(.rounds)==[1,2] and all(.request.commit==$sha) and
+  .[1].request.producer_assumptions==["The claim uses Nat.add_zero, not commutativity."]' >/dev/null &&
+  jq -e 'any(.messages[];.role=="user" and (.content|tostring|contains("not commutativity")))' "$T/dialogue/3.json" >/dev/null &&
+  jq -se '[.[]|.action|select(.action=="validate")|.commit] | length==2 and .[0]==.[1]' "$T/scratch/dispute/trace.jsonl" >/dev/null && ran_case || fail 'rebuttal did not reach continuing reviewer'
 ran_done test_cloud_lander

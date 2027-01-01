@@ -86,6 +86,8 @@ private def red : Summary := ⟨.tier1,13,none,some "failed stage",some "/privat
 #guard failure red (some (Json.mkObj [("kind","environment"),("report","offline")])) == .unavailable "offline"
 #guard failure red none == .checks "failed stage"
 #guard failure red (some .null) == invalid
+#guard response ⟨13,r#"{"result":"tier1","exit":13,"producer_feedback":{"kind":"restored"}}"#,""⟩ == .restored
+#guard response ⟨13,r#"{"result":"tier1","exit":13,"producer_feedback":{"kind":"checks","report":"diagnostic"}}"#,"private"⟩ == .checks "diagnostic"
 #guard response ⟨1,r#"{"result":"tier1","exit":13,"reason":"bad"}"#,""⟩ == invalid
 
 /-- The producer's typed qualifications are testimony, not an approval.

@@ -50,21 +50,23 @@ structure Request where
   commit : String
   tree : String
   role : String
+  assumptions : List String
 
-def Request.json (r : Request) : Json := Json.mkObj [
+def Request.json (r : Request) : Json := Json.mkObj ([
   ("delivery", .str r.scope.task), ("base", .str r.scope.base), ("policy", .str r.scope.policy),
   ("author", .str r.scope.author), ("round", toJson r.round), ("commit", .str r.commit),
-  ("tree", .str r.tree), ("role", .str r.role)]
+  ("tree", .str r.tree), ("role", .str r.role)] ++
+  (if r.assumptions.isEmpty then [] else [("producer_assumptions",toJson r.assumptions)]))
 
 /-- No launch on absent validation, stale commit, wrong phase or roster. -/
 def requests (cfg : Config) (p : Policy) (delivery : String) (s : State)
     (approved : Option InlineAcceptance.Candidate) : Option (Council.Scope × List Request) := do
-  let .reviewing n _ c := s.phase | none
+  let .reviewing n d c := s.phase | none
   let some a := approved | none
   guard (a.commit == c && cfg.reviewers == p.roles && !cfg.reviewers.isEmpty &&
     ![delivery, a.base, c, a.tree, p.revision, p.author].any String.isEmpty)
   let scope : Council.Scope := ⟨delivery, a.base, p.revision, p.author⟩
-  return (scope, cfg.reviewers.map fun role => ⟨scope, n, c, a.tree, role⟩)
+  return (scope, cfg.reviewers.map fun role => ⟨scope, n, c, a.tree, role, LocalFeedback.qualifications d.outcome⟩)
 
 theorem no_validation (cfg : Config) (p : Policy) (task : String) (s : State) :
     requests cfg p task s none = none := by unfold requests; cases s.phase <;> rfl
@@ -165,7 +167,7 @@ theorem collect_push_iff (call : Request → IO.Process.Output) (cfg : Config) (
     | some rs => subst s; simp [Council.push_iff, and_assoc] at ha ⊢; grind
 
 private def examplePolicy : Policy := ⟨"/review", "rev", "author", ["spec"]⟩
-private def sample : Request := ⟨⟨"task","B","rev","author"⟩,1,"C","T","spec"⟩
+private def sample : Request := ⟨⟨"task","B","rev","author"⟩,1,"C","T","spec",[]⟩
 private def reply (r : Request) (v actor : String) : IO.Process.Output :=
   { exitCode := 0, stderr := "", stdout := (Json.mkObj [("request",r.json),("reviewer",.str actor),
       ("verdict",.str v),("findings",.arr #[])]).compress }
@@ -175,6 +177,7 @@ example : configure ⟨1,[]⟩ examplePolicy = some ⟨1,["spec"]⟩ := by decid
 #guard (receipt sample (reply {sample with round := 2} "clean" "auditor")).isNone
 #guard (receipt sample (reply sample "unreviewed" "auditor")).isNone
 #guard (receipt sample (reply {sample with tree := "other"} "clean" "auditor")).isNone
+#guard (receipt {sample with assumptions := ["counterevidence"]} (reply sample "clean" "auditor")).isNone
 private def witness : Json := Json.mkObj [("verdict",.str "clean"),("findings",.arr #[])]
 #guard decodeReport witness == some []
 #guard (policy "{\"command\":\"/review\",\"author\":\"A\",\"revision\":\"P\",\"roles\":[]}").isNone

@@ -20,6 +20,7 @@ structure Grant where
   round : Nat
   prior : List String
   principals : Json
+  assumptions : List String
 
 /-- The policy blob ID in the lander subject and the council revision in
 rules are distinct. The operator binds them together for this recipient. -/
@@ -33,7 +34,10 @@ def grant (j : Json) : Option Grant := do
   let n ← (j.getObjValAs? Nat "round").toOption
   let prior ← (j.getObjValAs? (List String) "prior").toOption
   guard (n > 0 && decide prior.Nodup && rules.selector.isSome)
-  return ⟨s, a, rules, ← text j "delivery", n, prior, ← (j.getObjVal? "principals").toOption⟩
+  let assumptions ← match j.getObjVal? "producer_assumptions" with
+    | .error _ => some []
+    | .ok _ => (j.getObjValAs? (List String) "producer_assumptions").toOption
+  return ⟨s, a, rules, ← text j "delivery", n, prior, ← (j.getObjVal? "principals").toOption, assumptions⟩
 
 def Grant.scope (g : Grant) : Council.Scope :=
   ⟨g.delivery, g.candidate.base, g.rules.policy.revision, g.rules.policy.author⟩
@@ -42,7 +46,7 @@ def Grant.scope (g : Grant) : Council.Scope :=
 def batch (g : Grant) (roles : List String) (outputs : List IO.Process.Output) : Option (List Council.Receipt) := do
   guard (outputs.length == roles.length)
   (roles.zip outputs).mapM fun (role, out) => do
-    let r ← CouncilPort.receipt ⟨g.scope,g.round,g.candidate.commit,g.candidate.tree,role⟩ out
+    let r ← CouncilPort.receipt ⟨g.scope,g.round,g.candidate.commit,g.candidate.tree,role,g.assumptions⟩ out
     guard (r.reviewer == (← text g.principals role))
     return r
 
@@ -117,10 +121,10 @@ private def target := Json.mkObj [("remote","origin"),("ref","refs/heads/main"),
   ("base",.str (hash 'a')),("commit",.str (hash 'b')),("tree",.str (hash 'c')),("policy",.str (hash 'd'))]
 private def sample : Grant := ⟨target, ⟨hash 'a',hash 'b',hash 'c'⟩,
   ⟨⟨"/review","P","author",["spec"]⟩,some "/select",["spec"]⟩,
-  "task",1,[],Json.mkObj [("spec","auditor")]⟩
+  "task",1,[],Json.mkObj [("spec","auditor")],[]⟩
 private def picked := ok (Json.mkObj [("request", CouncilSelection.subject sample.rules "task" 1 sample.candidate []),
   ("selected",toJson ["spec"])])
-private def reviewed := ok (Json.mkObj [("request", (CouncilPort.Request.mk sample.scope 1 (hash 'b') (hash 'c') "spec").json),
+private def reviewed := ok (Json.mkObj [("request", (CouncilPort.Request.mk sample.scope 1 (hash 'b') (hash 'c') "spec" []).json),
   ("reviewer","auditor"),("verdict","clean"),("findings",.arr #[])])
 private def line := target.compress ++ "\n"
 private def evidence (o : IO.Process.Output) := Json.mkObj [("exit",toJson o.exitCode.toNat),("stdout",.str o.stdout)]
