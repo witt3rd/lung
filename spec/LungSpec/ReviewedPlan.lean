@@ -62,13 +62,13 @@ example : listed (some (Json.mkObj [])) "edit" = false ∧ listed none "edit" = 
 end
 
 /-- Require every field exactly once, before any last-binding lookup. -/
-private def exactObject (raw : String) (keys : List String) : Option Value := do
+public def exactObject (raw : String) (keys : List String) : Option Value := do
   let .obj fs ← (LeanJson.parseFast raw.toUTF8).toOption | none
   let names := fs.map Prod.fst
   guard (names.length == keys.length && keys.all names.contains)
   return .obj fs
 
-private def text (v : Value) (k : String) : Option String := do
+public def text (v : Value) (k : String) : Option String := do
   let s ← VbmLlm.str? (VbmLlm.get v k)
   guard (!s.trimAscii.isEmpty)
   return s
