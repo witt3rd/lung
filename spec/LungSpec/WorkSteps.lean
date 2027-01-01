@@ -1020,6 +1020,44 @@ structure ProcResult where
   err : String := ""
   deriving DecidableEq, Repr
 
+/-- Story 3.4.1: a removal attempt is not a retirement receipt. Worktrunk
+may already have removed the checkout when Git is asked. Check both the
+filesystem and Git's NUL-delimited register before retiring recovery data.
+Assumes a truthful Git listing and a stable, exclusively owned run path. -/
+def registryProc (repo : String) : Proc :=
+  ("git", ["-C", repo, "worktree", "list", "--porcelain", "-z"], none)
+
+def checkoutGone (work branch : String) (absent : Bool) (listing : ProcResult) : Bool :=
+  let fields := listing.out.splitOn "\x00"
+  absent && listing.code == 0 && listing.out.startsWith "worktree " && listing.out.endsWith "\x00\x00" &&
+    !fields.contains ("worktree " ++ work) && !fields.contains ("branch refs/heads/" ++ branch)
+
+theorem checkoutGone_iff (work branch : String) (absent : Bool) (listing : ProcResult) :
+    checkoutGone work branch absent listing = true ↔
+    absent = true ∧ listing.code = 0 ∧ listing.out.startsWith "worktree " = true ∧
+    listing.out.endsWith "\x00\x00" = true ∧
+    "worktree " ++ work ∉ listing.out.splitOn "\x00" ∧
+    "branch refs/heads/" ++ branch ∉ listing.out.splitOn "\x00" := by
+  simp [checkoutGone, and_assoc]
+
+private def remaining : ProcResult := ⟨0,"worktree /clone\x00HEAD abc\x00branch refs/heads/main\x00\x00",""⟩
+#guard checkoutGone "/work" "agent/task" true remaining
+#guard !checkoutGone "/work" "agent/task" false remaining
+#guard !checkoutGone "/clone" "agent/task" true remaining
+#guard !checkoutGone "/work" "main" true remaining
+#guard !checkoutGone "/work" "agent/task" true {remaining with code := 1}
+#guard !checkoutGone "/work" "agent/task" true {remaining with out := ""}
+
+def confirmRetirement (metadata : System.FilePath → IO IO.FS.Metadata) (run : Proc → IO ProcResult)
+    (repo work branch : String) : IO (Except String Unit) := do
+  let absent ← try
+    discard (metadata work)
+    pure false
+  catch e => pure (match e with | .noFileOrDirectory .. => true | _ => false)
+  let listing ← run (registryProc repo)
+  if checkoutGone work branch absent listing then return .ok ()
+  return .error s!"checkout retirement unconfirmed for {work} ({branch}); scratch and run record retained"
+
 /-- Convert a process result for `proc` into `Except String Unit`, failing on nonzero exit code. -/
 def procExcept (proc : Proc) (res : ProcResult) : Except String Unit :=
   if res.code == 0 then .ok ()
