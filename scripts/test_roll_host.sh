@@ -40,7 +40,14 @@ git -C "$T/up" add -A && git -C "$T/up" commit -q -m "c2" && git -C "$T/up" push
 c2=$(git -C "$T/up" rev-parse HEAD)
 
 printf '#!/bin/sh\nshift 2; exec "$@"\n' > "$T/fbin/mise"
-printf '#!/bin/sh\necho "$*" >> "$TEST_LOG/systemctl"\n[ ! -f "$TEST_LOG/fail_systemctl" ] || exit 1\n' > "$T/fbin/systemctl"
+cat > "$T/fbin/systemctl" <<'EOF'
+#!/bin/sh
+# A new pool tick must be excluded throughout restart.
+rc=0; flock -sn "$LUNG_HOME" true || rc=$?
+[ "$rc" = 1 ] || exit 2
+echo "$*" >> "$TEST_LOG/systemctl"
+[ ! -f "$TEST_LOG/fail_systemctl" ] || exit 1
+EOF
 cat > "$T/fbin/pgrep" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$TEST_LOG/pgrep_args"
@@ -139,4 +146,15 @@ reset_log
 must_fail "docker pull failure" run_roll
 [ ! -e "$T/log/systemctl" ] && [ ! -e "$T/home/.lung/pgmq/pool.off" ] && ran_case || fail "docker pull failure proceeded to drain or restart"
 
+# A tick holding the shared gate but not yet running a worker is invisible
+# to pgrep. Installation must wait for it, even when that count is zero.
+reset_log
+home=$T/home/.lung/pgmq
+exec {tick}<"$home"; flock -s "$tick"
+( exec {tick}<&-; run_roll >"$T/barrier.out" ) & rolling=$!; pids+=("$rolling")
+for _ in $(seq 100);do [ ! -e "$home/pool.off" ] || break; sleep 0.05;done
+[ -e "$home/pool.off" ] && [ ! -e "$T/log/pgrep_args" ] && [ ! -e "$T/log/systemctl" ] || fail 'rollout crossed a running tick'
+flock -u "$tick"; exec {tick}<&-
+wait "$rolling" && [ -s "$T/log/systemctl" ] && [ ! -e "$home/pool.off" ] && flock -sn "$home" true && ran_case || fail 'roll did not resume after the last tick'
+pids=()
 ran_done test_roll_host

@@ -34,7 +34,7 @@ if [ "$dry" = 1 ]; then
   echo "dry-run: (a) fetch origin/main in $clone, create throwaway worktree, run scripts/build-all.sh"
   echo "dry-run: (b) check binaries in .lake/build/bin: ${bins[*]}"
   echo "dry-run: (b3) verify/pull pinned Docker images from pool/PGIMAGE and pool/PGIMAGE.plain on docker hosts"
-  echo "dry-run: (c) touch $lung_home/pool.off (if absent) and wait until pgrep -x lung-work is 0"
+  echo "dry-run: (c) request drain with $lung_home/pool.off, wait for exclusive tick barrier and no lung-work"
   echo "dry-run: (d) install ${bins[*]} into $pool_bin atomically (keeping NAME.prev)"
   [ -n "$filter" ] && echo "dry-run: (e) apply jq ($filter) to copy of $profile, validate, keep ${profile}.prev, rename" || echo "dry-run: (e) profile $profile unchanged"
   echo "dry-run: (f) systemctl --user restart $unit, lift $lung_home/pool.off if created here, print verification"
@@ -72,6 +72,11 @@ fi
 # (c) drain and wait until no lung-work process runs (exact name, no timeout); validate --profile-jq copy before mutating binaries
 mkdir -p "$lung_home"
 if [ ! -e "$lung_home/pool.off" ]; then touch "$lung_home/pool.off"; set_drain=1; fi
+# A process count alone cannot see a tick between selection and launch.
+# Wait for all shared tick holders, then exclude new ones through restart.
+exec {barrier}<"$lung_home"
+flock --exclusive "$barrier" & wait_pid=$!
+wait "$wait_pid"; wait_pid=
 while pgrep -x lung-work >/dev/null 2>&1; do
   sleep "${LUNG_ROLL_POLL_S:-20}" & wait_pid=$!; wait "$wait_pid"; wait_pid=
 done

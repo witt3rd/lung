@@ -20,7 +20,7 @@ q=\$(cat); printf '%s|%s\n' "\$PGUSER" "\${PGSSLMODE-unset}" > "$T/pgenv"; print
 case "\$q" in
   *lung_worker.draining*) echo f;;
   *lung_worker.snapshot*|*lung.snapshot*) [ -z "\$FAILQ" ] || exit 2; printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
-  *lung_worker.outcomes*|*lung.outcomes*) :;;
+  *lung_worker.outcomes*|*lung.outcomes*) [ -z "\$DRAIN_DURING_READ" ] || touch "$T/home/pool.off"; :;;
   *lung.claim*) cat "$T/claim.item";;
   *lung.renew*) echo t;;
   *lung.finish*) echo t;;
@@ -360,6 +360,9 @@ for recipient in requester_1 steward:elsewhere; do
     ran_case || fail 'reply address invoked a child or lost the typed refusal'
 done
 cp "$T/claim.item.orig" "$T/claim.item"
+# A claimable snapshot is not permission after a drain during queue I/O.
+reset; cp "$T/snap.item" "$T/snapshot"; serve DRAIN_DURING_READ=1 || fail 'late drain tick failed'
+[ -f "$T/home/pool.off" ] && [ "$(count lung.claim)" = 0 ] && [ ! -e "$T/worker.claim" ] && ran_case || fail 'late drain admitted work'
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"

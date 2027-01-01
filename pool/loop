@@ -28,6 +28,8 @@ while true; do
       read -ra launch <<< "$(jq -r '.secret_launcher // .default_launcher' "$LUNG_HOST_PROFILE")"
     fi
   fi
-  "${launch[@]}" lung-serve "$LUNG_HOST_PROFILE" pool "${LUNG_POOL_LEASE:-120}" "${LUNG_POOL_BEAT:-30}" >> "$LUNG_HOME/loop.log" 2>&1 &
+  # Shared for the whole tick, including the gap between claim and worker
+  # start. Skip, never backlog a tick behind a rollout's exclusive barrier.
+  flock --shared --nonblock "$LUNG_HOME" "${launch[@]}" lung-serve "$LUNG_HOST_PROFILE" pool "${LUNG_POOL_LEASE:-120}" "${LUNG_POOL_BEAT:-30}" >> "$LUNG_HOME/loop.log" 2>&1 &
   sleep 20
 done

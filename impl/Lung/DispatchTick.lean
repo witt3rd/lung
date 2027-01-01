@@ -73,7 +73,13 @@ def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option
         | .ok r =>
           let localRows := r.forHost e.profile.id
           rows.set (some localRows)
-          pure (.queue localRows.queue)
+          -- Also reached after a lost claim. Do not turn an unreadable
+          -- directory into evidence that the drain marker is absent.
+          let (dir, file) := LungSpec.DispatchHostRead.offSwitchParts e.paths.offSwitch
+          let names ← try
+            pure (some (LungSpec.DispatchHostRead.dirFileNames (← System.FilePath.readDir dir)))
+          catch _ => pure none
+          pure (LungSpec.DispatchTickRead.afterQueueRead file names localRows.queue)
   claim := fun id => do
     let some r ← rows.get | pure .storeDown
     let some name := r.nameOf id | pure .storeDown
