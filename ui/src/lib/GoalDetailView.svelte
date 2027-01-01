@@ -12,6 +12,7 @@
     type InitiativeRow,
   } from "./gateway";
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
+  import StoryEvidence from "./StoryEvidence.svelte";
   import AnnotationsPanel from "./AnnotationsPanel.svelte";
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import WorkUnitDrawer from "./WorkUnitDrawer.svelte";
@@ -117,7 +118,13 @@
     }
   }
 
+  let loadVersion = 0;
+  let gapsOnly = $state(false);
+  const stories = $derived(detail?.scorecard?.epics.flatMap(e => e.stories) ?? []);
+  const satisfied = $derived(stories.filter(s => s.verdict === 'Satisfied').length);
+
   async function loadDetail(id: string) {
+    const version = ++loadVersion;
     loading = true;
     loadError = null;
     try {
@@ -126,17 +133,20 @@
         client.goalDetail(id),
         client.backlog(proj ? { project: proj } : undefined).catch(() => null),
       ]);
+      if (version !== loadVersion || goalId !== id) return;
       detail = res.data;
       backlogData = blRes?.data ?? null;
     } catch (err) {
+      if (version !== loadVersion || goalId !== id) return;
       loadError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
-      loading = false;
+      if (version === loadVersion) loading = false;
     }
   }
 
   $effect(() => {
     const id = goalId;
+    gapsOnly = false;
     historyId = null;
     detail = null;
     backlogData = null;
@@ -259,7 +269,7 @@
           </div>
           <h2>{headerGoal.title}</h2>
           {#if headerGoal.metric}
-            <p class="goal-metric"><span class="muted">Metric:</span> {headerGoal.metric}</p>
+            <p class="goal-metric"><span class="muted">{detail?.scorecard ? 'Result references' : 'Metric'}:</span> {headerGoal.metric}</p>
           {:else}
             <p class="goal-metric muted">No completion metric set.</p>
           {/if}
@@ -294,7 +304,7 @@
                 if (!addKrOpen) onSelectMetricPreset("block_rate_pm");
                 addKrOpen = !addKrOpen;
               }}
-            >+ Key Result</button>
+            >+ Numeric measure</button>
           </div>
           {#if krError}
             <div class="banner-error" role="alert">{krError}</div>
@@ -325,7 +335,7 @@
             {@const goalDonePct = completionPct(headerSplit)}
             <div class="goal-completion">
               <div class="goal-completion-head">
-                <span class="muted">Completion</span>
+                <span class="muted">Engineering items · not story acceptance</span>
                 <span class="kpi-progress mono">{formatCompletionSummary(headerSplit)} ({goalDonePct}%)</span>
               </div>
               <div class="completion-bar" aria-label={`${formatCompletionSummary(headerSplit)} (${goalDonePct}%)`}>
@@ -362,6 +372,13 @@
     {@const card = detail.scorecard}
     <section class="panel scorecard" aria-label="Mission and acceptance">
       <h2>Mission</h2>
+      <p><strong>{satisfied} of {stories.length} stories satisfied</strong>
+        {#each ['Partial','Missing','Unverified','Deferred'] as verdict}
+          {@const count = stories.filter(s => s.verdict === verdict).length}
+          {#if count}<span class="badge">{count} {verdict}</span>{/if}
+        {/each}
+      </p>
+      <label><input type="checkbox" bind:checked={gapsOnly} /> Hide satisfied stories</label>
       <p>{card.mission}</p>
       <p><strong>Objective:</strong> {card.objective}</p>
       <p class="muted">MISSION.md and USER_STORIES.md at <code>{card.revision.slice(0, 12)}</code>. Acceptance evidence, not permission to start work.</p>
@@ -374,18 +391,26 @@
           {#if result.target !== result.label}<p><strong>Proposed target:</strong> {result.target}</p>{/if}
         {/each}
       </details>
-      {#each card.epics as epic (epic.id)}
+      {#if gapsOnly && satisfied === stories.length}<p>No remaining stories in this scorecard.</p>{/if}
+      {#each card.epics.filter(e => !gapsOnly || e.stories.some(s => s.verdict !== 'Satisfied')) as epic (epic.id)}
         <details>
-          <summary>{epic.id} · {epic.title} ({epic.stories.length})</summary>
+          <summary>{epic.id} · {epic.title} · {epic.stories.filter(s => s.verdict === 'Satisfied').length}/{epic.stories.length} satisfied</summary>
           {#if epic.results.length}<p>Key results: {epic.results.join(', ')}</p>{/if}
           {#if epic.scope}<p class="muted">{epic.scope}</p>{/if}
-          {#each epic.stories as story (story.id)}
+          {#each epic.stories.filter(s => !gapsOnly || s.verdict !== 'Satisfied') as story (story.id)}
             <details>
               <summary><strong>{story.verdict}</strong> · {story.id} · {story.story}</summary>
               <p><strong>Done when:</strong> {story.done}</p>
               <p><strong>Evidence:</strong> {story.evidence}</p>
               {#if story.qualification}<p>{story.qualification}</p>{/if}
               <p class="muted">USER_STORIES.md:{story.line}</p>
+              {#if card.generation !== null}
+                {#key JSON.stringify([detail.goal.project_id,detail.goal.goal_id,card.revision,card.generation,epic.id,story.id])}
+                  <StoryEvidence {client} project={detail.goal.project_id} goal={detail.goal.goal_id} epic={epic.id}
+                    story={story.id} revision={card.revision} generation={card.generation}
+                    openInitiative={(id) => { selectedInitiative = null; selectedAskId = null; selectedItemId = null; historyId = id; }} />
+                {/key}
+              {/if}
             </details>
           {/each}
           {#if epic.history.length}

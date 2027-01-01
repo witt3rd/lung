@@ -16,6 +16,7 @@ export type ViewName =
   | "ask.v1"
   | "goals.v1"
   | "goal.v1"
+  | "story.v1"
   | "steward-update.v1"
   | "graveyard.v1"
   | "causality.v1"
@@ -1254,6 +1255,7 @@ export interface GoalInitiativeSummary {
 }
 
 export interface GoalOverviewRow {
+  verdicts?: string[];
   goal_id: string;
   project_id: string;
   slug: string;
@@ -3081,6 +3083,8 @@ function decodeGoalsViewData(raw: unknown): GoalsViewData {
       : [];
     const alloc = entry.allocation;
     return {
+      verdicts: entry.verdicts == null ? undefined : asArr(entry.verdicts,'verdicts').map(v =>
+        asEnum(v, ['Satisfied','Partial','Missing','Unverified','Deferred'], 'verdict')),
       goal_id: asStr(entry.goal_id, `goals[${idx}].goal_id`),
       project_id: asStr(entry.project_id, `goals[${idx}].project_id`),
       slug: asStr(entry.slug, `goals[${idx}].slug`),
@@ -3135,6 +3139,48 @@ function decodeGoalDetailItem(entry: unknown, label: string): GoalDetailWaitingI
 }
 
 // Published obligations are not numerical measurements or instructions to queue work.
+function decodeStory(raw: unknown, id: string) {
+  const record = (v: unknown) => {
+    if (!isObj(v)) throw new GatewayError(502, "decode_error", "Expected story evidence");
+    return v;
+  };
+  const row = record(raw);
+  const publications = asArr(row.publications, 'publications').map((value, generation) => {
+    const p = record(value);
+    if (p.generation !== generation) throw new GatewayError(502, 'decode_error', 'Publication sequence changed');
+    const revision = asStr(p.revision, 'revision');
+    if (p.record === null) return { generation, revision, story: null };
+    const r = record(p.record), s = record(r.story);
+    const declared = asEnum(r.attribution, ['declared','unattributed'], 'attribution') === 'declared';
+    if (s.id !== id || declared !== ('assessment' in s)) throw new GatewayError(502, 'decode_error', 'Assessment mismatch');
+    const a = declared ? record(s.assessment) : null;
+    return { generation, revision, story: {
+      verdict: asEnum(s.verdict, ['Satisfied','Partial','Missing','Unverified','Deferred'], 'verdict'),
+      evidence: asStr(s.evidence,'evidence'), done: asStr(s.done_when,'done_when'), scope: asStr(r.scope,'scope'),
+      qualification: asStr(s.qualification,'qualification'), title: asStr(s.story,'story'),
+      assessment: a && { assessor: asStr(a.assessor,'assessor'), producer: asStr(a.producer,'producer'),
+        date: asStr(a.assessed_at,'assessed_at'), product: asStr(a.product_revision,'product_revision'),
+        observation: asStr(a.observation,'observation'), control: asStr(a.control,'control'),
+        basis: asStr(a.independence_basis,'independence_basis'), ref: asStr(a.evidence_ref,'evidence_ref'),
+        result: asEnum(a.result,['passed','failed','unknown'],'result') }
+    }};
+  });
+  const work = asArr(row.work,'work').map(value => {
+    const w = record(value);
+    return { item: asStr(w.item,'item'), id: asStr(w.item_id,'item_id'), status: asStr(w.item_status,'item_status'),
+      initiative: asStr(w.initiative,'initiative'), initiativeId: asStr(w.initiative_id,'initiative_id'),
+      link: asEnum(w.link,['explicit','same_id_only'],'link'), criterion: asStr(record(w.criterion).done_when,'criterion'),
+      attempts: asArr(w.attempts,'attempts').map(value => {
+        const a = record(value);
+        const spend = typeof a.spent_pico === 'number' && !Number.isSafeInteger(a.spent_pico) ? null : asOptPico(a.spent_pico,'spent_pico');
+        return { message: asNum(a.message,'message'), generation: asNum(a.generation,'generation'),
+          outcome: asOptStr(a.outcome,'outcome'), kind: asOptStr(a.kind,'kind'), commit: asOptStr(a.commit,'commit'),
+          spend, exact: a.spent_exact === true };
+      }) };
+  });
+  return { goal: asStr(row.goal,'goal'), epic: asStr(row.epic,'epic'), revision: asStr(row.revision,'revision'), publications, work };
+}
+
 function decodeScorecard(raw: unknown) {
   if (raw == null) return null;
   function record(value: unknown) {
@@ -3145,7 +3191,7 @@ function decodeScorecard(raw: unknown) {
   const objective = record(card.objective);
   const text = (row: Record<string, unknown>, key: string) => asStr(row[key], `scorecard.${key}`);
   return {
-    mission: text(card, 'mission'), revision: text(card, 'revision'),
+    mission: text(card, 'mission'), revision: text(card, 'revision'), generation: asOptNum(card.generation, 'generation'),
     objective: text(objective, 'objective'),
     results: asArr(objective.results, 'results').map(record).map(r => ({
       id: text(r, 'id'), label: text(r, 'label'), kpi: text(r, 'kpi'),
@@ -4330,6 +4376,16 @@ export class GatewayClient {
       );
     }
     return decodeEnvelope(body, "graveyard.v1", decodeGraveyardData);
+  }
+  async storyEvidence(project: string, goal: string, epic: string, id: string, revision: string, generation: number) {
+    const reply = await this.fetchView('story.v1', raw => decodeStory(raw, id), { project, q: id });
+    const d = reply.data;
+    const latest = d.publications.at(-1);
+    if (reply.project !== project || d.goal !== goal || d.epic !== epic || d.revision !== revision ||
+        !latest?.story || latest.revision !== revision || latest.generation !== generation) {
+      throw new GatewayError(409, 'story_changed', 'Reload the objective to see current evidence');
+    }
+    return d;
   }
   async goalDetail(id: string): Promise<ViewEnvelope<"goal.v1", GoalDetailData>> {
     const qs = new URLSearchParams({ id });

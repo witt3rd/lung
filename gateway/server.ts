@@ -8,7 +8,7 @@ import { createWriteStream } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
@@ -1893,6 +1893,9 @@ function principalMeetsRole(p: PrincipalRecord | null, minRole: string): boolean
 
 export function createGatewayServer(cfg: GatewayConfig): http.Server {
   const readCache = new Map<string, ReadCacheEntry>();
+  // The local canvas requests oversight and goals together. Share their
+  // one expensive read only within this unauthenticated operator context.
+  let operatorGoals: Promise<CmdResult> | undefined;
   const inFlightTurns = new Map<string, { pid: number | undefined; started_at_ms: number }>();
   const idempotencyResults = new Map<string, { status: number; body: Record<string, unknown> }>();
   const pendingConfirmations = new Map<string, PendingConfirmation>();
@@ -1946,6 +1949,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
     const nowMs = Date.now();
 
     if (req.method === "POST" && url.pathname.startsWith("/v1/commands/")) {
+      operatorGoals = undefined;
       readCache.clear();
     }
 
@@ -3522,14 +3526,31 @@ select jsonb_build_object(
       });
     }
 
+    // CLI evidence uses the operator connection, never the per-actor SQL context.
+    const localOperator = () => {
+      if (authRequired || req.headers.authorization || cfg.host !== '127.0.0.1' ||
+          req.socket.remoteAddress !== '127.0.0.1' || req.headers.forwarded || req.headers['x-forwarded-for']) return false;
+      const local = (host: string) => ['127.0.0.1', 'localhost', '[::1]'].includes(host);
+      try {
+        return local(new URL(`http://${req.headers.host}`).hostname) &&
+          (!req.headers.origin || local(new URL(req.headers.origin).hostname));
+      } catch { return false; }
+    };
+    const readGoals = async () => {
+      if (!localOperator()) return runCachedPsql(JSON.stringify(["goals.v1"]), "select lung.goals_overview('pool')::text", [], refresh);
+      if (!refresh && operatorGoals) return operatorGoals;
+      const pending = operatorGoals = runPsql(
+        `select jsonb_build_object('goals', coalesce(jsonb_agg(g.row || jsonb_build_object('verdicts',
+          jsonb_path_query_array(s.metadata->'mandate'->'goals'->(g.row->>'goal_id'), '$.epics[*].stories[*].verdict'))
+          order by g.n),'[]'::jsonb)) from jsonb_array_elements(lung.goals_overview('pool')->'goals') with ordinality as g(row,n)
+          left join lung.scopes s on s.scope_id::text=g.row->>'project_id' and s.kind='project' and s.status='active'
+          and s.project_id=s.scope_id`, []);
+      try { return await pending; }
+      finally { if (operatorGoals === pending) operatorGoals = undefined; }
+    };
     if (url.pathname === "/v1/views/goals.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
-      const r = await runCachedPsql(
-        JSON.stringify(["goals.v1"]),
-        "select lung.goals_overview('pool')::text",
-        [],
-        refresh,
-      );
+      const r = await readGoals();
       if (!r.ok) return failClosed(res, headers, "goals.v1", r);
       const data = objOf(r.json);
       return sendJson(res, 200, headers, {
@@ -3540,6 +3561,34 @@ select jsonb_build_object(
         freshness: "live",
         data: { goals: arrOf(data.goals) },
       });
+    }
+
+    if (url.pathname === "/v1/views/story.v1") {
+      headers["Cache-Control"] = "no-store";
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!localOperator()) {
+        return sendJson(res, 403, headers, { error: "operator_only" });
+      }
+      const id = url.searchParams.get("q");
+      if (!project || !UUID_RE.test(project) || !id?.trim() || id.includes("\0")) {
+        return sendJson(res, 400, headers, { error: "bad_request" });
+      }
+      const [trace, history] = await Promise.all([
+        runLungQueue(cfg.lungQueueBin, ["mandate", "trace", project, "story", id]),
+        runLungQueue(cfg.lungQueueBin, ["mandate", "history", project, id]),
+      ]);
+      if (!trace.ok || !history.ok) return sendJson(res, 503, headers, { error: "story_unavailable" });
+      const t = objOf(trace.json), h = objOf(history.json);
+      const paths = arrOf(t.paths), edge = objOf(paths[0]);
+      const publications = arrOf(h.publications), latest = objOf(publications.at(-1)), record = objOf(latest.record);
+      if (t.project_id !== project || h.project_id !== project || h.story_id !== id || paths.length !== 1 ||
+          objOf(edge.story).id !== id || h.current_generation !== publications.length - 1 ||
+          latest.generation !== h.current_generation || latest.revision !== t.revision || latest.stories_blob !== t.stories_blob ||
+          record.goal_id !== edge.goal_id || record.epic_id !== edge.epic_id || !isDeepStrictEqual(record.story, edge.story)) {
+        return sendJson(res, 409, headers, { error: "story_changed" });
+      }
+      return sendJson(res, 200, headers, { view: "story.v1", project, tenant, freshness: "live", as_of_ms: nowMs,
+        data: { revision: t.revision, goal: edge.goal_id, epic: edge.epic_id, work: edge.work, publications } });
     }
 
     if (url.pathname === "/v1/views/goal.v1") {
@@ -3689,6 +3738,7 @@ select case
     select jsonb_build_object(
       'scorecard', (select jsonb_build_object(
         'mission', s.metadata->>'problem_statement',
+        'generation', case when :'operator'::boolean then coalesce(jsonb_array_length(s.metadata->'mandate_history'),0) end,
         'revision', s.metadata->'mandate'->>'revision',
         'stories_blob', s.metadata->'mandate'->>'stories_blob',
         'mission_blob', s.metadata->'mandate'->>'mission_blob',
@@ -3793,7 +3843,8 @@ select case
     from target_goal tg
   )
 end::text`;
-      const r = await runCachedPsql(JSON.stringify(["goal.v1", id.trim()]), sql, [["id", id.trim()]], refresh);
+      const operator = String(localOperator());
+      const r = await runCachedPsql(JSON.stringify(["goal.v1", id.trim(), operator]), sql, [["id", id.trim()], ["operator",operator]], refresh);
       if (!r.ok) return failClosed(res, headers, "goal.v1", r);
       if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "goal.v1", detail: "goal not found" });
       return sendJson(res, 200, headers, {
@@ -4238,7 +4289,7 @@ end`;
       const [scopeRes, todayRes, goalsRes] = await Promise.all([
         runCachedPsql(JSON.stringify(["oversight.scope", idParam]), scopeSql, [["id", idParam]], refresh),
         runCachedView(["today-summary", "--json"], refresh),
-        runCachedPsql(JSON.stringify(["goals.v1"]), "select lung.goals_overview('pool')::text", [], refresh),
+        readGoals(),
       ]);
       if (!todayRes.ok) return failClosed(res, headers, "oversight.v1", todayRes);
       if (!scopeRes.ok) return failClosed(res, headers, "oversight.v1", scopeRes);

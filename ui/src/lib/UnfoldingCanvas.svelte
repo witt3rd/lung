@@ -434,7 +434,8 @@
     authoringBusy = true;
     authoringError = null;
     try {
-      const targetGoal = newIniGoalId || sortedGoals[0]?.goal_id || "";
+      const targetGoal = newIniGoalId;
+      if (!sortedGoals.some(g => g.goal_id === targetGoal)) throw new Error('Select a current objective in this scope.');
       await client.upsertInitiative({
         slug: newIniSlug.trim(),
         title: newIniTitle.trim(),
@@ -558,48 +559,21 @@
     return g.initiatives.items.length === 0 && totalItems === 0;
   }
 
-  const sortedGoals = $derived.by(() => {
+  const scopedGoals = $derived.by(() => {
     const list = [...(goalsData?.goals ?? [])].filter((g) => !isEmptyUnassignedGoal(g));
     list.sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug));
     if (activeCanonicalProjectId) {
       const scoped = list.filter(
         (g) => g.project_id === activeCanonicalProjectId || g.project_id === activeScopeNode?.scope_id,
       );
-      if (scoped.length > 0) return scoped;
+      return scoped;
     }
     return list;
   });
 
-  function isGoalCompleted(g: GoalOverviewRow): boolean {
-    const inis = g.initiatives.items;
-    if (inis.length === 0) return false;
-    const allClosed = inis.every((i) => i.status === "completed" || i.status === "done" || i.status === "abandoned");
-    const hasCompleted = inis.some((i) => i.status === "completed" || i.status === "done");
-    if (!allClosed || !hasCompleted) return false;
-    // Ignore historical `blocked` or stale `remaining` counts once every initiative under the goal
-    // is explicitly marked completed/done/abandoned; only keep the goal active if work is actively running.
-    const running = g.items_split?.running ?? 0;
-    return running === 0;
-  }
-
-  const activeGoals = $derived(sortedGoals.filter((g) => !isGoalCompleted(g)));
-  const completedGoals = $derived(sortedGoals.filter((g) => isGoalCompleted(g)));
-
-  const goalTotals = $derived.by(() => {
-    let workers = 0;
-    let spend24h = 0n;
-    for (const g of sortedGoals) {
-      workers += g.allocation.active_workers;
-      spend24h += BigInt(g.allocation.spend_24h_pico);
-    }
-    return { workers, spend24h };
-  });
-
-  function goalSharePct(g: GoalOverviewRow): number {
-    if (goalTotals.workers > 0) return Math.round((g.allocation.active_workers / goalTotals.workers) * 100);
-    if (goalTotals.spend24h > 0n) return Number((BigInt(g.allocation.spend_24h_pico) * 100n) / goalTotals.spend24h);
-    return sortedGoals.length > 0 ? Math.round(100 / sortedGoals.length) : 0;
-  }
+  // Closed initiatives are not an acceptance verdict.
+  const sortedGoals = $derived(scopedGoals.filter(g => g.horizon !== 'archived'));
+  const archivedGoals = $derived(scopedGoals.filter(g => g.horizon === 'archived'));
 
   function scopeDisplayName(id: string): string {
     const n = scopeNodes.find((x) => scopeMatchesId(x, id));
@@ -1084,11 +1058,11 @@
     {/if}
 
     <AccordionPanel
-      title="OKR Ladder"
-      subtitle="Prioritized objectives, resource share, and linked initiatives"
+      title="Product objectives"
+      subtitle="Open an objective for its mission, user stories and acceptance evidence. Bars show engineering work."
       badgeLabel={`${sortedGoals.length} ${sortedGoals.length === 1 ? "goal" : "goals"}`}
       open={true}
-      ariaLabel="OKR ladder"
+      ariaLabel="Product objectives"
     >
       {#snippet actions()}
         <button type="button" class="btn-sm" onclick={() => { submitWorkNotice = null; submitWorkOpen = true; }}>+ Submit Work</button>
@@ -1136,7 +1110,6 @@
       {/if}
 
       {#snippet goalCard(g: GoalOverviewRow)}
-        {@const pct = goalSharePct(g)}
         {@const donePct = completionPct(g.items_split)}
         {@const linkedInis = initiativesList.filter((i) => i.goal_slug === g.slug)}
         <div class="okr-node">
@@ -1147,8 +1120,11 @@
               <span class="okr-goal-title">{g.title}</span>
             </button>
             <div class="okr-goal-metrics muted">
-              <span class="kpi-progress mono">{formatCompletionSummary(g.items_split)}</span>
-              <span>{g.allocation.active_workers} workers ({pct}%)</span>
+              {#if g.verdicts?.length}
+                <strong>{g.verdicts.filter(v => v === 'Satisfied').length}/{g.verdicts.length} stories satisfied</strong>
+              {/if}
+              <span class="kpi-progress mono">Work: {formatCompletionSummary(g.items_split)}</span>
+              <span>{g.allocation.active_workers} active workers</span>
               <span class="kpi-cost mono">{formatPicoUsd(g.allocation.spend_24h_pico)} (24h)</span>
               <span>{g.horizon || "ongoing"}</span>
             </div>
@@ -1218,31 +1194,22 @@
         </div>
       {/snippet}
 
-      {#if sortedGoals.length === 0}
-        <p class="muted">No goals configured in this scope.</p>
-      {:else}
-        {#if activeGoals.length > 0}
-          <div class="okr-ladder">
-            {#each activeGoals as g (g.goal_id)}
-              {@render goalCard(g)}
+      <div class="okr-ladder">
+        {#each sortedGoals as g (g.goal_id)}
+          {@render goalCard(g)}
+        {:else}
+          <p class="muted">No current objectives in this scope.</p>
+        {/each}
+      </div>
+      {#if archivedGoals.length}
+        <details class="okr-completed-fold">
+          <summary class="okr-completed-summary">Archived objectives ({archivedGoals.length})</summary>
+          <div class="okr-ladder okr-completed-body">
+            {#each archivedGoals as g (g.goal_id)}
+              <button type="button" class="btn-ghost" onclick={() => onSelectGoal(g)}>{g.slug} · {g.title}</button>
             {/each}
           </div>
-        {/if}
-
-        {#if completedGoals.length > 0}
-          <details class="okr-completed-fold">
-            <summary class="okr-completed-summary">
-              <span class="badge progress">Completed</span>
-              <span>{completedGoals.length} completed {completedGoals.length === 1 ? "goal" : "goals"}</span>
-              <span class="muted mono">{completedGoals.map((g) => g.slug).join(" · ")}</span>
-            </summary>
-            <div class="okr-ladder okr-completed-body">
-              {#each completedGoals as g (g.goal_id)}
-                {@render goalCard(g)}
-              {/each}
-            </div>
-          </details>
-        {/if}
+        </details>
       {/if}
     </AccordionPanel>
 

@@ -408,7 +408,8 @@
     void mapGoal;
     loadCanvas();
     if (!autoRefresh) return;
-    const id = setInterval(loadCanvas, 5000);
+    // A slow goals or oversight read must not start another wave of reads.
+    const id = setInterval(() => { if (!loading) void loadCanvas(); }, 5000);
     return () => clearInterval(id);
   });
 </script>

@@ -1894,6 +1894,12 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"A-1","choice":"reject"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
 [ "$code" = 409 ] && jq -e '.error == "not_applied"' "$T/body" >/dev/null && ran_case || fail "answer_ask repeat did not return 409 ($code): $(cat "$T/body")"
 
+# Native assessment history is a loopback operator read, not a remote actor view.
+story_url="http://127.0.0.1:$PORT/v1/views/story.v1?project=00000000-0000-7000-8000-000000000001&q=S01"
+for header in 'Origin: https://foreign.invalid' 'Authorization: Bearer fixture' 'X-Forwarded-For: 192.0.2.1'; do
+  code=$(curl -sS -o "$T/body" -w '%{http_code}' -H "$header" "$story_url")
+  [ "$code" = 403 ] && jq -e '.error=="operator_only"' "$T/body" >/dev/null && ran_case || fail 'story operator boundary'
+done
 # 7b3. /v1/views/goals.v1 + /v1/views/goal.v1 + goal-upsert, goal-reorder, goal-delete (and cache invalidation)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/goal.v1?id=g-1")
 [ "$code" = 200 ] && jq -e '.view == "goal.v1" and .data.goal.slug == "P0" and (.data.key_results | length) == 2 and .data.items_split.landed == 4 and .data.items_split.remaining == 2 and (.data.initiatives | length) == 1 and .data.initiatives[0].next_step == "dispatch_ready" and .data.initiatives[0].items_split.landed == 4 and (.data.in_flight | length) == 1 and .data.in_flight[0].host == "h1" and (.data.waiting_items | length) == 1 and .data.waiting_items[0].status == "ready" and (.data.blocked_items | length) == 1 and .data.blocked_items[0].status == "blocked" and (.data.waiting_items[0].rests_on | length) == 1 and (.data.waiting_items[0].unlocks | length) == 1' "$T/body" >/dev/null && ran_case || fail "goal.v1 failed ($code): $(cat "$T/body")"
