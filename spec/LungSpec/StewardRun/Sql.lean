@@ -89,7 +89,7 @@ def selectGoalsSql : String :=
   "from project_scope where metadata->'mandate'->'goals' ? g.goal_id::text), " ++
   "'initiatives', (select json_object_agg(i.slug,i.status order by i.slug) from lung.initiatives i " ++
   "where i.project_id=g.project_id and i.goal_id=g.goal_id))::text from lung.goals g " ++
-  "where g.project_id = :'project_id'::uuid and g.slug <> 'unassigned' order by g.priority, g.slug"
+  "where g.project_id = :'project_id'::uuid and g.slug <> 'unassigned' and to_jsonb(g)->>'horizon' is distinct from 'archived' order by g.priority, g.slug"
 
 /-- Parameterised SQL query for active `lung.initiatives` joined with `lung.goals`. -/
 def selectInitiativesSql : String :=

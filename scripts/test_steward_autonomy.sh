@@ -381,6 +381,8 @@ select gen_random_uuid(),'project','demo','Demo','$pid',jsonb_build_object(
     goal_id::text,jsonb_build_object('objective','Verify recovery'),
     '$GOAL',jsonb_build_object('objective','unrelated-control'))))
 from lung.goals where project_id='$pid';
+insert into lung.goals(goal_id,project_id,slug,title,metric,target,priority,horizon)
+values(gen_random_uuid(),'$pid','archived-control','Archived control goal','receipt',1,0,'archived');
 insert into lung.project_provider_history(event_id,project_id,actor,action,payload,version)
 values(gen_random_uuid(),'$pid','operator','upsert_provider',
 '{"task_budget":{"assignments":{"$key":{"kind":"direction","project":"demo","project_id":"$pid","criterion_revision":"next","context":"Assess the current objective","allowance_usd":"0.15","fuse_usd":"0.75"}}}}',1);
@@ -397,7 +399,9 @@ runq snapshot pool | jq -se --arg key "$key" --arg pid "$pid" '
     .task_kind=="report" and .deliverable=="finding" and .reply_to=="steward:demo" and .retries==0 and .priority==0 and
     .allowance_usd=="0.15" and .fuse_usd=="0.75" and (.intent|contains("Recover the receipt") and
       contains("Recover the original") and contains("Verify recovery") and contains("fixture-pin") and
+      (contains("Archived control goal")|not) and
       (contains("private-control")|not) and (contains("unrelated-control")|not)))' >/dev/null && ran_case || fail 'direction was not a single scoped report'
+docker exec -i "$ID" psql -XAtq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "delete from lung.goals where project_id='$pid' and slug='archived-control';" >/dev/null
 
 # Two prepaid reports: a real finish wakes review once, never planning.
 proposal=$(jq -cn '{disposition:"propose",scope:"isolated_verification",goal:"restore",story:"case",title:"Recover",rationale:"Unverified",done_when:"Observe the recipient"}')
