@@ -96,7 +96,7 @@ theorem requested_iff_matched_ok (es : List Entry) (n id actual h size : Nat)
   · subst hmatch
     cases b <;> cases outcome <;> simp [advance, marker, ToolOutcome.isOk]
   · have hbeq : (actual == id) = false := beq_false_of_ne hmatch
-    cases b <;> simp [advance, marker, hbeq]
+    cases b <;> simp [advance, marker, hbeq, hmatch]
 
 /-- Joint success witness for `requested_iff_matched_ok`: matching `callId = 1`
 with `.ok 1` and `requested = true` yields `requested = true` after `marker`. -/
