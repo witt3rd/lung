@@ -79,6 +79,40 @@ theorem failed (es : List Entry) (n id h size : Nat) (r : Review) :
     advance es { rounds := n, pending := some (id, r) } (.ev (.toolDone ⟨id, .failed⟩ h size) none) =
       { rounds := n } := by simp [advance, ToolOutcome.isOk]
 
+/-- **Exact matching execution for review evidence requests**: starting from a
+cursor with `rounds := n`, `pending := some (id, r)`, `requested := b` (and
+remaining fields at defaults), advancing through `toolDone ⟨actual, outcome⟩ h size`
+followed by `marker` leaves `requested = true` iff `b = true`, `actual = id`,
+and `outcome.isOk = true`.
+
+Limit: this proves only the two-transition cursor law (`toolDone` then `marker`),
+not authentication of the caller or signer. -/
+theorem requested_iff_matched_ok (es : List Entry) (n id actual h size : Nat)
+    (r : Review) (b : Bool) (outcome : ToolOutcome) :
+    (advance es (advance es { rounds := n, pending := some (id, r), requested := b }
+      (.ev (.toolDone ⟨actual, outcome⟩ h size) none)) marker).requested = true ↔
+      b = true ∧ actual = id ∧ outcome.isOk = true := by
+  by_cases hmatch : actual = id
+  · subst hmatch
+    cases b <;> cases outcome <;> simp [advance, marker, ToolOutcome.isOk]
+  · have hbeq : (actual == id) = false := beq_false_of_ne hmatch
+    cases b <;> simp [advance, marker, hbeq]
+
+/-- Joint success witness for `requested_iff_matched_ok`: matching `callId = 1`
+with `.ok 1` and `requested = true` yields `requested = true` after `marker`. -/
+example :
+    (advance [] (advance [] { rounds := 0, pending := some (1, ([] : Review)), requested := true }
+      (.ev (.toolDone ⟨1, .ok 1⟩ 1 1) none)) marker).requested = true := by
+  decide
+
+/-- Nonmatching successful call control for `requested_iff_matched_ok`: an
+unrelated successful tool call (`callId = 2 ≠ 1`) leaves `requested = false`
+after `marker` even when `requested = true` was pending. -/
+example :
+    (advance [] (advance [] { rounds := 0, pending := some (1, ([] : Review)), requested := true }
+      (.ev (.toolDone ⟨2, .ok 1⟩ 1 1) none)) marker).requested = false := by
+  decide
+
 /-- Replaying any prefix before a new delivery cannot contribute its
 approval to the suffix. Handle resolution still uses the whole log. -/
 theorem fresh (prior next : List Entry) (e : System.SEvent) (src : Option String)
